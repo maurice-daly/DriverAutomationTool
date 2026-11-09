@@ -4,7 +4,7 @@
      Organization:  MSEndpointMgr / Patch My PC
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.3.8.0
+     Version:       10.3.9.0
     ===========================================================================
 #>
 
@@ -37,8 +37,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.3.8.0"
-$global:ScriptBuildDate = "06-11-2026"
+[version]$global:ScriptRelease = "10.3.9.0"
+$global:ScriptBuildDate = "09-11-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -253,6 +253,63 @@ function New-DATCurlProxyConfigFile {
     $tmpPath = Join-Path ([System.IO.Path]::GetTempPath()) "dat_curl_$([System.IO.Path]::GetRandomFileName()).cfg"
     Set-Content -Path $tmpPath -Value $configContent -Encoding UTF8 -NoNewline
     return $tmpPath
+}
+
+function Get-DATConsoleSettingsKeyName {
+    <#
+    .SYNOPSIS
+        Returns the HKCU\Console subkey the console host reads a program's own settings from.
+    .DESCRIPTION
+        A console window opened for a program is titled with the program's path, and the console
+        host looks for settings under that title with each backslash turned into an underscore.
+        A path inside the Windows folder starts with %SystemRoot% instead of the drive letter:
+        tested against conhost, "%SystemRoot%_System32_conhost.exe" was read and
+        "C:_WINDOWS_System32_conhost.exe" was ignored.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ([Parameter(Mandatory)][string]$Path)
+
+    $title = $Path
+    $systemRoot = "$env:SystemRoot".TrimEnd('\')
+    if ($systemRoot -and $title.StartsWith("$systemRoot\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $title = '%SystemRoot%' + $title.Substring($systemRoot.Length)
+    }
+    return $title.Replace('\', '_')
+}
+
+function Disable-DATCurlConsoleQuickEdit {
+    <#
+    .SYNOPSIS
+        Turns off QuickEdit for curl's own console window, so a click in it cannot pause a download.
+    .DESCRIPTION
+        With QuickEdit on, which is the Windows default, one click in a console window starts a
+        text selection, and the console holds back everything written to it until the selection
+        ends. curl then waits on its next progress line and the download stops until someone
+        presses a key in the window. This sets QuickEdit = 0 in the console settings for this
+        curl.exe only, so every other console window keeps it.
+
+        Only Show Window mode needs it, because a hidden window cannot be clicked. Windows
+        Terminal does not read these settings. A failure is logged and never stops the download.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$CurlPath)
+
+    try {
+        $keyName = Get-DATConsoleSettingsKeyName -Path $CurlPath
+        # .NET rather than the registry provider, which reads [ and ] in a path as wildcards
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Console\$keyName")
+        try {
+            if ($key.GetValue('QuickEdit') -ne 0) {
+                $key.SetValue('QuickEdit', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                Write-DATLogEntry -Value "- QuickEdit turned off for the CURL window (HKCU\Console\$keyName), so a click in it cannot pause the download" -Severity 1
+            }
+        } finally {
+            $key.Dispose()
+        }
+    } catch {
+        Write-DATLogEntry -Value "[Warning] - Could not turn off QuickEdit for the CURL window: $($_.Exception.Message). A click in that window pauses the download until Esc is pressed in it." -Severity 2
+    }
 }
 
 function Test-DATProxyConnection {
@@ -1424,6 +1481,7 @@ function Invoke-DATContentDownload {
             # Read CURL window style from registry (Silent = Hidden, Show Window = Normal)
             $curlRunMode = (Get-ItemProperty -Path $global:RegPath -Name 'CurlRunMode' -ErrorAction SilentlyContinue).CurlRunMode
             $curlWindowStyle = if ($curlRunMode -eq 'Show Window') { 'Normal' } else { 'Hidden' }
+            if ($curlWindowStyle -eq 'Normal') { Disable-DATCurlConsoleQuickEdit -CurlPath $CurlProcess }
             $curlWorkDir = Split-Path -Path $CurlProcess -Parent
             $DownloadProcess = Start-Process -FilePath $CurlProcess -ArgumentList $CurlArgs -PassThru -WindowStyle $curlWindowStyle -WorkingDirectory $curlWorkDir
             Set-DATRegistryValue -Name "RunningProcessID" -Type String -Value "$($DownloadProcess.Id)"
@@ -1435,6 +1493,11 @@ function Invoke-DATContentDownload {
             $headerFileChecked = $false
             $lastSpeedBytes = [long]0
             $lastSpeedTime = $DownloadStartTime
+            # Show Window mode: notice when curl writes nothing, which is what a selection left in its
+            # window looks like (a click there before QuickEdit was turned off, or Edit > Mark)
+            $stallBytes = [long]-1
+            $stallSince = Get-Date
+            $stallHintShown = $false
             while (-not $DownloadProcess.HasExited) {
                 # Check for abort
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
@@ -1443,8 +1506,25 @@ function Invoke-DATContentDownload {
                     try { $DownloadProcess.Kill() } catch { Stop-Process -Id $DownloadProcess.Id -Force -ErrorAction SilentlyContinue }
                     return
                 }
-                $CURLBytes = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Curl.exe'" -ErrorAction SilentlyContinue |
-                    Select-Object -ExpandProperty WriteTransferCount
+                # This curl only. A name filter also matched any other curl.exe running, and two
+                # results made $CURLBytes an array: the division below then threw, which the catch
+                # took for a failed download, killing this curl and starting again with HttpClient.
+                $CURLBytes = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($DownloadProcess.Id)" -ErrorAction SilentlyContinue |
+                    Select-Object -First 1 -ExpandProperty WriteTransferCount
+
+                if ($curlWindowStyle -eq 'Normal') {
+                    $nowBytes = if ($null -ne $CURLBytes) { [long]$CURLBytes } else { [long]0 }
+                    if ($nowBytes -ne $stallBytes) {
+                        $stallBytes = $nowBytes
+                        $stallSince = Get-Date
+                        $stallHintShown = $false
+                    } elseif (-not $stallHintShown -and ((Get-Date) - $stallSince).TotalSeconds -ge 30) {
+                        $stallHintShown = $true
+                        $stallMessage = "CURL has written nothing for 30 seconds. If its window title starts with 'Select' or 'Mark', press Esc in that window to carry on."
+                        Write-DATLogEntry -Value "[Warning] - $stallMessage" -Severity 2
+                        Set-DATRegistryValue -Name "RunningMessage" -Type String -Value $stallMessage
+                    }
+                }
 
                 # If size still unknown, try reading Content-Length from CURL's dumped response headers
                 if ($DownloadSize -le 0 -and -not $headerFileChecked -and (Test-Path -Path $CurlHeaderDumpFile)) {
@@ -2214,7 +2294,14 @@ function Invoke-DATDriverFilePackaging {
         New-Item -Path $DriverFolder -ItemType Directory -Force | Out-Null
     }
 
-    Set-DATRegistryValue -Name "RunningMessage" -Value "Extracting $OEM $Model drivers..." -Type String
+    # A Driver Pack Explorer read of individual drivers hands over a folder it has already
+    # extracted and read, so it says what is happening rather than "Extracting"
+    $stageMessage = if ($global:DATDriverPackExplorerRun -and -not [string]::IsNullOrEmpty($FilePath) -and (Test-Path -LiteralPath $FilePath -PathType Container)) {
+        "Gathering the extracted $OEM $Model drivers..."
+    } else {
+        "Extracting $OEM $Model drivers..."
+    }
+    Set-DATRegistryValue -Name "RunningMessage" -Value $stageMessage -Type String
     Set-DATRegistryValue -Name "RunningMode" -Value "Extracting" -Type String
     Write-DATLogEntry -Value "[$OEM] Extracting $Model drivers to $DriverFolder" -Severity 1
 
@@ -2591,11 +2678,26 @@ function Invoke-DATDriverFilePackaging {
         if (-not [string]::IsNullOrEmpty($DownloadOnlyExtractDestination)) {
             $extractStageDir = Join-Path $DownloadOnlyExtractDestination 'Extracted'
             if (Test-Path $extractStageDir) { Remove-Item -Path $extractStageDir -Recurse -Force -ErrorAction SilentlyContinue }
-            New-Item -Path $extractStageDir -ItemType Directory -Force | Out-Null
-            try {
-                Copy-Item -Path (Join-Path $DriverFolder '*') -Destination $extractStageDir -Recurse -Force -ErrorAction Stop
-            } catch {
-                Write-DATLogEntry -Value "[Warning] - Failed to stage extracted Download Only content: $($_.Exception.Message)" -Severity 2
+            # A Driver Pack Explorer read only reads these files and then deletes them, so it moves
+            # the folder instead of copying it. Both sit under the temp storage path, which makes the
+            # move a rename rather than a second copy of a pack that can run to gigabytes. A build,
+            # or a move that fails, copies as before.
+            $movedToStage = $false
+            if ($global:DATDriverPackExplorerRun -and -not (Test-Path -LiteralPath $extractStageDir)) {
+                try {
+                    Move-Item -LiteralPath $DriverFolder -Destination $extractStageDir -ErrorAction Stop
+                    $movedToStage = $true
+                } catch {
+                    Write-DATLogEntry -Value "[$OEM] Could not move the extracted drivers ($($_.Exception.Message)) -- copying them instead" -Severity 2
+                }
+            }
+            if (-not $movedToStage) {
+                if (-not (Test-Path -LiteralPath $extractStageDir)) { New-Item -Path $extractStageDir -ItemType Directory -Force | Out-Null }
+                try {
+                    Copy-Item -Path (Join-Path $DriverFolder '*') -Destination $extractStageDir -Recurse -Force -ErrorAction Stop
+                } catch {
+                    Write-DATLogEntry -Value "[Warning] - Failed to stage extracted Download Only content: $($_.Exception.Message)" -Severity 2
+                }
             }
             $stagedCount = @(Get-ChildItem -Path $extractStageDir -Recurse -File -ErrorAction SilentlyContinue).Count
             Set-DATRegistryValue -Name "RunningMessage" -Value "Extraction complete ($stagedCount files) - $OEM $Model" -Type String
@@ -11125,6 +11227,14 @@ function Invoke-DATConcurrentDriverDownload {
         download when MaxConcurrency is 1 or system curl is unavailable, preserving existing behaviour.
     .PARAMETER Items
         Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures).
+    .PARAMETER OnDownloaded
+        Runs for each file as soon as it has landed, called as & $OnDownloaded <item> <state>. A
+        Driver Pack Explorer read uses it to extract and list each driver while the others are still
+        downloading; a build passes none and is unchanged. In the concurrent path it runs after the
+        free download slots are refilled, so the remaining downloads carry on while it works. An
+        error it throws stops the downloads, as an abort does.
+    .PARAMETER OnDownloadedState
+        Passed to -OnDownloaded as its second argument.
     #>
     [CmdletBinding()]
     [OutputType([string[]])]
@@ -11133,7 +11243,9 @@ function Invoke-DATConcurrentDriverDownload {
         [Parameter(Mandatory)][string]$DestinationDirectory,
         [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
         [AllowEmptyString()][string]$Model = '',
-        [int]$MaxConcurrency = 1
+        [int]$MaxConcurrency = 1,
+        [scriptblock]$OnDownloaded,
+        [object]$OnDownloadedState
     )
 
     if (-not (Test-Path -LiteralPath $DestinationDirectory)) {
@@ -11163,6 +11275,10 @@ function Invoke-DATConcurrentDriverDownload {
                 Write-DATLogEntry -Value "[$OEM] Download failed for $($it.FileName): $($_.Exception.Message) -- skipping" -Severity 3
                 Add-DATDriverDownloadFailure -OEM $OEM -Model $Model -Driver "$($it.Name)" -Reason "Download failed: $($_.Exception.Message)"
             }
+            if ($OnDownloaded -and (Test-Path -LiteralPath (Join-Path $DestinationDirectory $it.FileName))) {
+                # $null =: anything the callback writes would otherwise join the file names returned
+                $null = & $OnDownloaded $it $OnDownloadedState
+            }
         }
     } else {
         Write-DATLogEntry -Value "[$OEM] Downloading $total drivers ($MaxConcurrency concurrent)..." -Severity 1
@@ -11175,11 +11291,16 @@ function Invoke-DATConcurrentDriverDownload {
         try { $proxyArgs = Get-DATCurlProxyArgs } catch { $proxyArgs = '' }
         $curlRunMode = (Get-ItemProperty -Path $global:RegPath -Name 'CurlRunMode' -ErrorAction SilentlyContinue).CurlRunMode
         $winStyle = if ($curlRunMode -eq 'Show Window') { 'Normal' } else { 'Hidden' }
+        if ($winStyle -eq 'Normal') { Disable-DATCurlConsoleQuickEdit -CurlPath $systemCurl }
 
         $queue = [System.Collections.Generic.Queue[object]]::new()
         foreach ($it in $list) { $queue.Enqueue($it) }
         $activeProcs = @{}    # FileName -> @{ Proc; Item }
         $failedItems = New-Object System.Collections.Generic.List[object]
+        # Files that have landed and still wait for -OnDownloaded (only ever filled when it is given).
+        # ::new() and .ToArray(), not New-Object and @(): @() on an empty list New-Object made throws
+        # "Argument types do not match" on both engines.
+        $landedItems = [System.Collections.Generic.List[object]]::new()
         $startTime = Get-Date
 
         try {
@@ -11205,6 +11326,10 @@ function Invoke-DATConcurrentDriverDownload {
                     Write-DATLogEntry -Value "[$OEM] Started download: $($it.Name) (PID $($proc.Id))" -Severity 1
                 }
 
+                # Files that landed last pass, now that the free slots are downloading again
+                foreach ($landed in $landedItems.ToArray()) { $null = & $OnDownloaded $landed $OnDownloadedState }
+                $landedItems.Clear()
+
                 # Reap completed processes.
                 $finishedNames = @($activeProcs.Keys | Where-Object { $activeProcs[$_].Proc.HasExited })
                 foreach ($fn in $finishedNames) {
@@ -11213,6 +11338,7 @@ function Invoke-DATConcurrentDriverDownload {
                     $sizeOk = (Test-Path -LiteralPath $outFile) -and ((Get-Item -LiteralPath $outFile -ErrorAction SilentlyContinue).Length -gt 0)
                     if ($entry.Proc.ExitCode -eq 0 -and $sizeOk) {
                         Write-DATLogEntry -Value "[$OEM] Download completed: $($entry.Item.Name)" -Severity 1
+                        if ($OnDownloaded) { $landedItems.Add($entry.Item) }
                     } else {
                         Write-DATLogEntry -Value "[$OEM] Download failed (curl exit $($entry.Proc.ExitCode)): $($entry.Item.Name) -- will retry sequentially" -Severity 2
                         [void]$failedItems.Add($entry.Item)
@@ -11235,6 +11361,9 @@ function Invoke-DATConcurrentDriverDownload {
 
                 Start-Sleep -Seconds 2
             }
+            # The last files to land
+            foreach ($landed in $landedItems.ToArray()) { $null = & $OnDownloaded $landed $OnDownloadedState }
+            $landedItems.Clear()
         } finally {
             foreach ($fn in @($activeProcs.Keys)) {
                 $p = $activeProcs[$fn].Proc
@@ -11260,6 +11389,8 @@ function Invoke-DATConcurrentDriverDownload {
                 }
                 if (-not (Test-Path -LiteralPath (Join-Path $DestinationDirectory $it.FileName))) {
                     Add-DATDriverDownloadFailure -OEM $OEM -Model $Model -Driver "$($it.Name)" -Reason 'Download failed after concurrent and sequential retry'
+                } elseif ($OnDownloaded) {
+                    $null = & $OnDownloaded $it $OnDownloadedState
                 }
             }
         }
@@ -11840,6 +11971,95 @@ function Invoke-DATLatestDriverExtract {
     return $result
 }
 
+function Invoke-DATDellLatestComponent {
+    <#
+    .SYNOPSIS
+        Checks, extracts and records one downloaded Dell DUP, for Invoke-DATDellLatestDriverPackage.
+    .DESCRIPTION
+        A build runs this for each DUP once every download has finished. A Driver Pack Explorer
+        read also runs it as each download lands, so the DUP's drivers can be listed while the rest
+        are still downloading. The parameters are named after that function's variables, so the
+        body reads as it did inline, and the three lists are the caller's own, added to here.
+    #>
+    param (
+        $dup,
+        [string]$dupDir,
+        [string]$stagingDir,
+        [AllowEmptyString()][string]$Model,
+        $dellComponents,
+        $extractedIdentifiers,
+        $nonDriverIdentifiers
+    )
+
+    $dupFile = Join-Path $dupDir $dup.FileName
+
+    # Integrity: verify the catalog hash when available; DUPs are Authenticode-signed as a fallback.
+    if ($dup.Hash -and $dup.HashAlgorithm) {
+        $actual = Get-DATVerificationHash -FilePath $dupFile -Algorithm $dup.HashAlgorithm
+        if ($actual -and ($actual -ieq $dup.Hash)) {
+            Write-DATLogEntry -Value "[Dell] Hash verified ($($dup.HashAlgorithm)): $($dup.FileName)" -Severity 1
+        } elseif ($actual) {
+            Write-DATLogEntry -Value "[Dell] Hash mismatch ($($dup.HashAlgorithm)) for $($dup.FileName) -- expected $($dup.Hash), got $actual. Skipping component." -Severity 3
+            Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason "Hash mismatch ($($dup.HashAlgorithm)) -- file integrity check failed"
+            Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
+            return
+        }
+    }
+
+    # Extract the driver DUP to raw INF payloads (Dell DUP switches: /s /e=<folder>, /l=<log>).
+    # The DUP's own log lands beside the download rather than inside staging, so it reports the
+    # real reason for a failed extraction without being captured into the WIM (#936).
+    # -SevenZipFallback unpacks the DUP directly when its own extraction helper is blocked --
+    # endpoint protection stopped 11 of 17 DUPs for one model that way, on both passes.
+    $stageName = Get-DATLatestStagingName -FileName $dup.FileName
+    $outDir = Join-Path $stagingDir $stageName
+    $dupLog = Join-Path $dupDir "$stageName.duplog.txt"
+    Remove-Item -LiteralPath $dupLog -Force -ErrorAction SilentlyContinue
+
+    Set-DATDriverPackExplorerStatus -Message "Extracting Dell driver: $($dup.Name)..."
+    $extract = Invoke-DATLatestDriverExtract -OEM 'Dell' -PackagePath $dupFile -Destination $outDir `
+        -ArgumentTemplate '/s /e="{TARGET}" /l="{LOG}"' -LogPath $dupLog -SevenZipFallback
+
+    if ($extract.Classification -eq 'NonDriverPayload') {
+        # An application published under a driver component type. There is nothing to stage and
+        # nothing went wrong, so this is a note rather than a build failure -- and the DUP is
+        # recorded so the fingerprint still reconciles with the selected set (#936).
+        Write-DATLogEntry -Value "[Dell] $($dup.Name) contains no drivers -- $($extract.Reason). Excluded from the driver package." -Severity 2
+        $nonDriverIdentifiers.Add($(if ($dup.Identifier) { "$($dup.Identifier)" } else { "$($dup.FileName)" }))
+        Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    if ($extract.InfCount -eq 0) {
+        # A DUP that stages no driver is a build failure, not a note: dropping it silently
+        # shipped packages missing network and graphics drivers with a success result (#936).
+        Write-DATLogEntry -Value "[Dell] $($dup.FileName) staged no driver files (exit $($extract.ExitCode)) -- $($extract.Reason)" -Severity 3
+        Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" `
+            -Reason "Extraction staged no drivers (exit $($extract.ExitCode)): $($extract.Reason)"
+        Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    if ($extract.FallbackMethod -eq '7Zip') {
+        Write-DATLogEntry -Value "[Dell] $($dup.FileName) was extracted with 7-Zip ($($extract.InfCount) INF file(s)) -- the DUP's own extraction staged nothing, which usually means endpoint protection (EDR/ASR/AppLocker) blocked the helper it runs from C:\ProgramData\dell\drivers" -Severity 2
+    } elseif ($extract.UsedFallback) {
+        Write-DATLogEntry -Value "[Dell] $($dup.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
+    }
+
+    $extractedIdentifiers.Add($(if ($dup.Identifier) { "$($dup.Identifier)" } else { "$($dup.FileName)" }))
+    $dellComponents.Add([ordered]@{
+        id          = $dup.Identifier
+        name        = $dup.Name
+        version     = $dup.Version
+        category    = $dup.Category
+        releaseDate = $dup.ReleaseDate
+        criticality = $dup.Criticality
+        type        = 'DRVR'
+    })
+    # Driver Pack Explorer lists this driver now, not when the whole set has extracted
+    Publish-DATDriverPackExplorerRow -Root $stagingDir -Path $outDir -OEM 'Dell' -Label "Dell driver: $($dup.Name)"
+}
+
 function Invoke-DATDellLatestDriverPackage {
     <#
     .SYNOPSIS
@@ -12214,12 +12434,41 @@ function Invoke-DATDellLatestDriverPackage {
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
     $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
+
+    # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
+    # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each
+    # download lands, so that DUP's drivers can be listed while the rest download; the loop below
+    # then skips the DUPs already handled. A build passes no callback, so it is unchanged.
+    $dellComponentArgs = @{
+        dupDir               = $dupDir
+        stagingDir           = $stagingDir
+        Model                = $Model
+        dellComponents       = $dellComponents
+        extractedIdentifiers = $extractedIdentifiers
+        nonDriverIdentifiers = $nonDriverIdentifiers
+    }
+    $dellEarly = @{ ByFile = @{}; Done = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase); Args = $dellComponentArgs }
+    $dellOnDownloaded = $null
+    if ($global:DATDriverPackExplorerRun) {
+        foreach ($selectedDup in $selected) { $dellEarly.ByFile["$($selectedDup.FileName)"] = $selectedDup }
+        $dellOnDownloaded = {
+            param ($Item, $State)
+            $landedDup = $State.ByFile["$($Item.FileName)"]
+            if ($null -eq $landedDup -or -not $State.Done.Add("$($landedDup.FileName)")) { return }
+            $componentArgs = $State.Args
+            Invoke-DATDellLatestComponent -dup $landedDup @componentArgs
+        }
+    }
     $downloadedFileNames = Invoke-DATConcurrentDriverDownload -Items $dellDownloadItems -DestinationDirectory $dupDir `
-        -OEM 'Dell' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency)
+        -OEM 'Dell' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency) `
+        -OnDownloaded $dellOnDownloaded -OnDownloadedState $dellEarly
 
     foreach ($dup in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
         if ($abortReg.RunningState -eq 'Aborted') { throw "Dell download aborted by user" }
+
+        # Already handled as its download landed (Driver Pack Explorer reads only)
+        if ($dellEarly.Done.Contains("$($dup.FileName)")) { continue }
 
         $dupFile = Join-Path $dupDir $dup.FileName
         if ($downloadedFileNames -notcontains $dup.FileName -or -not (Test-Path $dupFile)) {
@@ -12227,68 +12476,7 @@ function Invoke-DATDellLatestDriverPackage {
             continue
         }
 
-        # Integrity: verify the catalog hash when available; DUPs are Authenticode-signed as a fallback.
-        if ($dup.Hash -and $dup.HashAlgorithm) {
-            $actual = Get-DATVerificationHash -FilePath $dupFile -Algorithm $dup.HashAlgorithm
-            if ($actual -and ($actual -ieq $dup.Hash)) {
-                Write-DATLogEntry -Value "[Dell] Hash verified ($($dup.HashAlgorithm)): $($dup.FileName)" -Severity 1
-            } elseif ($actual) {
-                Write-DATLogEntry -Value "[Dell] Hash mismatch ($($dup.HashAlgorithm)) for $($dup.FileName) -- expected $($dup.Hash), got $actual. Skipping component." -Severity 3
-                Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason "Hash mismatch ($($dup.HashAlgorithm)) -- file integrity check failed"
-                Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
-                continue
-            }
-        }
-
-        # Extract the driver DUP to raw INF payloads (Dell DUP switches: /s /e=<folder>, /l=<log>).
-        # The DUP's own log lands beside the download rather than inside staging, so it reports the
-        # real reason for a failed extraction without being captured into the WIM (#936).
-        # -SevenZipFallback unpacks the DUP directly when its own extraction helper is blocked --
-        # endpoint protection stopped 11 of 17 DUPs for one model that way, on both passes.
-        $stageName = Get-DATLatestStagingName -FileName $dup.FileName
-        $outDir = Join-Path $stagingDir $stageName
-        $dupLog = Join-Path $dupDir "$stageName.duplog.txt"
-        Remove-Item -LiteralPath $dupLog -Force -ErrorAction SilentlyContinue
-
-        $extract = Invoke-DATLatestDriverExtract -OEM 'Dell' -PackagePath $dupFile -Destination $outDir `
-            -ArgumentTemplate '/s /e="{TARGET}" /l="{LOG}"' -LogPath $dupLog -SevenZipFallback
-
-        if ($extract.Classification -eq 'NonDriverPayload') {
-            # An application published under a driver component type. There is nothing to stage and
-            # nothing went wrong, so this is a note rather than a build failure -- and the DUP is
-            # recorded so the fingerprint still reconciles with the selected set (#936).
-            Write-DATLogEntry -Value "[Dell] $($dup.Name) contains no drivers -- $($extract.Reason). Excluded from the driver package." -Severity 2
-            $nonDriverIdentifiers.Add($(if ($dup.Identifier) { "$($dup.Identifier)" } else { "$($dup.FileName)" }))
-            Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
-            continue
-        }
-
-        if ($extract.InfCount -eq 0) {
-            # A DUP that stages no driver is a build failure, not a note: dropping it silently
-            # shipped packages missing network and graphics drivers with a success result (#936).
-            Write-DATLogEntry -Value "[Dell] $($dup.FileName) staged no driver files (exit $($extract.ExitCode)) -- $($extract.Reason)" -Severity 3
-            Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" `
-                -Reason "Extraction staged no drivers (exit $($extract.ExitCode)): $($extract.Reason)"
-            Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
-            continue
-        }
-
-        if ($extract.FallbackMethod -eq '7Zip') {
-            Write-DATLogEntry -Value "[Dell] $($dup.FileName) was extracted with 7-Zip ($($extract.InfCount) INF file(s)) -- the DUP's own extraction staged nothing, which usually means endpoint protection (EDR/ASR/AppLocker) blocked the helper it runs from C:\ProgramData\dell\drivers" -Severity 2
-        } elseif ($extract.UsedFallback) {
-            Write-DATLogEntry -Value "[Dell] $($dup.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
-        }
-
-        $extractedIdentifiers.Add($(if ($dup.Identifier) { "$($dup.Identifier)" } else { "$($dup.FileName)" }))
-        $dellComponents.Add([ordered]@{
-            id          = $dup.Identifier
-            name        = $dup.Name
-            version     = $dup.Version
-            category    = $dup.Category
-            releaseDate = $dup.ReleaseDate
-            criticality = $dup.Criticality
-            type        = 'DRVR'
-        })
+        Invoke-DATDellLatestComponent -dup $dup @dellComponentArgs
     }
 
     $stagedFiles = @(Get-ChildItem -Path $stagingDir -Recurse -File -ErrorAction SilentlyContinue).Count
@@ -12375,6 +12563,86 @@ function Invoke-DATDellLatestDriverPackage {
     }
 
     return $buildVersion
+}
+
+function Invoke-DATLenovoLatestComponent {
+    <#
+    .SYNOPSIS
+        Checks, extracts and records one downloaded Lenovo package, for
+        Invoke-DATLenovoLatestDriverPackage.
+    .DESCRIPTION
+        The Lenovo twin of Invoke-DATDellLatestComponent: a build runs it for each package once
+        every download has finished, and a Driver Pack Explorer read also runs it as each download
+        lands. The parameters are named after the caller's variables, and the lists are its own.
+    #>
+    param (
+        $pkg,
+        [string]$pkgDlDir,
+        [string]$stagingDir,
+        [AllowEmptyString()][string]$Model,
+        $lnvComponents,
+        $extractedIdentifiers,
+        $nonDriverIdentifiers
+    )
+
+    $pkgFile = Join-Path $pkgDlDir $pkg.FileName
+
+    if ($pkg.Hash) {
+        $actual = Get-DATVerificationHash -FilePath $pkgFile -Algorithm SHA256
+        if ($actual -and ($actual -ieq $pkg.Hash)) {
+            Write-DATLogEntry -Value "[Lenovo] SHA256 verified: $($pkg.FileName)" -Severity 1
+        } elseif ($actual) {
+            Write-DATLogEntry -Value "[Lenovo] Hash mismatch for $($pkg.FileName) -- expected $($pkg.Hash), got $actual. Skipping." -Severity 3
+            Add-DATDriverDownloadFailure -OEM 'Lenovo' -Model $Model -Driver "$($pkg.Title)" -Reason 'Hash mismatch (SHA256) -- file integrity check failed'
+            Remove-Item $pkgFile -Force -ErrorAction SilentlyContinue
+            return
+        }
+    }
+
+    # Extract via the package's own ExtractCommand (Inno Setup: /VERYSILENT /DIR=%PACKAGEPATH% /EXTRACT=YES).
+    $outDir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $pkg.FileName)
+    # Quote the substituted path -- Lenovo ExtractCommands use an unquoted /DIR=%PACKAGEPATH%,
+    # which Inno Setup truncates at the first space (temp paths like "C:\DAT Testing\..." extract nothing).
+    $extractArgs = ($pkg.ExtractCmd -replace '(?i)^\s*\S+\.exe\s*', '') -replace '"?%PACKAGEPATH%"?', '"{TARGET}"'
+    if ([string]::IsNullOrWhiteSpace($extractArgs)) { $extractArgs = '/VERYSILENT /DIR="{TARGET}" /EXTRACT="YES"' }
+
+    Set-DATDriverPackExplorerStatus -Message "Extracting Lenovo driver: $($pkg.Title)..."
+    $extract = Invoke-DATLatestDriverExtract -OEM 'Lenovo' -PackagePath $pkgFile -Destination $outDir `
+        -ArgumentTemplate $extractArgs
+
+    if ($extract.Classification -eq 'NonDriverPayload') {
+        # An application rather than a driver -- a note, not a failure, and still counted
+        # towards the fingerprint so the model is not rebuilt every run (#936).
+        Write-DATLogEntry -Value "[Lenovo] $($pkg.Title) contains no drivers -- $($extract.Reason). Excluded from the driver package." -Severity 2
+        $nonDriverIdentifiers.Add("$($pkg.Id)|$($pkg.Version)")
+        Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    if ($extract.InfCount -eq 0) {
+        Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) staged no driver files (exit $($extract.ExitCode)) -- $($extract.Reason)" -Severity 3
+        Add-DATDriverDownloadFailure -OEM 'Lenovo' -Model $Model -Driver "$($pkg.Title)" `
+            -Reason "Extraction staged no drivers (exit $($extract.ExitCode)): $($extract.Reason)"
+        Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    if ($extract.UsedFallback) {
+        Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
+    }
+
+    $extractedIdentifiers.Add("$($pkg.Id)|$($pkg.Version)")
+    $lnvComponents.Add([ordered]@{
+        id          = $pkg.Id
+        name        = $pkg.Title
+        version     = $pkg.Version
+        category    = $pkg.Category
+        releaseDate = $pkg.ReleaseDate
+        criticality = $pkg.Severity
+        type        = 'DRVR'
+    })
+    # Driver Pack Explorer lists this driver now, not when the whole set has extracted
+    Publish-DATDriverPackExplorerRow -Root $stagingDir -Path $outDir -OEM 'Lenovo' -Label "Lenovo driver: $($pkg.Title)"
 }
 
 function Invoke-DATLenovoLatestDriverPackage {
@@ -12640,12 +12908,39 @@ function Invoke-DATLenovoLatestDriverPackage {
     # Downloads setting is above 1, otherwise sequentially. Returns the file names that landed on
     # disk; per-driver download failures are recorded inside the helper.
     $lnvDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = $_.DownloadUrl; FileName = $_.FileName; Name = $_.Title } })
+
+    # Each package's check, extraction and bookkeeping is Invoke-DATLenovoLatestComponent -- see the
+    # Dell path for why a Driver Pack Explorer read also runs it as each download lands.
+    $lnvComponentArgs = @{
+        pkgDlDir             = $pkgDlDir
+        stagingDir           = $stagingDir
+        Model                = $Model
+        lnvComponents        = $lnvComponents
+        extractedIdentifiers = $extractedIdentifiers
+        nonDriverIdentifiers = $nonDriverIdentifiers
+    }
+    $lnvEarly = @{ ByFile = @{}; Done = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase); Args = $lnvComponentArgs }
+    $lnvOnDownloaded = $null
+    if ($global:DATDriverPackExplorerRun) {
+        foreach ($selectedPkg in $selected) { $lnvEarly.ByFile["$($selectedPkg.FileName)"] = $selectedPkg }
+        $lnvOnDownloaded = {
+            param ($Item, $State)
+            $landedPkg = $State.ByFile["$($Item.FileName)"]
+            if ($null -eq $landedPkg -or -not $State.Done.Add("$($landedPkg.FileName)")) { return }
+            $componentArgs = $State.Args
+            Invoke-DATLenovoLatestComponent -pkg $landedPkg @componentArgs
+        }
+    }
     $downloadedFileNames = Invoke-DATConcurrentDriverDownload -Items $lnvDownloadItems -DestinationDirectory $pkgDlDir `
-        -OEM 'Lenovo' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency)
+        -OEM 'Lenovo' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency) `
+        -OnDownloaded $lnvOnDownloaded -OnDownloadedState $lnvEarly
 
     foreach ($pkg in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
         if ($abortReg.RunningState -eq 'Aborted') { throw "Lenovo download aborted by user" }
+
+        # Already handled as its download landed (Driver Pack Explorer reads only)
+        if ($lnvEarly.Done.Contains("$($pkg.FileName)")) { continue }
 
         $pkgFile = Join-Path $pkgDlDir $pkg.FileName
         if ($downloadedFileNames -notcontains $pkg.FileName -or -not (Test-Path $pkgFile)) {
@@ -12653,59 +12948,7 @@ function Invoke-DATLenovoLatestDriverPackage {
             continue
         }
 
-        if ($pkg.Hash) {
-            $actual = Get-DATVerificationHash -FilePath $pkgFile -Algorithm SHA256
-            if ($actual -and ($actual -ieq $pkg.Hash)) {
-                Write-DATLogEntry -Value "[Lenovo] SHA256 verified: $($pkg.FileName)" -Severity 1
-            } elseif ($actual) {
-                Write-DATLogEntry -Value "[Lenovo] Hash mismatch for $($pkg.FileName) -- expected $($pkg.Hash), got $actual. Skipping." -Severity 3
-                Add-DATDriverDownloadFailure -OEM 'Lenovo' -Model $Model -Driver "$($pkg.Title)" -Reason 'Hash mismatch (SHA256) -- file integrity check failed'
-                Remove-Item $pkgFile -Force -ErrorAction SilentlyContinue
-                continue
-            }
-        }
-
-        # Extract via the package's own ExtractCommand (Inno Setup: /VERYSILENT /DIR=%PACKAGEPATH% /EXTRACT=YES).
-        $outDir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $pkg.FileName)
-        # Quote the substituted path -- Lenovo ExtractCommands use an unquoted /DIR=%PACKAGEPATH%,
-        # which Inno Setup truncates at the first space (temp paths like "C:\DAT Testing\..." extract nothing).
-        $extractArgs = ($pkg.ExtractCmd -replace '(?i)^\s*\S+\.exe\s*', '') -replace '"?%PACKAGEPATH%"?', '"{TARGET}"'
-        if ([string]::IsNullOrWhiteSpace($extractArgs)) { $extractArgs = '/VERYSILENT /DIR="{TARGET}" /EXTRACT="YES"' }
-
-        $extract = Invoke-DATLatestDriverExtract -OEM 'Lenovo' -PackagePath $pkgFile -Destination $outDir `
-            -ArgumentTemplate $extractArgs
-
-        if ($extract.Classification -eq 'NonDriverPayload') {
-            # An application rather than a driver -- a note, not a failure, and still counted
-            # towards the fingerprint so the model is not rebuilt every run (#936).
-            Write-DATLogEntry -Value "[Lenovo] $($pkg.Title) contains no drivers -- $($extract.Reason). Excluded from the driver package." -Severity 2
-            $nonDriverIdentifiers.Add("$($pkg.Id)|$($pkg.Version)")
-            Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
-            continue
-        }
-
-        if ($extract.InfCount -eq 0) {
-            Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) staged no driver files (exit $($extract.ExitCode)) -- $($extract.Reason)" -Severity 3
-            Add-DATDriverDownloadFailure -OEM 'Lenovo' -Model $Model -Driver "$($pkg.Title)" `
-                -Reason "Extraction staged no drivers (exit $($extract.ExitCode)): $($extract.Reason)"
-            Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
-            continue
-        }
-
-        if ($extract.UsedFallback) {
-            Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
-        }
-
-        $extractedIdentifiers.Add("$($pkg.Id)|$($pkg.Version)")
-        $lnvComponents.Add([ordered]@{
-            id          = $pkg.Id
-            name        = $pkg.Title
-            version     = $pkg.Version
-            category    = $pkg.Category
-            releaseDate = $pkg.ReleaseDate
-            criticality = $pkg.Severity
-            type        = 'DRVR'
-        })
+        Invoke-DATLenovoLatestComponent -pkg $pkg @lnvComponentArgs
     }
 
     $stagedFiles = @(Get-ChildItem -Path $stagingDir -Recurse -File -ErrorAction SilentlyContinue).Count
@@ -13484,6 +13727,144 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             Set-DATRegistryValue -Name "DownloadBytes" -Value "0" -Type String
             Set-DATRegistryValue -Name "BytesTransferred" -Value "0" -Type String
 
+            # OS identifier for INF path lookup
+            $OsId = if ($HPOS -eq 'Win11') { 'W11' } else { 'WT64' }
+            $fullInfPathName = "$($OsId)_$($WindowsBuild.ToUpper())_INFPath"
+            $fallbackInfPathName = "$($OsId)_INFPath"
+
+            # Rich per-SoftPaq detail for the WIM manifest (name/version/category/date).
+            $hpComponents = New-Object System.Collections.Generic.List[object]
+            # Counters and the SoftPaqs already extracted, shared by the extraction loop (Step 3)
+            # and a Driver Pack Explorer read, which extracts each SoftPaq as soon as it lands
+            $hpExtract = @{
+                Extracted = 0
+                Skipped   = 0
+                Total     = $totalSoftPaqs
+                Done      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            }
+
+            # Extracts one SoftPaq and copies the drivers its metadata names into staging. Step 3
+            # runs it for each SoftPaq; a Driver Pack Explorer read also runs it, through
+            # $extractSoftPaqEarly, as each download lands. Run with & from this function only, so
+            # the variables it reads are this function's.
+            $extractSoftPaq = {
+                param ($spId)
+
+                $spFile = Join-Path $HPTempDirectory "SP$spId.exe"
+                $spExtractDir = Join-Path $HPExtractDir "$spId"
+                $spStagingDir = Join-Path $HPStagingDir "$spId"
+
+                $hpExtract.Extracted++
+                Set-DATRegistryValue -Name "RunningMessage" -Value "Extracting SoftPaq SP$spId ($($hpExtract.Extracted) of $($hpExtract.Total))..." -Type String
+                Set-DATRegistryValue -Name "BytesTransferred" -Value "$($hpExtract.Extracted)" -Type String
+                Set-DATRegistryValue -Name "DownloadBytes" -Value "$($hpExtract.Total)" -Type String
+
+                if (-not (Test-Path $spFile)) {
+                    Write-DATLogEntry -Value "[HP] SP$spId.exe not found -- skipping" -Severity 2
+                    $hpExtract.Skipped++
+                    return
+                }
+
+                # Extract SoftPaq silently (timeout after 5 minutes to avoid hangs)
+                Write-DATLogEntry -Value "[HP] Extracting SP$spId..." -Severity 1
+                if (-not (Test-Path $spExtractDir)) { New-Item -Path $spExtractDir -ItemType Directory -Force | Out-Null }
+                try {
+                    $extractProc = Start-Process -FilePath $spFile -ArgumentList "-e", "-f `"$spExtractDir`"", "-s" `
+                        -WindowStyle Hidden -PassThru
+                    if (-not $extractProc.WaitForExit(300000)) {
+                        try { $extractProc.Kill() } catch {}
+                        Write-DATLogEntry -Value "[HP] SP$spId extraction timed out after 5 minutes -- skipping" -Severity 3
+                        $hpExtract.Skipped++
+                        return
+                    }
+                    if ($extractProc.ExitCode -ne 0) {
+                        Write-DATLogEntry -Value "[HP] SP$spId extraction exited with code $($extractProc.ExitCode)" -Severity 2
+                    }
+                } catch {
+                    Write-DATLogEntry -Value "[HP] SP$spId extraction failed: $($_.Exception.Message)" -Severity 3
+                    $hpExtract.Skipped++
+                    return
+                }
+
+                # Get metadata for INF path mapping
+                try {
+                    $metadata = Get-HPSoftpaqMetadata -Number $spId -MaxRetries 3
+                } catch {
+                    Write-DATLogEntry -Value "[HP] SP$spId metadata lookup failed: $($_.Exception.Message) -- copying all extracted content" -Severity 2
+                    $hpComponents.Add([ordered]@{
+                        id          = "SP$spId"
+                        name        = if ($spNameMap.ContainsKey($spId)) { $spNameMap[$spId] } else { "SoftPaq $spId" }
+                        version     = $null
+                        category    = $null
+                        releaseDate = $null
+                        type        = 'SoftPaq'
+                    })
+                    # Fallback: copy everything
+                    if (-not (Test-Path $spStagingDir)) { New-Item -Path $spStagingDir -ItemType Directory -Force | Out-Null }
+                    Copy-Item "$spExtractDir\*" $spStagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                    Publish-DATDriverPackExplorerRow -Root $HPStagingDir -Path $spStagingDir -OEM 'HP' -Components @($hpComponents[$hpComponents.Count - 1]) -Label "SoftPaq SP$spId"
+                    return
+                }
+
+                $hpComponents.Add([ordered]@{
+                    id          = "SP$spId"
+                    name        = if ($spNameMap.ContainsKey($spId)) { $spNameMap[$spId] } else { Get-DATHPMetaValue -Meta $metadata -Keys @('US', 'Title') }
+                    version     = Get-DATHPMetaValue -Meta $metadata -Keys @('Version')
+                    category    = Get-DATHPMetaValue -Meta $metadata -Keys @('Category')
+                    releaseDate = Get-DATHPMetaValue -Meta $metadata -Keys @('DateReleased', 'ReleaseDate', 'Date')
+                    type        = 'SoftPaq'
+                })
+
+                if ($metadata.ContainsKey('Devices_INFPath')) {
+                    # Determine which INF path key to use
+                    $infPathName = if ($metadata.Devices_INFPath.ContainsKey($fullInfPathName)) {
+                        $fullInfPathName
+                    } elseif ($metadata.Devices_INFPath.ContainsKey($fallbackInfPathName)) {
+                        $fallbackInfPathName
+                    } else { $null }
+
+                    if ($infPathName) {
+                        $infPaths = @($metadata.Devices_INFPath[$infPathName])
+                        if (-not (Test-Path $spStagingDir)) { New-Item -Path $spStagingDir -ItemType Directory -Force | Out-Null }
+                        foreach ($infPath in $infPaths) {
+                            $infPath = $infPath.TrimStart('.\')
+                            $absoluteInfPath = Join-Path $spExtractDir $infPath
+                            if (Test-Path $absoluteInfPath) {
+                                Write-DATLogEntry -Value "[HP] SP$spId copying INF path: $infPath" -Severity 1
+                                Copy-Item $absoluteInfPath $spStagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                            } else {
+                                Write-DATLogEntry -Value "[HP] SP$spId INF path not found: $absoluteInfPath" -Severity 2
+                            }
+                        }
+                        # Driver Pack Explorer lists this SoftPaq now, not when every SoftPaq has extracted
+                        Publish-DATDriverPackExplorerRow -Root $HPStagingDir -Path $spStagingDir -OEM 'HP' -Components @($hpComponents[$hpComponents.Count - 1]) -Label "SoftPaq SP$spId"
+                    } else {
+                        Write-DATLogEntry -Value "[HP] SP$spId missing INF path key ($fullInfPathName / $fallbackInfPathName) -- skipping" -Severity 2
+                        $hpExtract.Skipped++
+                    }
+                } else {
+                    Write-DATLogEntry -Value "[HP] SP$spId is not DPB compliant (no Devices_INFPath) -- skipping" -Severity 2
+                    $hpExtract.Skipped++
+                }
+            }
+
+            # Driver Pack Explorer reads only: a SoftPaq that has landed is extracted and listed
+            # straight away. It gets the signature check Step 2b gives every SoftPaq before it runs,
+            # so nothing unsigned is ever run; one that fails stops the read, as it fails a build.
+            $extractSoftPaqEarly = {
+                param ($spId)
+
+                if (-not $hpExtract.Done.Add("$spId")) { return }
+                $earlyFile = Join-Path $HPTempDirectory "SP$spId.exe"
+                if (-not (Test-Path -LiteralPath $earlyFile)) { return }
+                if (-not (Test-DATFileSignature -FilePath $earlyFile -AllowedPublishers $script:DATHPSoftPaqPublishers -Context "HP SoftPaq SP$spId")) {
+                    Remove-Item -LiteralPath $earlyFile -Force -ErrorAction SilentlyContinue
+                    Write-DATLogEntry -Value "[HP] Refusing to run SP$spId, which is not signed by HP. It was deleted without being run; the next read downloads it again." -Severity 3
+                    throw "HP SoftPaq signature check failed for $Model -- SP$spId not signed by HP"
+                }
+                & $extractSoftPaq $spId
+            }
+
             # ── Step 2: Download SoftPaqs in parallel (separate processes) ────────
             # Check for abort before starting downloads
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
@@ -13511,6 +13892,15 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             $failedDownloads = @()
             $activeProcs = @{}  # spId -> Process object
             $tempScripts = @{}  # spId -> temp .ps1 path
+            # SoftPaqs waiting for $extractSoftPaqEarly (Driver Pack Explorer reads only). Cached
+            # ones are there already, so they are read while the rest download.
+            # ::new() and .ToArray(): see $landedItems in Invoke-DATConcurrentDriverDownload
+            $hpEarlyPending = [System.Collections.Generic.List[string]]::new()
+            if ($global:DATDriverPackExplorerRun) {
+                foreach ($spId in $SoftPaqIDs) {
+                    if (Test-Path (Join-Path $HPTempDirectory "SP$spId.exe")) { $hpEarlyPending.Add("$spId") }
+                }
+            }
 
             # Resolve powershell executable path
             $pwshExe = if ($PSVersionTable.PSVersion.Major -ge 7) {
@@ -13547,6 +13937,10 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                         Write-DATLogEntry -Value "[HP] Started SP$spId download (PID $($proc.Id))" -Severity 1
                     }
 
+                    # SoftPaqs that have landed, now that the free slots are downloading again
+                    foreach ($earlyId in $hpEarlyPending.ToArray()) { & $extractSoftPaqEarly $earlyId }
+                    $hpEarlyPending.Clear()
+
                     # Check for completed processes
                     $finishedIds = @($activeProcs.Keys | Where-Object { $activeProcs[$_].HasExited })
                     foreach ($spId in $finishedIds) {
@@ -13561,6 +13955,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                         if ($proc.ExitCode -eq 0 -and (Test-Path $savePath)) {
                             $completedDownloads++
                             Write-DATLogEntry -Value "[HP] SP$spId download completed (PID $($proc.Id))" -Severity 1
+                            if ($global:DATDriverPackExplorerRun) { $hpEarlyPending.Add("$spId") }
                         } else {
                             $failedDownloads += $spId
                             Write-DATLogEntry -Value "[HP] SP$spId download failed (exit code $($proc.ExitCode), PID $($proc.Id))" -Severity 3
@@ -13593,6 +13988,9 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
 
                     Start-Sleep -Seconds 2
                 }
+                # The last SoftPaqs to land, or every cached one when nothing needed downloading
+                foreach ($earlyId in $hpEarlyPending.ToArray()) { & $extractSoftPaqEarly $earlyId }
+                $hpEarlyPending.Clear()
             } finally {
                 # Kill all active download processes on abort or error
                 foreach ($spId in @($activeProcs.Keys)) {
@@ -13685,121 +14083,24 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             Set-DATRegistryValue -Name "RunningMode" -Value "Extracting" -Type String
             Write-DATLogEntry -Value "[HP] Extracting $($successfulIDs.Count) SoftPaqs and copying drivers..." -Severity 1
 
-            # OS identifier for INF path lookup
-            $OsId = if ($HPOS -eq 'Win11') { 'W11' } else { 'WT64' }
-            $fullInfPathName = "$($OsId)_$($WindowsBuild.ToUpper())_INFPath"
-            $fallbackInfPathName = "$($OsId)_INFPath"
+            # The INF path keys were worked out before the downloads, for a Driver Pack Explorer read
             Write-DATLogEntry -Value "[HP] INF path keys: primary=$fullInfPathName, fallback=$fallbackInfPathName" -Severity 1
 
-            $extractedCount = 0
-            $skippedCount = 0
-            # Rich per-SoftPaq detail for the WIM manifest (name/version/category/date).
-            $hpComponents = New-Object System.Collections.Generic.List[object]
-
+            $hpExtract.Total = $successfulIDs.Count
             foreach ($spId in $successfulIDs) {
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
                 if ($abortReg.RunningState -eq 'Aborted') { throw "HP download aborted by user" }
 
-                $spFile = Join-Path $HPTempDirectory "SP$spId.exe"
-                $spExtractDir = Join-Path $HPExtractDir "$spId"
-                $spStagingDir = Join-Path $HPStagingDir "$spId"
-
-                $extractedCount++
-                Set-DATRegistryValue -Name "RunningMessage" -Value "Extracting SoftPaq SP$spId ($extractedCount of $($successfulIDs.Count))..." -Type String
-                Set-DATRegistryValue -Name "BytesTransferred" -Value "$extractedCount" -Type String
-                Set-DATRegistryValue -Name "DownloadBytes" -Value "$($successfulIDs.Count)" -Type String
-
-                if (-not (Test-Path $spFile)) {
-                    Write-DATLogEntry -Value "[HP] SP$spId.exe not found -- skipping" -Severity 2
-                    $skippedCount++
-                    continue
-                }
-
-                # Extract SoftPaq silently (timeout after 5 minutes to avoid hangs)
-                Write-DATLogEntry -Value "[HP] Extracting SP$spId..." -Severity 1
-                if (-not (Test-Path $spExtractDir)) { New-Item -Path $spExtractDir -ItemType Directory -Force | Out-Null }
-                try {
-                    $extractProc = Start-Process -FilePath $spFile -ArgumentList "-e", "-f `"$spExtractDir`"", "-s" `
-                        -WindowStyle Hidden -PassThru
-                    if (-not $extractProc.WaitForExit(300000)) {
-                        try { $extractProc.Kill() } catch {}
-                        Write-DATLogEntry -Value "[HP] SP$spId extraction timed out after 5 minutes -- skipping" -Severity 3
-                        $skippedCount++
-                        continue
-                    }
-                    if ($extractProc.ExitCode -ne 0) {
-                        Write-DATLogEntry -Value "[HP] SP$spId extraction exited with code $($extractProc.ExitCode)" -Severity 2
-                    }
-                } catch {
-                    Write-DATLogEntry -Value "[HP] SP$spId extraction failed: $($_.Exception.Message)" -Severity 3
-                    $skippedCount++
-                    continue
-                }
-
-                # Get metadata for INF path mapping
-                try {
-                    $metadata = Get-HPSoftpaqMetadata -Number $spId -MaxRetries 3
-                } catch {
-                    Write-DATLogEntry -Value "[HP] SP$spId metadata lookup failed: $($_.Exception.Message) -- copying all extracted content" -Severity 2
-                    $hpComponents.Add([ordered]@{
-                        id          = "SP$spId"
-                        name        = if ($spNameMap.ContainsKey($spId)) { $spNameMap[$spId] } else { "SoftPaq $spId" }
-                        version     = $null
-                        category    = $null
-                        releaseDate = $null
-                        type        = 'SoftPaq'
-                    })
-                    # Fallback: copy everything
-                    if (-not (Test-Path $spStagingDir)) { New-Item -Path $spStagingDir -ItemType Directory -Force | Out-Null }
-                    Copy-Item "$spExtractDir\*" $spStagingDir -Recurse -Force -ErrorAction SilentlyContinue
-                    continue
-                }
-
-                $hpComponents.Add([ordered]@{
-                    id          = "SP$spId"
-                    name        = if ($spNameMap.ContainsKey($spId)) { $spNameMap[$spId] } else { Get-DATHPMetaValue -Meta $metadata -Keys @('US', 'Title') }
-                    version     = Get-DATHPMetaValue -Meta $metadata -Keys @('Version')
-                    category    = Get-DATHPMetaValue -Meta $metadata -Keys @('Category')
-                    releaseDate = Get-DATHPMetaValue -Meta $metadata -Keys @('DateReleased', 'ReleaseDate', 'Date')
-                    type        = 'SoftPaq'
-                })
-
-                if ($metadata.ContainsKey('Devices_INFPath')) {
-                    # Determine which INF path key to use
-                    $infPathName = if ($metadata.Devices_INFPath.ContainsKey($fullInfPathName)) {
-                        $fullInfPathName
-                    } elseif ($metadata.Devices_INFPath.ContainsKey($fallbackInfPathName)) {
-                        $fallbackInfPathName
-                    } else { $null }
-
-                    if ($infPathName) {
-                        $infPaths = @($metadata.Devices_INFPath[$infPathName])
-                        if (-not (Test-Path $spStagingDir)) { New-Item -Path $spStagingDir -ItemType Directory -Force | Out-Null }
-                        foreach ($infPath in $infPaths) {
-                            $infPath = $infPath.TrimStart('.\')
-                            $absoluteInfPath = Join-Path $spExtractDir $infPath
-                            if (Test-Path $absoluteInfPath) {
-                                Write-DATLogEntry -Value "[HP] SP$spId copying INF path: $infPath" -Severity 1
-                                Copy-Item $absoluteInfPath $spStagingDir -Recurse -Force -ErrorAction SilentlyContinue
-                            } else {
-                                Write-DATLogEntry -Value "[HP] SP$spId INF path not found: $absoluteInfPath" -Severity 2
-                            }
-                        }
-                    } else {
-                        Write-DATLogEntry -Value "[HP] SP$spId missing INF path key ($fullInfPathName / $fallbackInfPathName) -- skipping" -Severity 2
-                        $skippedCount++
-                    }
-                } else {
-                    Write-DATLogEntry -Value "[HP] SP$spId is not DPB compliant (no Devices_INFPath) -- skipping" -Severity 2
-                    $skippedCount++
-                }
+                # Already extracted as its download landed (Driver Pack Explorer reads only)
+                if (-not $hpExtract.Done.Add("$spId")) { continue }
+                & $extractSoftPaq $spId
             }
 
             # Clean up extracted temp files (keep staging)
             Remove-Item -Path "$HPExtractDir\*" -Recurse -Force -ErrorAction SilentlyContinue
 
             $stagedFiles = (Get-ChildItem -Path $HPStagingDir -Recurse -File -ErrorAction SilentlyContinue).Count
-            Write-DATLogEntry -Value "[HP] Extraction complete: $stagedFiles driver files staged, $skippedCount SoftPaqs skipped" -Severity 1
+            Write-DATLogEntry -Value "[HP] Extraction complete: $stagedFiles driver files staged, $($hpExtract.Skipped) SoftPaqs skipped" -Severity 1
 
             if ($stagedFiles -eq 0) {
                 throw "No driver files were extracted from HP SoftPaqs for $Model"
@@ -25834,6 +26135,8 @@ function Save-DATDellLatestManifest {
     param (
         [Parameter(Mandatory)][hashtable]$Manifest
     )
+    # A Driver Pack Explorer lookup builds nothing, so it must not change what the next build compares against
+    if ($global:DATDriverPackExplorerRun) { return $true }
     $path = Get-DATDellLatestManifestPath
     try {
         $json = $Manifest | ConvertTo-Json -Depth 6
@@ -26056,6 +26359,8 @@ function Save-DATLenovoLatestManifest {
     param (
         [Parameter(Mandatory)][hashtable]$Manifest
     )
+    # A Driver Pack Explorer lookup builds nothing, so it must not change what the next build compares against
+    if ($global:DATDriverPackExplorerRun) { return $true }
     $path = Get-DATLenovoLatestManifestPath
     try {
         $json = $Manifest | ConvertTo-Json -Depth 6
@@ -26180,6 +26485,8 @@ function Save-DATHPSoftPaqManifest {
     param (
         [Parameter(Mandatory)][hashtable]$Manifest
     )
+    # A Driver Pack Explorer lookup builds nothing, so it must not change what the next build compares against
+    if ($global:DATDriverPackExplorerRun) { return $true }
     $path = Get-DATHPSoftPaqManifestPath
     try {
         $json = $Manifest | ConvertTo-Json -Depth 6
@@ -26543,6 +26850,8 @@ function Send-DATDriverManifest {
         [AllowEmptyString()][string]$Architecture = ''
     )
 
+    # A Driver Pack Explorer lookup is not a package, so there is nothing to report
+    if ($global:DATDriverPackExplorerRun) { return $false }
     if (-not (Test-DATTelemetryEnabled)) { return $false }
 
     $config = Get-DATTelemetryConfig
@@ -27601,3 +27910,1008 @@ function Repair-DATDriverPackageNames {
 }
 
 #endregion Driver Package Name Repair
+
+#region Driver Pack Explorer
+
+# Windows build numbers the driver catalog uses in place of a release name
+$script:DATCatalogBuildLabels = @{ '22000' = '21H2'; '22621' = '22H2'; '22631' = '23H2'; '26100' = '24H2'; '26200' = '25H2'; '26300' = '26H2'; '28000' = '26H1' }
+
+function ConvertFrom-DATInfBytes {
+    # Vendors ship INFs as UTF-16, UTF-8 or a legacy code page, usually with no marker to say which
+    param ([byte[]]$Bytes)
+
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) {
+        return [System.Text.Encoding]::UTF8.GetString($Bytes, 3, $Bytes.Length - 3)
+    }
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
+        return [System.Text.Encoding]::Unicode.GetString($Bytes, 2, $Bytes.Length - 2)
+    }
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) {
+        return [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 2, $Bytes.Length - 2)
+    }
+    # UTF-16 with no marker leaves a zero byte beside every ASCII character
+    if ($Bytes.Length -ge 4 -and $Bytes[1] -eq 0 -and $Bytes[3] -eq 0) { return [System.Text.Encoding]::Unicode.GetString($Bytes) }
+    if ($Bytes.Length -ge 4 -and $Bytes[0] -eq 0 -and $Bytes[2] -eq 0) { return [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes) }
+    return [System.Text.Encoding]::GetEncoding('iso-8859-1').GetString($Bytes)
+}
+
+function Get-DATInfSection {
+    # Returns section name (lower case) -> entries, with comments removed and continued lines joined
+    param ([AllowEmptyString()][string]$Text)
+
+    $sections = @{}
+    $entries = $null
+    $pending = ''
+    foreach ($raw in ($Text -split "\r\n|\n|\r")) {
+        # A semicolon starts a comment unless it is inside quotes
+        $line = $raw
+        if ($line.IndexOf(';') -ge 0) {
+            $inQuote = $false
+            for ($i = 0; $i -lt $line.Length; $i++) {
+                $ch = $line[$i]
+                if ($ch -eq '"') { $inQuote = -not $inQuote }
+                elseif ($ch -eq ';' -and -not $inQuote) { $line = $line.Substring(0, $i); break }
+            }
+        }
+        $line = $pending + $line.Trim()
+        $pending = ''
+        if ($line.EndsWith('\')) {
+            $pending = $line.Substring(0, $line.Length - 1).TrimEnd() + ' '
+            continue
+        }
+        if ($line.Length -eq 0) { continue }
+
+        if ($line[0] -eq '[') {
+            $close = $line.IndexOf(']')
+            if ($close -gt 1) {
+                $name = $line.Substring(1, $close - 1).Trim().ToLowerInvariant()
+                if (-not $sections.ContainsKey($name)) { $sections[$name] = New-Object System.Collections.Generic.List[string] }
+                $entries = $sections[$name]
+            }
+            continue
+        }
+        if ($null -ne $entries) { $entries.Add($line) }
+    }
+    if ($pending.Trim().Length -gt 0 -and $null -ne $entries) { $entries.Add($pending.Trim()) }
+    return $sections
+}
+
+function Resolve-DATInfValue {
+    # Strips quotes and replaces %tokens%. An unknown token stays visible rather than going blank.
+    param ([AllowEmptyString()][string]$Value, [hashtable]$Strings)
+
+    $resolved = $Value.Trim()
+    if ($resolved.Length -ge 2 -and $resolved[0] -eq '"' -and $resolved[$resolved.Length - 1] -eq '"') {
+        $resolved = $resolved.Substring(1, $resolved.Length - 2).Replace('""', '"')
+    }
+    if ($resolved.IndexOf('%') -lt 0) { return $resolved }
+    foreach ($match in [regex]::Matches($resolved, '%([^%]+)%')) {
+        $key = $match.Groups[1].Value.Trim().ToLowerInvariant()
+        if ($Strings.ContainsKey($key)) { $resolved = $resolved.Replace($match.Value, $Strings[$key]) }
+    }
+    return $resolved
+}
+
+function Get-DATInfDetail {
+    <#
+    .SYNOPSIS
+        Reads a driver INF: class, vendor, version, date, architectures, device names and hardware IDs.
+    .DESCRIPTION
+        Unlike the quick scan in New-DATDriverManifest, this reads the whole file and resolves
+        %tokens% from the Strings section, so a provider or device shows its name. The default
+        Strings section wins, and a localized one fills any gaps.
+    .PARAMETER Path
+        The INF file.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path
+    )
+
+    $sections = Get-DATInfSection -Text (ConvertFrom-DATInfBytes -Bytes ([System.IO.File]::ReadAllBytes($Path)))
+
+    $strings = @{}
+    $stringSections = @($sections.Keys | Where-Object { $_ -eq 'strings' -or $_ -like 'strings.*' } |
+        Sort-Object -Property @{ Expression = { $_ -ne 'strings' } }, @{ Expression = { $_ } })
+    foreach ($name in $stringSections) {
+        foreach ($entry in $sections[$name]) {
+            $split = $entry.IndexOf('=')
+            if ($split -lt 1) { continue }
+            $key = $entry.Substring(0, $split).Trim().ToLowerInvariant()
+            if (-not $strings.ContainsKey($key)) {
+                $strings[$key] = Resolve-DATInfValue -Value $entry.Substring($split + 1) -Strings @{}
+            }
+        }
+    }
+
+    $version = @{}
+    if ($sections.ContainsKey('version')) {
+        foreach ($entry in $sections['version']) {
+            $split = $entry.IndexOf('=')
+            if ($split -lt 1) { continue }
+            $version[$entry.Substring(0, $split).Trim().ToLowerInvariant()] = $entry.Substring($split + 1).Trim()
+        }
+    }
+
+    $driverVersion = ''
+    $releaseDate = ''
+    if ($version.ContainsKey('driverver')) {
+        $parts = (Resolve-DATInfValue -Value $version['driverver'] -Strings $strings) -split ','
+        $releaseDate = $parts[0].Trim()
+        if ($parts.Count -gt 1) { $driverVersion = $parts[1].Trim() }
+        $parsedDate = [datetime]::MinValue
+        if ([datetime]::TryParseExact($releaseDate, [string[]]@('MM/dd/yyyy', 'M/d/yyyy'),
+                [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+            $releaseDate = $parsedDate.ToString('yyyy-MM-dd')
+        }
+    }
+
+    $catalogKey = @($version.Keys | Where-Object { $_ -eq 'catalogfile' })
+    if ($catalogKey.Count -eq 0) {
+        $catalogKey = @($version.Keys | Where-Object { $_ -like 'catalogfile.*' } |
+            Sort-Object -Property @{ Expression = { $_ -notlike '*amd64*' } }, @{ Expression = { $_ } })
+    }
+
+    # [Manufacturer] names the model sections, and its decorations say which platforms they cover
+    $manufacturer = ''
+    $architectures = New-Object System.Collections.Generic.List[string]
+    $descriptions = New-Object System.Collections.Generic.List[string]
+    $hardwareIds = New-Object System.Collections.Generic.List[string]
+    $seenDescriptions = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if ($sections.ContainsKey('manufacturer')) {
+        foreach ($entry in $sections['manufacturer']) {
+            $split = $entry.IndexOf('=')
+            $left = if ($split -ge 1) { $entry.Substring(0, $split) } else { $entry }
+            $right = if ($split -ge 1) { $entry.Substring($split + 1) } else { $entry }
+            if ([string]::IsNullOrEmpty($manufacturer)) { $manufacturer = Resolve-DATInfValue -Value $left -Strings $strings }
+
+            $parts = @($right -split ',' | ForEach-Object { $_.Trim() })
+            $modelSection = $parts[0].ToLowerInvariant()
+            # Only these hold devices. Other sections can share the prefix, such as [Maker.AddReg].
+            $modelSections = New-Object System.Collections.Generic.List[string]
+            $modelSections.Add($modelSection)
+            foreach ($decoration in @($parts | Select-Object -Skip 1)) {
+                $modelSections.Add("$modelSection.$($decoration.ToLowerInvariant())")
+                if ($decoration -notmatch '(?i)^nt(amd64|arm64|x86|ia64|arm)\b') { continue }
+                $architecture = switch ($Matches[1].ToLowerInvariant()) {
+                    'amd64' { 'x64' }
+                    'arm64' { 'Arm64' }
+                    'x86'   { 'x86' }
+                    'ia64'  { 'IA64' }
+                    default { 'ARM' }
+                }
+                if (-not $architectures.Contains($architecture)) { $architectures.Add($architecture) }
+            }
+
+            foreach ($name in $modelSections) {
+                if (-not $sections.ContainsKey($name)) { continue }
+                foreach ($model in $sections[$name]) {
+                    $modelSplit = $model.IndexOf('=')
+                    if ($modelSplit -lt 1) { continue }
+                    $description = Resolve-DATInfValue -Value $model.Substring(0, $modelSplit) -Strings $strings
+                    if ($seenDescriptions.Add($description)) { $descriptions.Add($description) }
+                    foreach ($id in @($model.Substring($modelSplit + 1) -split ',' | Select-Object -Skip 1)) {
+                        $trimmedId = (Resolve-DATInfValue -Value $id -Strings $strings).Trim()
+                        if ($trimmedId.Length -gt 0 -and $seenIds.Add($trimmedId)) { $hardwareIds.Add($trimmedId) }
+                    }
+                }
+            }
+        }
+    }
+
+    $classValue = if ($version.ContainsKey('class')) { Resolve-DATInfValue -Value $version['class'] -Strings $strings } else { '' }
+    $classGuid = if ($version.ContainsKey('classguid')) { Resolve-DATInfValue -Value $version['classguid'] -Strings $strings } else { '' }
+    $provider = if ($version.ContainsKey('provider')) { Resolve-DATInfValue -Value $version['provider'] -Strings $strings } else { '' }
+    $catalogFile = if ($catalogKey.Count -gt 0) { Resolve-DATInfValue -Value $version[$catalogKey[0]] -Strings $strings } else { '' }
+
+    [pscustomobject]@{
+        InfName            = [System.IO.Path]::GetFileName($Path)
+        Class              = $classValue
+        ClassGuid          = $classGuid
+        Provider           = $provider
+        Manufacturer       = $manufacturer
+        Version            = $driverVersion
+        ReleaseDate        = $releaseDate
+        CatalogFile        = $catalogFile
+        Architectures      = $architectures.ToArray()
+        DeviceDescriptions = $descriptions.ToArray()
+        HardwareIds        = $hardwareIds.ToArray()
+    }
+}
+
+function Get-DATDriverPackContent {
+    <#
+    .SYNOPSIS
+        Reads every INF in an extracted driver pack into one row per driver.
+    .DESCRIPTION
+        For HP SoftPaq builds each SoftPaq is staged in a folder named after its number, and
+        DATDriverManifest.json names it, so those rows carry a SoftPaq section. An HP driver pack
+        is a single SoftPaq with no such folders, so it stays flat, as do other manufacturers.
+
+        A Driver Pack Explorer read lists drivers before the whole pack has extracted: the Latest
+        Drivers paths read each driver's folder as soon as it lands (Publish-DATDriverPackExplorerRow).
+        -RelativeTo and -Components give those early rows the RelativePath and SoftPaq section the
+        finished read gives them, and -ReadCache lets the finished read reuse what was parsed early,
+        because parsing is most of the time a read takes (about 20 ms an INF).
+    .PARAMETER Path
+        The folder holding the extracted drivers.
+    .PARAMETER OEM
+        The manufacturer.
+    .PARAMETER RelativeTo
+        The folder RelativePath is measured from, when -Path is one driver's folder inside it.
+        Defaults to -Path.
+    .PARAMETER Components
+        HP SoftPaq records (id, name, version, category, releaseDate) to use instead of
+        DATDriverManifest.json, which is only written once the whole pack has extracted.
+    .PARAMETER RowSink
+        A queue that receives each row as soon as it is read.
+    .PARAMETER ReadCache
+        Parsed INF files to reuse and add to, keyed by RelativePath, size and last write time.
+        Only successful parses are kept, so an INF that could not be read is tried again.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [AllowEmptyString()][string]$OEM = '',
+        [AllowEmptyString()][string]$RelativeTo = '',
+        [object[]]$Components,
+        [System.Collections.Concurrent.ConcurrentQueue[object]]$RowSink,
+        [System.Collections.IDictionary]$ReadCache
+    )
+
+    $root = (Get-Item -LiteralPath $Path).FullName.TrimEnd('\', '/')
+    $relativeRoot = if ([string]::IsNullOrEmpty($RelativeTo)) { $root } else { (Get-Item -LiteralPath $RelativeTo).FullName.TrimEnd('\', '/') }
+
+    # Not $components: PowerShell names are case-insensitive, so that would overwrite -Components
+    $componentById = @{}
+    if ($OEM -eq 'HP') {
+        $manifestPath = Join-Path $root 'DATDriverManifest.json'
+        $componentSource = @()
+        if ($PSBoundParameters.ContainsKey('Components')) {
+            $componentSource = @($Components)
+        } elseif (Test-Path -LiteralPath $manifestPath) {
+            try {
+                $componentSource = @((Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop | ConvertFrom-Json).components)
+            } catch {
+                Write-DATLogEntry -Value "[Driver Pack Explorer] Could not read $manifestPath -- $($_.Exception.Message)" -Severity 2
+            }
+        }
+        foreach ($component in $componentSource) {
+            if ($null -ne $component -and -not [string]::IsNullOrEmpty("$($component.id)")) { $componentById["$($component.id)"] = $component }
+        }
+    }
+
+    $rows = foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)) {
+        $base = if ($file.FullName.StartsWith("$relativeRoot\", [System.StringComparison]::OrdinalIgnoreCase)) { $relativeRoot } else { $root }
+        $relativePath = $file.FullName.Substring($base.Length).TrimStart('\', '/')
+
+        $softPaq = ''; $softPaqId = ''; $softPaqName = ''; $softPaqVersion = ''; $softPaqCategory = ''; $softPaqDate = ''
+        if ($componentById.Count -gt 0) {
+            $softPaq = 'Other drivers'
+            if (($relativePath -split '[\\/]')[0] -match '(?i)^(?:sp)?(\d{4,})$') {
+                $softPaqId = "SP$($Matches[1])"
+                $softPaq = $softPaqId
+                if ($componentById.ContainsKey($softPaqId)) {
+                    $component = $componentById[$softPaqId]
+                    $softPaqName = "$($component.name)"
+                    $softPaqVersion = "$($component.version)"
+                    $softPaqCategory = "$($component.category)"
+                    $softPaqDate = "$($component.releaseDate)"
+                    if ($softPaqName) { $softPaq = "$softPaqId - $softPaqName" }
+                }
+            }
+        }
+
+        $detail = $null
+        $readError = ''
+        $cacheKey = "$relativePath|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+        if ($null -ne $ReadCache -and $ReadCache.Contains($cacheKey)) {
+            $detail = $ReadCache[$cacheKey]
+        } else {
+            try {
+                $detail = Get-DATInfDetail -Path $file.FullName
+                if ($null -ne $ReadCache -and $null -ne $detail) { $ReadCache[$cacheKey] = $detail }
+            } catch {
+                $readError = $_.Exception.Message
+                Write-DATLogEntry -Value "[Driver Pack Explorer] Could not read $relativePath -- $readError" -Severity 2
+            }
+        }
+
+        # @() on the outside: an if expression turns a one-item array into the item itself
+        $deviceNames = @(if ($detail) { $detail.DeviceDescriptions })
+        $row = [pscustomobject]@{
+            Name               = if ($deviceNames.Count -gt 0) { $deviceNames[0] } else { $file.Name }
+            InfName            = $file.Name
+            RelativePath       = $relativePath
+            Class              = if ($detail) { $detail.Class } else { '' }
+            ClassGuid          = if ($detail) { $detail.ClassGuid } else { '' }
+            Vendor             = if ($detail) { $detail.Provider } else { '' }
+            Manufacturer       = if ($detail) { $detail.Manufacturer } else { '' }
+            Version            = if ($detail) { $detail.Version } else { '' }
+            ReleaseDate        = if ($detail) { $detail.ReleaseDate } else { '' }
+            CatalogFile        = if ($detail) { $detail.CatalogFile } else { '' }
+            Architectures      = if ($detail) { @($detail.Architectures) -join ', ' } else { '' }
+            DeviceNames        = $deviceNames
+            HardwareIds        = @(if ($detail) { $detail.HardwareIds })
+            SoftPaq            = $softPaq
+            SoftPaqId          = $softPaqId
+            SoftPaqName        = $softPaqName
+            SoftPaqVersion     = $softPaqVersion
+            SoftPaqCategory    = $softPaqCategory
+            SoftPaqReleaseDate = $softPaqDate
+            ReadError          = $readError
+        }
+        if ($null -ne $RowSink) { $RowSink.Enqueue($row) }
+        $row
+    }
+    return @($rows | Sort-Object -Property SoftPaq, Class, Name)
+}
+
+function Set-DATDriverPackExplorerStatus {
+    # The status line during a Driver Pack Explorer read, which the page shows above the table.
+    # Builds keep their own messages, so outside a read this writes nothing.
+    param ([Parameter(Mandatory)][AllowEmptyString()][string]$Message)
+
+    if ($global:DATDriverPackExplorerRun) { Set-DATRegistryValue -Name 'RunningMessage' -Value $Message -Type String }
+}
+
+function Publish-DATDriverPackExplorerRow {
+    <#
+    .SYNOPSIS
+        Sends one extracted driver's rows to the Driver Pack Explorer page while the rest of the
+        pack is still extracting.
+    .DESCRIPTION
+        The Dell and Lenovo Latest Drivers paths and the HP SoftPaq path call this after each
+        driver extracts. It does nothing unless a Driver Pack Explorer read asked for rows, so a
+        build pays nothing for it.
+
+        -Root is the staging folder the whole pack is later copied from, so each row carries the
+        RelativePath the finished read reports for that INF. What is parsed here goes into the
+        read's cache, so the finished read does not parse it again. A failure is logged and never
+        stops the read, which still lists the driver at the end.
+    .PARAMETER Root
+        The staging folder holding every extracted driver.
+    .PARAMETER Path
+        This driver's folder inside -Root.
+    .PARAMETER Components
+        For an HP SoftPaq, its record, which names the section its rows are listed under.
+    .PARAMETER Label
+        Names the driver on the status line while its INF files are read, such as
+        "Dell driver: Intel Wireless".
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$Path,
+        [AllowEmptyString()][string]$OEM = '',
+        [object[]]$Components,
+        [AllowEmptyString()][string]$Label = ''
+    )
+
+    $sink = $script:DATDriverPackExplorerSink
+    if (-not $global:DATDriverPackExplorerRun -or $null -eq $sink) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if ($Label) { Set-DATDriverPackExplorerStatus -Message "Reading the INF files for $Label..." }
+    try {
+        $readParams = @{ Path = $Path; OEM = $OEM; RelativeTo = $Root; RowSink = $sink; ReadCache = $script:DATDriverPackExplorerReadCache }
+        if ($PSBoundParameters.ContainsKey('Components')) { $readParams['Components'] = @($Components) }
+        $null = Get-DATDriverPackContent @readParams
+    } catch {
+        Write-DATLogEntry -Value "[Driver Pack Explorer] Could not list $Path before the pack finished -- $($_.Exception.Message)" -Severity 2
+    }
+}
+
+function Get-DATCatalogEntryOSInfo {
+    # The Windows versions and build a driver catalog entry is for. These are the Model Selection
+    # rules from the refresh in MainApplication.ps1, so a model is offered in both places or neither.
+    param ($Entry)
+
+    $entryOS = "$($Entry.SupportedOS)".Trim()
+    $majors = @([regex]::Matches($entryOS, '(?i)win(?:dows)?\s*(1[01])') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    $build = ''
+    if ($entryOS -match '(?i)\b(\d{2}H\d)\b') {
+        $build = $Matches[1].ToUpper()
+    } elseif ($entryOS -match '(?i)Build\s*(\d{5})') {
+        # An unknown number matches no selected build, rather than every build
+        $build = if ($script:DATCatalogBuildLabels.ContainsKey($Matches[1])) { $script:DATCatalogBuildLabels[$Matches[1]] } else { "Build $($Matches[1])" }
+    }
+    if ([string]::IsNullOrEmpty($build) -and $Entry.Manufacturer -ne 'Dell' -and -not [string]::IsNullOrEmpty($Entry.DownloadURL)) {
+        # OEM file names often name the build when SupportedOS does not
+        $entryFile = ((("$($Entry.DownloadURL)" -split '\?')[0]) -split '/')[-1]
+        if ($entryFile -match '(?i)(?<![a-z0-9])(\d{2}h[12])(?![a-z0-9])') {
+            $build = $Matches[1].ToUpper()
+        } elseif ($entryFile -match '(?i)win(?:dows)?_?11_(\d{5})(?!\d)' -and $script:DATCatalogBuildLabels.ContainsKey($Matches[1])) {
+            $build = $script:DATCatalogBuildLabels[$Matches[1]]
+        }
+        if ($build -and $majors.Count -eq 0 -and $entryFile -match '(?i)(?<![a-z0-9])w(?:in(?:dows)?)?_?(1[01])(?!\d)') { $majors = @($Matches[1]) }
+    }
+    return @{ OS = $entryOS; Majors = @($majors); Build = $build }
+}
+
+function Get-DATDriverPackModel {
+    <#
+    .SYNOPSIS
+        Lists the models with a driver pack for a manufacturer, OS and architecture.
+    .PARAMETER OEM
+        The manufacturer.
+    .PARAMETER OS
+        The OS, such as 'Windows 11 25H2'.
+    .PARAMETER Architecture
+        x64 or Arm64.
+    .EXAMPLE
+        Get-DATDriverPackModel -OEM Dell -OS 'Windows 11 25H2' -Architecture x64
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][ValidateSet('Dell', 'HP', 'Lenovo', 'Microsoft', 'Acer', 'Panasonic', 'Fujitsu', 'ASUS')][string]$OEM,
+        [Parameter(Mandatory)][string]$OS,
+        [ValidateSet('x64', 'Arm64')][string]$Architecture = 'x64'
+    )
+
+    $osParts = @($OS.Trim() -split '\s+')
+    if ($osParts.Count -lt 2) { throw "'$OS' is not an OS name such as 'Windows 11 25H2'." }
+    $major = $osParts[1]
+    $selectedBuild = if ($osParts.Count -ge 3) { $osParts[2].ToUpper() } else { '' }
+    $windowsVersion = "$($osParts[0]) $major"
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in @(Get-DATDriverCatalog)) {
+        if ($entry.Manufacturer -ne $OEM) { continue }
+
+        if ($entry.SupportedArchitecture) {
+            if (($entry.SupportedArchitecture -replace 'amd64', 'x64') -notmatch [regex]::Escape($Architecture)) { continue }
+        } elseif ($Architecture -eq 'Arm64') {
+            continue
+        }
+
+        $osInfo = Get-DATCatalogEntryOSInfo -Entry $entry
+        if ([string]::IsNullOrEmpty($osInfo.OS) -and [string]::IsNullOrEmpty($entry.DownloadURL)) { continue }
+
+        if ([string]::IsNullOrEmpty($osInfo.Build) -or $entry.Manufacturer -eq 'Dell') {
+            # Dell and Fujitsu packs cover every build. Any other generic entry is no evidence of
+            # support for a specific build, so it is only offered when the OS names no build.
+            if ($entry.Manufacturer -notin @('Dell', 'Fujitsu') -and $selectedBuild) { continue }
+            if (-not [string]::IsNullOrEmpty($osInfo.OS) -and $osInfo.Majors -notcontains $major) { continue }
+            $rowBuild = 'All'
+        } else {
+            if ($osInfo.Majors -notcontains $major) { continue }
+            if ($selectedBuild -and $osInfo.Build -ne $selectedBuild) { continue }
+            $rowBuild = $osInfo.Build
+        }
+
+        $rows.Add([pscustomobject]@{
+            OEM          = $entry.Manufacturer
+            Model        = "$($entry.DisplayName)".Trim()
+            Baseboards   = "$($entry.SupportedDevices)"
+            OS           = $windowsVersion
+            OSBuild      = $rowBuild
+            Architecture = $Architecture
+            Version      = "$($entry.Version)"
+            ReleaseDate  = "$($entry.ReleaseDate)"
+            DownloadURL  = "$($entry.DownloadURL)"
+        })
+    }
+
+    # A build-specific pack replaces the generic one, and the newest entry wins for each model
+    $latest = foreach ($group in ($rows | Group-Object -Property Model, Baseboards)) {
+        $group.Group | Sort-Object -Property @{ Expression = { $_.OSBuild -eq 'All' } }, @{ Expression = { $_.ReleaseDate }; Descending = $true } | Select-Object -First 1
+    }
+    return @($latest | Sort-Object -Property Model)
+}
+
+function Remove-DATDriverPackExplorerWork {
+    # A stopped or failed read can leave its download or extraction process running. That process
+    # holds its file open, which fails the delete, so it has to end first.
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$StopProcesses
+    )
+
+    if ($StopProcesses) {
+        try {
+            $users = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object {
+                $_.CommandLine -and $_.ProcessId -ne $PID -and $_.CommandLine.IndexOf($Path, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            })
+            foreach ($user in $users) {
+                Write-DATLogEntry -Value "[Driver Pack Explorer] Ending $($user.Name), which is still using $Path" -Severity 2
+                Stop-Process -Id $user.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+            Write-DATLogEntry -Value "[Driver Pack Explorer] Could not check what is using $Path -- $($_.Exception.Message)" -Severity 2
+        }
+    }
+
+    # A process that has just ended can hold its handles for a moment
+    foreach ($attempt in 1..5) {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $Path)) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Find-DATDriverPackModel {
+    <#
+    .SYNOPSIS
+        Searches a list of models by name or baseboard, closest match first.
+    .DESCRIPTION
+        Every word must appear in the model name or its baseboards, in any order, so '840 g11' and
+        '8c13' both work. The text is matched literally, not as a pattern. With -Exact, only a whole
+        model name or a whole baseboard counts, which is how the page knows to fill in the name.
+    .PARAMETER Models
+        Rows from Get-DATDriverPackModel.
+    .PARAMETER Search
+        The text to find.
+    .PARAMETER Exact
+        Matches a whole model name or a whole baseboard only.
+    .EXAMPLE
+        Get-DATDriverPackModel -OEM HP -OS 'Windows 11 25H2' | Find-DATDriverPackModel -Search '840 g11'
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(ValueFromPipeline)][AllowEmptyCollection()][object[]]$Models = @(),
+        [AllowEmptyString()][string]$Search = '',
+        [switch]$Exact
+    )
+
+    begin {
+        $allModels = New-Object System.Collections.Generic.List[object]
+    }
+    process {
+        foreach ($row in @($Models)) { if ($null -ne $row) { $allModels.Add($row) } }
+    }
+    end {
+        $text = $Search.Trim()
+        if ([string]::IsNullOrEmpty($text)) {
+            if ($Exact) { return }
+            return $allModels.ToArray()
+        }
+
+        $terms = @($text -split '\s+')
+        $ranked = foreach ($row in $allModels) {
+            $name = "$($row.Model)"
+            $baseboards = "$($row.Baseboards)"
+            $isExact = ($name -ieq $text) -or (@($baseboards -split '[,;\s]+') -contains $text)
+            if ($Exact) {
+                if ($isExact) { [pscustomobject]@{ Rank = 0; Row = $row } }
+                continue
+            }
+
+            $searchable = "$name $baseboards"
+            $missing = @($terms | Where-Object { $searchable.IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -lt 0 })
+            if ($missing.Count -gt 0) { continue }
+            $rank = if ($isExact) { 0 } elseif ($name.StartsWith($text, [System.StringComparison]::OrdinalIgnoreCase)) { 1 } else { 2 }
+            [pscustomobject]@{ Rank = $rank; Row = $row }
+        }
+        return @($ranked | Sort-Object -Property Rank, @{ Expression = { "$($_.Row.Model)" } } | ForEach-Object { $_.Row })
+    }
+}
+
+function Invoke-DATDriverPackExplorer {
+    <#
+    .SYNOPSIS
+        Downloads and extracts a model's driver pack, or reads a driver package already in
+        Configuration Manager, and returns the drivers inside it.
+    .DESCRIPTION
+        Uses the same download and extraction as a build, so HP, Dell and Lenovo follow the driver
+        source in Common Settings. A lookup builds nothing: it runs in Explorer mode, which leaves
+        the Latest Drivers and SoftPaq build records and the driver telemetry untouched, and it
+        removes its working folder when it finishes.
+
+        With -PackageID it reads a production driver package from Configuration Manager instead
+        (see Get-DATConfigMgrDriverPackage). Only the INF files are taken out of the package's
+        DriverPackage.wim, straight from its source share, because they are all a read needs.
+    .PARAMETER PackageID
+        A Configuration Manager driver package to read instead of downloading a pack.
+    .PARAMETER SiteServer
+        With -PackageID: the site server. Defaults to this session's connection, then to the one
+        saved in ConfigMgr Settings.
+    .PARAMETER SiteCode
+        With -PackageID: the site code. Defaults as -SiteServer does.
+    .PARAMETER OEM
+        The manufacturer.
+    .PARAMETER Model
+        The model, as listed by Get-DATDriverPackModel.
+    .PARAMETER OS
+        The OS, such as 'Windows 11 25H2'.
+    .PARAMETER Architecture
+        x64 or Arm64.
+    .PARAMETER SystemSKU
+        The baseboard or SKU list, for a model name the catalog lists more than once.
+    .PARAMETER OutputFormat
+        Object returns the result. Table, Json and Csv return text.
+    .PARAMETER OutputPath
+        Saves the output to this file. A .json or .csv name sets the format.
+    .PARAMETER KeepFiles
+        Keeps the extracted files. ExtractedPath in the result says where.
+    .PARAMETER RowSink
+        A queue that receives driver rows as they are read, before the whole pack is done, so a
+        caller can show them straight away. The Latest Drivers paths send each driver's rows as it
+        extracts, and the final read sends every row again, so the same INF can arrive twice:
+        RelativePath identifies it. The returned result is still the complete, sorted list.
+    .EXAMPLE
+        Invoke-DATDriverPackExplorer -OEM Dell -Model 'Latitude 5520' -OS 'Windows 11 25H2' -OutputFormat Table
+    .EXAMPLE
+        Invoke-DATDriverPackExplorer -OEM HP -Model 'EliteBook 840 G11' -OS 'Windows 11 25H2' -OutputPath C:\Temp\drivers.csv
+    .EXAMPLE
+        Invoke-DATDriverPackExplorer -PackageID PS100123 -OutputFormat Table
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Catalog')]
+    param (
+        [Parameter(Mandatory, ParameterSetName = 'Catalog')][ValidateSet('Dell', 'HP', 'Lenovo', 'Microsoft', 'Acer', 'Panasonic', 'Fujitsu', 'ASUS')][string]$OEM,
+        [Parameter(Mandatory, ParameterSetName = 'Catalog')][string]$Model,
+        [Parameter(Mandatory, ParameterSetName = 'Catalog')][string]$OS,
+        [Parameter(ParameterSetName = 'Catalog')][ValidateSet('x64', 'Arm64')][string]$Architecture = 'x64',
+        [Parameter(ParameterSetName = 'Catalog')][AllowEmptyString()][string]$SystemSKU = '',
+        [Parameter(Mandatory, ParameterSetName = 'ConfigMgr')][ValidatePattern('^[A-Za-z0-9]{8}$')][string]$PackageID,
+        [Parameter(ParameterSetName = 'ConfigMgr')][AllowEmptyString()][string]$SiteServer = '',
+        [Parameter(ParameterSetName = 'ConfigMgr')][AllowEmptyString()][string]$SiteCode = '',
+        [ValidateSet('Object', 'Table', 'Json', 'Csv')][string]$OutputFormat = 'Object',
+        [string]$OutputPath,
+        [switch]$KeepFiles,
+        [System.Collections.Concurrent.ConcurrentQueue[object]]$RowSink
+    )
+
+    if ($PSCmdlet.ParameterSetName -eq 'ConfigMgr') {
+        $packageResult = Read-DATConfigMgrDriverPackage -PackageID $PackageID -SiteServer $SiteServer -SiteCode $SiteCode -RowSink $RowSink -KeepFiles:$KeepFiles
+        return (ConvertTo-DATDriverPackExplorerOutput -Result $packageResult -OutputFormat $OutputFormat -OutputPath $OutputPath)
+    }
+
+    $matchedRows = @(Get-DATDriverPackModel -OEM $OEM -OS $OS -Architecture $Architecture | Where-Object { $_.Model -eq $Model })
+    if ($SystemSKU) { $matchedRows = @($matchedRows | Where-Object { $_.Baseboards -eq $SystemSKU }) }
+    if ($matchedRows.Count -eq 0) { throw "The driver catalog has no $OEM pack for '$Model' on $OS $Architecture." }
+    $packRow = $matchedRows[0]
+
+    $osParts = @($OS.Trim() -split '\s+')
+    $windowsBuild = if ($osParts.Count -ge 3) { $osParts[2] } else { '' }
+    $windowsVersion = "$($osParts[0]) $($osParts[1])"
+
+    $regConfig = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    $source = 'Driver Pack'
+    if ($OEM -in @('HP', 'Dell', 'Lenovo') -and $regConfig -and $regConfig.HPDriverPackSource -eq 'SoftPaqs') {
+        $source = if ($OEM -eq 'HP') { 'SoftPaqs' } else { 'Latest Drivers' }
+    }
+
+    # Packs run to gigabytes, so use the temp storage a build would use
+    $previousTempDirectory = $global:TempDirectory
+    if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath) -and (Test-Path -LiteralPath $regConfig.TempStoragePath)) {
+        $global:TempDirectory = $regConfig.TempStoragePath
+    }
+
+    $workRoot = Join-Path $global:TempDirectory ("DriverPackExplorer\{0}\{1}" -f (ConvertTo-DATSafePathSegment -Segment $OEM), (ConvertTo-DATSafePathSegment -Segment $Model))
+    $extractedPath = Join-Path $workRoot 'Extracted'
+
+    Write-DATLogEntry -Value "[Driver Pack Explorer] Reading the $OEM $Model pack for $OS $Architecture ($source)" -Severity 1
+    $global:DATDriverPackExplorerRun = $true
+    # Read by Publish-DATDriverPackExplorerRow, which the Latest Drivers paths call per driver
+    $script:DATDriverPackExplorerSink = $RowSink
+    $script:DATDriverPackExplorerReadCache = @{}
+    $finished = $false
+    try {
+        if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -Path $workRoot -ItemType Directory -Force | Out-Null
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Downloading the $OEM $Model driver pack..." -Type String
+        # -ForceRebuild: the skip gates exist to avoid rebuilding, and a lookup still needs the files
+        $downloadResult = Invoke-DATOEMDownloadModule -OEM $OEM -Model $packRow.Model -SystemSKU $packRow.Baseboards `
+            -WindowsBuild $windowsBuild -WindowsVersion $windowsVersion -Architecture $Architecture `
+            -DownloadDestination $workRoot -PackageDestination (Join-Path $workRoot 'Package') `
+            -RegPath $global:RegPath -LogDirectory $global:LogDirectory -TempDirectory $global:TempDirectory `
+            -RunningMode 'Download Only' -CatalogDownloadURL $packRow.DownloadURL -CatalogVersion $packRow.Version `
+            -ForceRebuild -ExtractDownloadOnlyContent $true
+        $packageVersion = "$(@($downloadResult) | Select-Object -Last 1)"
+        if ([string]::IsNullOrEmpty($packageVersion)) { $packageVersion = $packRow.Version }
+
+        if (-not (Test-Path -LiteralPath $extractedPath)) { throw "The $OEM $Model pack did not extract, so it has no INF files to read. See the log for details." }
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Reading the INF files for $OEM $Model..." -Type String
+        $drivers = @(Get-DATDriverPackContent -Path $extractedPath -OEM $OEM -RowSink $RowSink -ReadCache $script:DATDriverPackExplorerReadCache)
+        if ($drivers.Count -eq 0) { throw "The $OEM $Model pack extracted but has no INF files to read." }
+        $finished = $true
+    } finally {
+        $global:DATDriverPackExplorerRun = $false
+        $script:DATDriverPackExplorerSink = $null
+        $script:DATDriverPackExplorerReadCache = $null
+        Set-DATRegistryValue -Name 'RunningMessage' -Value '' -Type String
+        if (-not ($KeepFiles -and $finished)) {
+            $removed = Remove-DATDriverPackExplorerWork -Path $workRoot -StopProcesses:(-not $finished)
+            if (-not $removed) { Write-DATLogEntry -Value "[Driver Pack Explorer] [Warning] - Could not remove all of $workRoot" -Severity 2 }
+        }
+        if (-not $finished) {
+            # Extraction works here, and only a finished run clears it
+            $buildFolder = Join-Path $global:TempDirectory ("Build\{0}\{1}" -f (ConvertTo-DATSafePathSegment -Segment $OEM), (ConvertTo-DATSafePathSegment -Segment $packRow.Model))
+            if (Test-Path -LiteralPath $buildFolder) { $null = Remove-DATDriverPackExplorerWork -Path $buildFolder -StopProcesses }
+        }
+        $global:TempDirectory = $previousTempDirectory
+    }
+    Write-DATLogEntry -Value "[Driver Pack Explorer] Read $($drivers.Count) INF file(s) from the $OEM $Model pack" -Severity 1
+
+    $result = [pscustomobject]@{
+        OEM            = $OEM
+        Model          = $packRow.Model
+        OS             = $OS
+        Architecture   = $Architecture
+        Source         = $source
+        PackageVersion = $packageVersion
+        DriverCount    = $drivers.Count
+        Drivers        = $drivers
+        ExtractedPath  = if ($KeepFiles) { $extractedPath } else { '' }
+        GeneratedUtc   = (Get-Date).ToUniversalTime().ToString('o')
+    }
+
+    return (ConvertTo-DATDriverPackExplorerOutput -Result $result -OutputFormat $OutputFormat -OutputPath $OutputPath)
+}
+
+function ConvertTo-DATDriverPackExplorerOutput {
+    # Returns a Driver Pack Explorer result in the format asked for, and saves it when -OutputPath
+    # is given. A .csv or .json name sets the format when none was chosen.
+    param (
+        [Parameter(Mandatory)]$Result,
+        [string]$OutputFormat = 'Object',
+        [AllowEmptyString()][string]$OutputPath = ''
+    )
+
+    $drivers = @($Result.Drivers)
+    if ($OutputPath -and $OutputFormat -eq 'Object') {
+        $OutputFormat = switch ([System.IO.Path]::GetExtension($OutputPath).ToLowerInvariant()) {
+            '.csv'  { 'Csv' }
+            '.json' { 'Json' }
+            default { 'Table' }
+        }
+    }
+    $flatDrivers = { $drivers | Select-Object -Property SoftPaq, Name, Class, Vendor, Manufacturer, Version, ReleaseDate, InfName, RelativePath, Architectures, CatalogFile, @{ Name = 'HardwareIds'; Expression = { @($_.HardwareIds) -join ';' } } }
+    $output = switch ($OutputFormat) {
+        'Table' { ($drivers | Select-Object -Property SoftPaq, Name, Class, Vendor, Version, ReleaseDate | Format-Table -AutoSize | Out-String -Width 220) }
+        'Json'  { ($Result | ConvertTo-Json -Depth 6) }
+        'Csv'   { (& $flatDrivers | ConvertTo-Csv -NoTypeInformation) -join [Environment]::NewLine }
+        default { $Result }
+    }
+    if ($OutputPath) {
+        Set-Content -LiteralPath $OutputPath -Value $output -Encoding UTF8 -ErrorAction Stop
+        Write-DATLogEntry -Value "[Driver Pack Explorer] Saved to $OutputPath" -Severity 1
+    }
+    return $output
+}
+
+function Resolve-DATConfigMgrSite {
+    # The site server and site code to read from: the values given, else this session's
+    # connection, else what ConfigMgr Settings saved when the tool last connected. A background
+    # runspace has no connection of its own, so the saved values are what it normally uses.
+    param (
+        [AllowEmptyString()][string]$SiteServer = '',
+        [AllowEmptyString()][string]$SiteCode = ''
+    )
+
+    $saved = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    if ([string]::IsNullOrWhiteSpace($SiteServer)) { $SiteServer = if ($global:SiteServer) { "$global:SiteServer" } else { "$($saved.SiteServer)" } }
+    if ([string]::IsNullOrWhiteSpace($SiteCode)) { $SiteCode = if ($global:SiteCode) { "$global:SiteCode" } else { "$($saved.SiteCode)" } }
+    if ([string]::IsNullOrWhiteSpace($SiteServer)) {
+        throw 'No Configuration Manager site server is set. Connect to one in ConfigMgr Settings > Environment first.'
+    }
+    if ([string]::IsNullOrWhiteSpace($SiteCode)) { $SiteCode = "$(Get-DATSiteCode -SiteServer $SiteServer)" }
+    # The site code names a WMI namespace, so it is checked before it is used in one
+    if ($SiteCode.Trim() -notmatch '^[A-Za-z0-9]{3}$') {
+        if ([string]::IsNullOrWhiteSpace($SiteCode)) { throw "Could not find the site code for $SiteServer. Check the connection in ConfigMgr Settings > Environment." }
+        throw "'$SiteCode' is not a Configuration Manager site code."
+    }
+    return [pscustomobject]@{ Server = $SiteServer.Trim(); Code = $SiteCode.Trim() }
+}
+
+function ConvertTo-DATConfigMgrDriverPackageRow {
+    # One SMS_Package as a row for the Driver Pack Explorer picker, or $null when it is not a
+    # production driver package. The picker shows and searches Model and Baseboards, so Model is
+    # the package name without its "Drivers - " prefix: OEM, model, OS and architecture.
+    param ($Package)
+
+    $name = "$($Package.Name)"
+    if ($name -notmatch '^Drivers - (.+)$') { return $null }
+    $display = $Matches[1].Trim()
+    # New-DATConfigMgrPkg writes "Models included: <baseboards>" into the description
+    $baseboards = if ("$($Package.Description)" -match '(?i)Models included:\s*(.+?)\s*$') { $Matches[1] } else { '' }
+    return [pscustomobject]@{
+        PackageID    = "$($Package.PackageID)"
+        Name         = $name
+        OEM          = "$($Package.Manufacturer)"
+        Model        = $display
+        PackageModel = "$($Package.MIFName)"
+        OS           = "$($Package.MIFVersion)"
+        Baseboards   = $baseboards
+        Version      = "$($Package.Version)"
+        SourcePath   = "$($Package.PkgSourcePath)"
+    }
+}
+
+function Get-DATConfigMgrDriverPackage {
+    <#
+    .SYNOPSIS
+        Lists the production driver packages the tool has created in Configuration Manager.
+    .DESCRIPTION
+        Reads SMS_Package from the site's SMS Provider over CIM, with the same fallbacks a build
+        uses, so the ConfigMgr console is not needed. A production driver package is one named
+        "Drivers - <OEM> <Model> - <OS> <Arch>", as New-DATConfigMgrPkg names it; pilot and
+        retired packages are left out. Each row carries Model and Baseboards, so the list works
+        with Find-DATDriverPackModel, and PackageID, which Invoke-DATDriverPackExplorer reads.
+    .PARAMETER SiteServer
+        Defaults to this session's connection, then to the site server saved in ConfigMgr Settings.
+    .PARAMETER SiteCode
+        Defaults as -SiteServer does, and is looked up from the site server when neither has one.
+    .PARAMETER OEM
+        Lists one manufacturer's packages only.
+    .EXAMPLE
+        Get-DATConfigMgrDriverPackage -OEM Dell | Find-DATDriverPackModel -Search '5520'
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowEmptyString()][string]$SiteServer = '',
+        [AllowEmptyString()][string]$SiteCode = '',
+        [AllowEmptyString()][string]$OEM = ''
+    )
+
+    $site = Resolve-DATConfigMgrSite -SiteServer $SiteServer -SiteCode $SiteCode
+    $cimSession = New-DATCimSession -ComputerName $site.Server
+    try {
+        $packages = @(Invoke-DATRemoteQuery -CimSession $cimSession -ComputerName $site.Server -Namespace "root\SMS\Site_$($site.Code)" `
+            -Query "SELECT PackageID, Name, Version, Manufacturer, MIFName, MIFVersion, Description, PkgSourcePath FROM SMS_Package WHERE Name LIKE 'Drivers - %'")
+    } finally {
+        if ($null -ne $cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
+    }
+
+    $rows = foreach ($package in $packages) {
+        $row = ConvertTo-DATConfigMgrDriverPackageRow -Package $package
+        if ($null -eq $row) { continue }
+        if ($OEM -and $row.OEM -ne $OEM) { continue }
+        $row
+    }
+    return @($rows | Sort-Object -Property Model)
+}
+
+function Expand-DATDriverPackageInf {
+    <#
+    .SYNOPSIS
+        Takes the INF files and DATDriverManifest.json out of a driver package WIM.
+    .DESCRIPTION
+        Reading a package's drivers needs only its INF files, a tiny part of a package that can run
+        to gigabytes. wimlib lists the WIM and extracts just those files, with their folders, from
+        the package source share, without mounting anything. When that fails the whole image is
+        applied instead, and 7-Zip, which can also take out the INF files alone, is used when
+        wimlib is missing. Returns how the files were taken out.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$WimPath,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    # Native tools write progress to stderr; with Stop in force PS 5.1 would turn that into an error
+    $ErrorActionPreference = 'Continue'
+    if (-not (Test-Path -LiteralPath $Destination)) { New-Item -Path $Destination -ItemType Directory -Force | Out-Null }
+
+    $wimlib = Join-Path (Join-Path $global:ToolsDirectory 'Wimlib') 'wimlib-imagex.exe'
+    if (Test-Path -LiteralPath $wimlib) {
+        $listing = @(& $wimlib dir $WimPath 1 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -eq 0) {
+            $infFiles = @($listing | Where-Object { $_ -match '(?i)\.inf$' })
+            if ($infFiles.Count -eq 0) { return 'wimlib (the image has no INF files)' }
+            $wanted = $infFiles + @($listing | Where-Object { $_ -match '(?i)^[\\/]DATDriverManifest\.json$' })
+            $listFile = Join-Path ([System.IO.Path]::GetTempPath()) "dat_inflist_$([System.IO.Path]::GetRandomFileName()).txt"
+            try {
+                [System.IO.File]::WriteAllLines($listFile, [string[]]$wanted, [System.Text.UTF8Encoding]::new($false))
+                # --no-wildcards: a folder name such as "Intel [x64]" is a name, not a pattern
+                $extractOutput = @(& $wimlib extract $WimPath 1 "@$listFile" "--dest-dir=$Destination" --preserve-dir-structure --no-acls --no-wildcards 2>&1)
+                if ($LASTEXITCODE -eq 0) {
+                    Write-DATLogEntry -Value "[Driver Pack Explorer] Took $($infFiles.Count) INF file(s) out of $WimPath with wimlib" -Severity 1
+                    return "wimlib ($($infFiles.Count) INF files)"
+                }
+                Write-DATLogEntry -Value "[Driver Pack Explorer] wimlib could not take the INF files out of $WimPath (exit $LASTEXITCODE): $(($extractOutput | Select-Object -Last 3) -join ' ') -- applying the whole image instead" -Severity 2
+            } finally {
+                Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            Write-DATLogEntry -Value "[Driver Pack Explorer] wimlib could not list $WimPath (exit $LASTEXITCODE): $(($listing | Select-Object -Last 3) -join ' ')" -Severity 2
+        }
+
+        Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        $applyOutput = @(& $wimlib apply $WimPath 1 $Destination --no-acls 2>&1)
+        if ($LASTEXITCODE -eq 0) { return 'wimlib (whole image)' }
+        Write-DATLogEntry -Value "[Driver Pack Explorer] wimlib could not apply $WimPath (exit $LASTEXITCODE): $(($applyOutput | Select-Object -Last 3) -join ' ')" -Severity 2
+    }
+
+    $sevenZip = Get-DAT7ZipPath
+    if (-not [string]::IsNullOrEmpty($sevenZip)) {
+        Get-ChildItem -LiteralPath $Destination -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        $sevenZipOutput = @(& $sevenZip x $WimPath "-o$Destination" '*.inf' 'DATDriverManifest.json' -r -y 2>&1)
+        if ($LASTEXITCODE -eq 0) { return '7-Zip (INF files)' }
+        Write-DATLogEntry -Value "[Driver Pack Explorer] 7-Zip could not extract $WimPath (exit $LASTEXITCODE): $(($sevenZipOutput | Select-Object -Last 3) -join ' ')" -Severity 2
+    }
+    throw "Could not take the drivers out of $WimPath. It needs wimlib-imagex.exe in Tools\Wimlib, or 7-Zip; see the log for what failed."
+}
+
+function Read-DATConfigMgrDriverPackage {
+    <#
+    .SYNOPSIS
+        Reads the drivers in a Configuration Manager driver package, for Invoke-DATDriverPackExplorer.
+    .DESCRIPTION
+        Looks the package up on the site, then reads its source folder: from a DriverPackage.wim
+        only the INF files are taken out, into the temp storage path, and an expanded package
+        (DisableConfigMgrWim) is read where it is on the share. Nothing in the package or on the
+        site is changed, and the extracted files are removed afterwards unless -KeepFiles.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$PackageID,
+        [AllowEmptyString()][string]$SiteServer = '',
+        [AllowEmptyString()][string]$SiteCode = '',
+        [System.Collections.Concurrent.ConcurrentQueue[object]]$RowSink,
+        [switch]$KeepFiles
+    )
+
+    if ($PackageID -notmatch '^[A-Za-z0-9]{8}$') { throw "'$PackageID' is not a Configuration Manager package ID." }
+    Set-DATRegistryValue -Name 'RunningMessage' -Value "Finding package $PackageID in Configuration Manager..." -Type String
+
+    $site = Resolve-DATConfigMgrSite -SiteServer $SiteServer -SiteCode $SiteCode
+    $cimSession = New-DATCimSession -ComputerName $site.Server
+    try {
+        $package = Invoke-DATRemoteQuery -CimSession $cimSession -ComputerName $site.Server -Namespace "root\SMS\Site_$($site.Code)" `
+            -Query "SELECT PackageID, Name, Version, Manufacturer, MIFName, MIFVersion, Description, PkgSourcePath FROM SMS_Package WHERE PackageID = '$PackageID'" |
+            Select-Object -First 1
+    } finally {
+        if ($null -ne $cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
+    }
+    if ($null -eq $package) { throw "Configuration Manager site $($site.Code) has no package $PackageID." }
+
+    $row = ConvertTo-DATConfigMgrDriverPackageRow -Package $package
+    $packageName = "$($package.Name)"
+    $sourcePath = "$($package.PkgSourcePath)".TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($sourcePath)) { throw "Package $PackageID ($packageName) has no source path." }
+    if (-not (Test-Path -LiteralPath $sourcePath)) {
+        throw "Cannot reach the source of package $PackageID ($sourcePath). Check that this account can read that share."
+    }
+
+    $regConfig = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    $tempRoot = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath) -and (Test-Path -LiteralPath $regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { $global:TempDirectory }
+    $workRoot = Join-Path $tempRoot "DriverPackExplorer\ConfigMgr\$PackageID"
+    $wimPath = Join-Path $sourcePath 'DriverPackage.wim'
+    $readRoot = $sourcePath
+    $finished = $false
+    try {
+        if (Test-Path -LiteralPath $wimPath -PathType Leaf) {
+            if (Test-Path -LiteralPath $workRoot) { $null = Remove-DATDriverPackExplorerWork -Path $workRoot }
+            $readRoot = Join-Path $workRoot 'Extracted'
+            Set-DATRegistryValue -Name 'RunningMessage' -Value "Taking the INF files out of $packageName..." -Type String
+            $method = Expand-DATDriverPackageInf -WimPath $wimPath -Destination $readRoot
+            Write-DATLogEntry -Value "[Driver Pack Explorer] $PackageID ($packageName): drivers taken out of DriverPackage.wim by $method" -Severity 1
+        } else {
+            # An expanded package (DisableConfigMgrWim): read the INF files where they are
+            Write-DATLogEntry -Value "[Driver Pack Explorer] $PackageID ($packageName) has no DriverPackage.wim -- reading the INF files in $sourcePath" -Severity 1
+        }
+
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Reading the INF files for $packageName..." -Type String
+        $drivers = @(Get-DATDriverPackContent -Path $readRoot -OEM "$($package.Manufacturer)" -RowSink $RowSink)
+        if ($drivers.Count -eq 0) { throw "Package $PackageID ($packageName) has no INF files to read." }
+        $finished = $true
+    } finally {
+        Set-DATRegistryValue -Name 'RunningMessage' -Value '' -Type String
+        # Only what this read took out is removed; an expanded package on the share is never touched
+        if ($readRoot -ne $sourcePath -and -not ($KeepFiles -and $finished) -and (Test-Path -LiteralPath $workRoot)) {
+            $removed = Remove-DATDriverPackExplorerWork -Path $workRoot -StopProcesses:(-not $finished)
+            if (-not $removed) { Write-DATLogEntry -Value "[Driver Pack Explorer] [Warning] - Could not remove all of $workRoot" -Severity 2 }
+        }
+    }
+    Write-DATLogEntry -Value "[Driver Pack Explorer] Read $($drivers.Count) INF file(s) from package $PackageID ($packageName)" -Severity 1
+
+    return [pscustomobject]@{
+        OEM            = "$($package.Manufacturer)"
+        Model          = if ($row) { $row.PackageModel } else { "$($package.MIFName)" }
+        OS             = "$($package.MIFVersion)"
+        Architecture   = ''
+        Source         = 'Configuration Manager'
+        PackageVersion = "$($package.Version)"
+        DriverCount    = $drivers.Count
+        Drivers        = $drivers
+        ExtractedPath  = if ($KeepFiles) { $readRoot } else { '' }
+        GeneratedUtc   = (Get-Date).ToUniversalTime().ToString('o')
+        PackageID      = "$($package.PackageID)"
+        PackageName    = $packageName
+    }
+}
+
+#endregion Driver Pack Explorer

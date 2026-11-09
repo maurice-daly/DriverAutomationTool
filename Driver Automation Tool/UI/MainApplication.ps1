@@ -8606,7 +8606,7 @@ function Close-DATBuildProgressModal {
 
 #region Navigation
 
-$allViews = @('view_ModelSelection', 'view_Packages', 'view_ConfigMgr', 'view_Distribution', 'view_XmlLogic', 'view_IntuneSettings', 'view_IntuneOptions', 'view_ToastNotifications', 'view_IntunePackageMgmt', 'view_BIOSSecurity', 'view_MaintenanceWindow', 'view_CommonSettings', 'view_CustomDriverPack', 'view_Log', 'view_ModernMgmt', 'view_About')
+$allViews = @('view_ModelSelection', 'view_Packages', 'view_ConfigMgr', 'view_Distribution', 'view_XmlLogic', 'view_IntuneSettings', 'view_IntuneOptions', 'view_ToastNotifications', 'view_IntunePackageMgmt', 'view_BIOSSecurity', 'view_MaintenanceWindow', 'view_CommonSettings', 'view_CustomDriverPack', 'view_DriverPackExplorer', 'view_Log', 'view_ModernMgmt', 'view_About')
 $navMap = @{
     'nav_ModelSelection'       = 'view_ModelSelection'
     'nav_Packages'             = 'view_Packages'
@@ -8623,12 +8623,13 @@ $navMap = @{
     'nav_MaintenanceWindow'    = 'view_MaintenanceWindow'
     'nav_CommonSettings'       = 'view_CommonSettings'
     'nav_CustomDriverPack'     = 'view_CustomDriverPack'
+    'nav_DriverPackExplorer'   = 'view_DriverPackExplorer'
     'nav_Log'                  = 'view_Log'
     'nav_ModernMgmt'           = 'view_ModernMgmt'
     'nav_About'                = 'view_About'
 }
 
-$allNavButtons = @('nav_ModelSelection', 'nav_ConfigMgr', 'nav_IntuneSettings', 'nav_ToastNotifications', 'nav_CommonSettings', 'nav_CustomDriverPack', 'nav_Log', 'nav_ModernMgmt', 'nav_About')
+$allNavButtons = @('nav_ModelSelection', 'nav_ConfigMgr', 'nav_IntuneSettings', 'nav_ToastNotifications', 'nav_CommonSettings', 'nav_CustomDriverPack', 'nav_DriverPackExplorer', 'nav_Log', 'nav_ModernMgmt', 'nav_About')
 $subNavButtons = @('nav_Packages', 'nav_Distribution', 'nav_ConfigMgrEnvironment', 'nav_LogicPackage', 'nav_IntuneAuth', 'nav_IntuneOptions', 'nav_IntunePackageMgmt', 'nav_BIOSSecurity', 'nav_MaintenanceWindow')
 $configMgrSubPanel = $Window.FindName('panel_ConfigMgrSub')
 $intuneSubPanel = $Window.FindName('panel_IntuneSub')
@@ -8640,8 +8641,10 @@ function Set-DATActiveView {
     try {
         $popupOEM = $Window.FindName('popup_OEM')
         $popupOS  = $Window.FindName('popup_OS')
+        $popupDPXModel = $Window.FindName('popup_DPXModel')
         if ($null -ne $popupOEM) { $popupOEM.IsOpen = $false }
         if ($null -ne $popupOS)  { $popupOS.IsOpen  = $false }
+        if ($null -ne $popupDPXModel) { $popupDPXModel.IsOpen = $false }
     } catch {}
 
     # Hide all views
@@ -9360,10 +9363,39 @@ $ctx_AddCustomDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name 
 $ctx_ClearCustomDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ClearCustomDrivers' }
 $ctx_ForcePackageUpdate = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ForcePackageUpdate' }
 $ctx_SelectModelsWithUpdates = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_SelectModelsWithUpdates' }
+$ctx_ModelExploreDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ModelExploreDrivers' }
 
 if ($null -ne $ctx_SelectModelsWithUpdates) {
     $ctx_SelectModelsWithUpdates.Add_Click({ Select-DATModelsWithUpdates })
 }
+
+function Get-DATModelExplorerOS {
+    # The full OS name ("Windows 11 25H2") for a Model Selection row. A row for one build names it.
+    # A Dell row covers every build ("All"), so it takes the first OS chosen on the page for that
+    # Windows version.
+    param ($Item, [AllowEmptyCollection()][string[]]$SelectedOS = @())
+
+    $os = "$($Item.OS)".Trim()
+    $build = "$($Item.Build)".Trim()
+    if ($os -and $build -and $build -ne 'All') { return "$os $build" }
+    $sameVersion = @($SelectedOS | Where-Object { $os -and "$_".StartsWith("$os ", [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($sameVersion.Count -gt 0) { return "$($sameVersion[0])" }
+    if ($os) { return $os }
+    if (@($SelectedOS).Count -gt 0) { return "$(@($SelectedOS)[0])" }
+    return ''
+}
+
+$ctx_ModelExploreDrivers.Add_Click({
+    $selectedItem = $grid_Models.SelectedItem
+    if ($null -eq $selectedItem) { return }
+    Clear-DATWhatsNewFeature -Id 'model-explore-drivers-10.3.9'
+    $architecture = if ("$($selectedItem.Architecture)") { "$($selectedItem.Architecture)" }
+                    elseif ($null -ne $cmb_Architecture.SelectedItem) { "$($cmb_Architecture.SelectedItem.Content)" }
+                    else { 'x64' }
+    Open-DATDriverPackExplorerModel -OEM "$($selectedItem.OEM)" -Model "$($selectedItem.Model)" `
+        -OS (Get-DATModelExplorerOS -Item $selectedItem -SelectedOS ([string[]]@($script:SelectedOSValues))) `
+        -Architecture $architecture -Baseboards "$($selectedItem.Baseboards)"
+})
 
 $ctx_AddCustomDrivers.Add_Click({
     $selectedItem = $grid_Models.SelectedItem
@@ -9438,6 +9470,20 @@ $grid_Models.ContextMenu.Add_Opened({
         $ctx_ForcePackageUpdate.Header = "Force Existing Package Update (queued)"
     } else {
         $ctx_ForcePackageUpdate.Header = "Force Existing Package Update"
+    }
+
+    # Driver Pack Explorer reads driver packs, so a BIOS-only model, or a manufacturer the
+    # explorer does not list, has nothing to open
+    $isBIOSOnlyModel = ($null -ne $selectedItem) -and $(try { [bool]$selectedItem.BIOSOnly } catch { $false })
+    $explorerListsOEM = ($null -ne $selectedItem) -and
+        (@($script:cmb_DPXOEM.Items | Where-Object { "$($_.Content)" -ieq "$($selectedItem.OEM)" }).Count -gt 0)
+    $ctx_ModelExploreDrivers.IsEnabled = $explorerListsOEM -and -not $isBIOSOnlyModel
+    $ctx_ModelExploreDrivers.Header = if ($isBIOSOnlyModel) {
+        'Explore Drivers in Driver Pack (BIOS-only model)'
+    } elseif ($null -ne $selectedItem -and -not $explorerListsOEM) {
+        "Explore Drivers in Driver Pack (not available for $($selectedItem.OEM))"
+    } else {
+        'Explore Drivers in Driver Pack'
     }
 
     # Set DAT logo on the context menu header
@@ -12142,6 +12188,12 @@ $btn_Build.Add_Click({
         $txt_EulaWarning.Visibility = 'Visible'
         $txt_Status.Text = "Please accept the EULA to continue."
         Write-DATActivityLog "Build blocked -- EULA not yet accepted" -Level Warn
+        return
+    }
+
+    # A build and a Driver Pack Explorer read share the temp build folders and running status
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, before starting a build.' | Out-Null
         return
     }
 
@@ -17252,6 +17304,9 @@ $cmb_PkgAction.Add_SelectionChanged({
 # saves it and redistributes the package (Add-DATCustomDriversToConfigMgrPackage). Runs in a
 # background runspace because a large WIM takes minutes to copy, mount and commit.
 $ctx_PkgAddCustomDrivers = $grid_Packages.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_PkgAddCustomDrivers' }
+# Context menu: Explore Drivers in Driver Pack -- opens Driver Pack Explorer on the package, which
+# lists its drivers without changing it (Open-DATDriverPackExplorerPackage)
+$ctx_PkgExploreDrivers = $grid_Packages.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_PkgExploreDrivers' }
 $script:PkgCustomDriverJob = $null
 
 # The menu acts on the selected package, so a right-click selects the row under the cursor.
@@ -17288,10 +17343,25 @@ $grid_Packages.ContextMenu.Add_Opened({
         'Add Custom Drivers to Driver Pack'
     }
 
+    # The explorer lists production driver packages ("Drivers - ..."), not pilot or retired ones
+    $isProductionDriverPack = ($null -ne $selectedPkg) -and ([string]$selectedPkg.Name -match '^Drivers\s+-')
+    $ctx_PkgExploreDrivers.IsEnabled = $isProductionDriverPack
+    $ctx_PkgExploreDrivers.Header = if ($null -ne $selectedPkg -and -not $isProductionDriverPack) {
+        'Explore Drivers in Driver Pack (production driver packages only)'
+    } else {
+        'Explore Drivers in Driver Pack'
+    }
+
     $headerLogo = $ctxMenu.Items[0].Template.FindName('ctx_PkgHeaderLogo', $ctxMenu.Items[0])
     if ($null -ne $headerLogo -and $null -ne $script:bitmapImage) {
         $headerLogo.Source = $script:bitmapImage
     }
+})
+
+$ctx_PkgExploreDrivers.Add_Click({
+    $selectedPkg = $grid_Packages.SelectedItem
+    if ($null -eq $selectedPkg -or [string]$selectedPkg.Name -notmatch '^Drivers\s+-') { return }
+    Open-DATDriverPackExplorerPackage -PackageID "$($selectedPkg.PackageID)" -OEM "$($selectedPkg.Manufacturer)"
 })
 
 $ctx_PkgAddCustomDrivers.Add_Click({
@@ -29333,6 +29403,744 @@ $script:btn_ApplyUpdate.Add_Click({ Start-DATSelfUpdate })
 
 #endregion Update Check
 
+#region Driver Pack Explorer
+
+# One background job at a time: listing the models for a selection, or reading a pack.
+# Script scope, because the timer and event handlers run after the functions here return.
+$script:DPXJob = @{ PS = $null; Runspace = $null; Async = $null; Mode = ''; Timer = $null; Stopping = $false; Request = $null; Queue = $null }
+# The grid's rows for the current read: drivers appear as they are read, not only at the end
+$script:DPXLive = @{ Rows = $null; View = $null; Seen = $null }
+$script:DPXReloadModels = $false
+$script:DPXModelsLoaded = $false
+$script:DPXModelRows = @()
+$script:DPXSelectedModel = $null
+$script:DPXSettingModelText = $false
+# Set while the page changes its own selections, so they do not each start a new list
+$script:DPXChangingSelection = $false
+# A ConfigMgr package to read once the package list arrives (Package Management > Explore Drivers)
+$script:DPXPendingPackageID = $null
+# A model to choose once the model list arrives (Model Selection > Explore Drivers)
+$script:DPXPendingModel = $null
+
+$script:cmb_DPXSource = $Window.FindName('cmb_DPXSource')
+$script:txt_DPXIntro = $Window.FindName('txt_DPXIntro')
+$script:lbl_DPXOS = $Window.FindName('lbl_DPXOS')
+$script:lbl_DPXArchitecture = $Window.FindName('lbl_DPXArchitecture')
+$script:cmb_DPXOEM = $Window.FindName('cmb_DPXOEM')
+$script:cmb_DPXOS = $Window.FindName('cmb_DPXOS')
+$script:cmb_DPXArchitecture = $Window.FindName('cmb_DPXArchitecture')
+$script:txt_DPXModel = $Window.FindName('txt_DPXModel')
+$script:popup_DPXModel = $Window.FindName('popup_DPXModel')
+$script:list_DPXModel = $Window.FindName('list_DPXModel')
+$script:panel_DPXSkeleton = $Window.FindName('panel_DPXSkeleton')
+$script:list_DPXSkeletonRows = $Window.FindName('list_DPXSkeletonRows')
+$script:txt_DPXSkeletonHint = $Window.FindName('txt_DPXSkeletonHint')
+$script:btn_DPXExplore = $Window.FindName('btn_DPXExplore')
+$script:btn_DPXStop = $Window.FindName('btn_DPXStop')
+$script:bar_DPXProgress = $Window.FindName('bar_DPXProgress')
+$script:txt_DPXStatus = $Window.FindName('txt_DPXStatus')
+$script:txt_DPXSourceNote = $Window.FindName('txt_DPXSourceNote')
+$script:grid_DPXDrivers = $Window.FindName('grid_DPXDrivers')
+$script:panel_DPXDetails = $Window.FindName('panel_DPXDetails')
+$script:list_DPXDetails = $Window.FindName('list_DPXDetails')
+$script:txt_DPXHardwareIds = $Window.FindName('txt_DPXHardwareIds')
+
+function Update-DATDriverPackExplorerControl {
+    $busy = $null -ne $script:DPXJob.PS
+    $reading = $busy -and $script:DPXJob.Mode -eq 'Read'
+    $script:cmb_DPXSource.IsEnabled = -not $reading
+    $script:cmb_DPXOEM.IsEnabled = -not $reading
+    $script:cmb_DPXOS.IsEnabled = -not $reading
+    $script:cmb_DPXArchitecture.IsEnabled = -not $reading
+    $script:txt_DPXModel.IsEnabled = -not $busy
+    $script:btn_DPXExplore.IsEnabled = (-not $busy) -and ($null -ne $script:DPXSelectedModel)
+    $script:btn_DPXStop.Visibility = if ($reading) { 'Visible' } else { 'Collapsed' }
+    $script:btn_DPXStop.IsEnabled = $reading -and -not $script:DPXJob.Stopping
+    $script:bar_DPXProgress.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+}
+
+function Get-DATDriverPackExplorerSource {
+    # Where the page reads from: the OEM catalog (download a pack) or Configuration Manager
+    if ("$($script:cmb_DPXSource.SelectedItem.Content)" -eq 'Configuration Manager') { return 'ConfigMgr' }
+    return 'Catalog'
+}
+
+function Update-DATDriverPackExplorerSourceLayout {
+    # A ConfigMgr package already names its OS and architecture, so those choices are hidden
+    $fromConfigMgr = (Get-DATDriverPackExplorerSource) -eq 'ConfigMgr'
+    $catalogOnly = if ($fromConfigMgr) { 'Collapsed' } else { 'Visible' }
+    foreach ($element in $script:cmb_DPXOS, $script:cmb_DPXArchitecture, $script:lbl_DPXOS, $script:lbl_DPXArchitecture) {
+        $element.Visibility = $catalogOnly
+    }
+    $script:txt_DPXIntro.Text = if ($fromConfigMgr) {
+        "Reads a driver package this tool created in Configuration Manager and lists the drivers inside. Only the package's INF files are taken out of its DriverPackage.wim on the source share, and the package is not changed."
+    } else {
+        "Downloads a model's driver pack, reads its INF files and lists the drivers inside. Nothing is packaged, and the downloaded files are removed afterwards."
+    }
+}
+
+function Update-DATDriverPackExplorerSourceNote {
+    if ((Get-DATDriverPackExplorerSource) -eq 'ConfigMgr') {
+        $script:txt_DPXSourceNote.Text = "Lists the production driver packages ('Drivers - ...') on the site in ConfigMgr Settings > Environment. HP packages built from Latest Drivers are grouped by SoftPaq."
+        $script:txt_DPXSourceNote.Visibility = 'Visible'
+        return
+    }
+    # The driver source is a Common Settings choice, so say what it means for this manufacturer
+    $oem = "$($script:cmb_DPXOEM.SelectedItem.Content)"
+    $source = (Get-ItemProperty -Path $global:RegPath -Name 'HPDriverPackSource' -ErrorAction SilentlyContinue).HPDriverPackSource
+    $note = switch ($oem) {
+        'HP' {
+            if ($source -eq 'SoftPaqs') { 'HP uses Latest Drivers in Common Settings, so drivers are grouped by SoftPaq. This needs HPCMSL.' }
+            else { 'HP uses the SCCM Driver Pack in Common Settings, which is a single SoftPaq, so drivers show in one list. Choose Latest Drivers there to group them by SoftPaq.' }
+        }
+        { $_ -in @('Dell', 'Lenovo') } {
+            if ($source -eq 'SoftPaqs') { "$oem uses Latest Drivers in Common Settings, so this reads the individual drivers a build would use." }
+            else { "$oem uses the SCCM Driver Pack in Common Settings." }
+        }
+        default { '' }
+    }
+    $script:txt_DPXSourceNote.Text = $note
+    $script:txt_DPXSourceNote.Visibility = if ($note) { 'Visible' } else { 'Collapsed' }
+}
+
+function Set-DATDriverPackExplorerSkeleton {
+    # The skeleton shows the shape of the table until there are drivers to fill it
+    param ([ValidateSet('Idle', 'Loading', 'Hidden')][string]$State)
+
+    $script:panel_DPXSkeleton.Tag = $State
+    $script:panel_DPXSkeleton.Visibility = if ($State -eq 'Hidden') { 'Collapsed' } else { 'Visible' }
+    $script:grid_DPXDrivers.Visibility = if ($State -eq 'Hidden') { 'Visible' } else { 'Collapsed' }
+    $script:txt_DPXSkeletonHint.Text = switch ($State) {
+        'Loading' { 'Reading the pack. Its drivers appear here as they are read.' }
+        'Idle'    {
+            if ((Get-DATDriverPackExplorerSource) -eq 'ConfigMgr') { 'Choose a driver package and click Read Pack to see the drivers in it.' }
+            else { 'Choose a model and click Read Pack to see the drivers in its pack.' }
+        }
+        default   { '' }
+    }
+}
+
+function Clear-DATDriverPackExplorerResult {
+    $script:grid_DPXDrivers.ItemsSource = $null
+    $script:DPXLive.Rows = $null
+    $script:DPXLive.View = $null
+    $script:DPXLive.Seen = $null
+    Show-DATDriverPackExplorerDetail -Driver $null
+    Set-DATDriverPackExplorerSkeleton -State 'Idle'
+}
+
+function Update-DATDriverPackExplorerGrid {
+    # Puts driver rows in the grid and returns how many were new. A read fills one view as it
+    # goes, and -Replace swaps in the finished read's list, so a sort chosen mid-read and the
+    # selected driver both carry over. An INF already shown is skipped, because the finished read
+    # sends every row again.
+    param ([object[]]$Rows, [switch]$Replace)
+
+    if ($null -eq $script:DPXLive.View) {
+        # ArrayList, because ListCollectionView needs a list and a single driver is not one by itself
+        $script:DPXLive.Rows = [System.Collections.ArrayList]::new()
+        $script:DPXLive.Seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $view = [System.Windows.Data.ListCollectionView]::new($script:DPXLive.Rows)
+        # Rows arrive in extraction order; sort them the way the finished list is sorted
+        foreach ($property in 'SoftPaq', 'Class', 'Name') {
+            $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new($property, [System.ComponentModel.ListSortDirection]::Ascending))
+        }
+        $script:DPXLive.View = $view
+        $script:grid_DPXDrivers.ItemsSource = $view
+    }
+
+    $selectedPath = if ($null -ne $script:grid_DPXDrivers.SelectedItem) { "$($script:grid_DPXDrivers.SelectedItem.RelativePath)" } else { '' }
+    if ($Replace) {
+        $script:DPXLive.Rows.Clear()
+        $script:DPXLive.Seen.Clear()
+    }
+    $added = 0
+    $hasSoftPaq = $false
+    foreach ($row in @($Rows)) {
+        if ($null -eq $row -or -not $script:DPXLive.Seen.Add("$($row.RelativePath)")) { continue }
+        [void]$script:DPXLive.Rows.Add($row)
+        $added++
+        if ($row.SoftPaq) { $hasSoftPaq = $true }
+    }
+    if ($added -eq 0 -and -not $Replace) { return 0 }
+
+    $view = $script:DPXLive.View
+    if ($hasSoftPaq -and $view.GroupDescriptions.Count -eq 0) {
+        $view.GroupDescriptions.Add([System.Windows.Data.PropertyGroupDescription]::new('SoftPaq'))
+    }
+    # One refresh per batch, rather than one per row
+    $view.Refresh()
+    if ($selectedPath) {
+        $match = @($script:DPXLive.Rows | Where-Object { $_.RelativePath -eq $selectedPath } | Select-Object -First 1)
+        if ($match.Count -gt 0 -and -not [object]::ReferenceEquals($script:grid_DPXDrivers.SelectedItem, $match[0])) {
+            $script:grid_DPXDrivers.SelectedItem = $match[0]
+        }
+    }
+    if ($script:DPXLive.Rows.Count -gt 0) { Set-DATDriverPackExplorerSkeleton -State 'Hidden' }
+    return $added
+}
+
+function Receive-DATDriverPackExplorerRow {
+    # Moves the rows a read has sent so far into the grid, and returns how many were new
+    param ($Queue)
+
+    if ($null -eq $Queue) { return 0 }
+    $batch = New-Object System.Collections.Generic.List[object]
+    $row = $null
+    while ($Queue.TryDequeue([ref]$row)) { $batch.Add($row) }
+    if ($batch.Count -eq 0) { return 0 }
+    return (Update-DATDriverPackExplorerGrid -Rows $batch.ToArray())
+}
+
+function Get-DATDriverPackExplorerShownCount {
+    if ($null -eq $script:DPXLive.Rows) { return 0 }
+    return $script:DPXLive.Rows.Count
+}
+
+function Set-DATDriverPackExplorerModelText {
+    # Sets the box without running a search, because the text did not come from the user
+    param ([AllowEmptyString()][string]$Text)
+
+    $script:DPXSettingModelText = $true
+    try {
+        $script:txt_DPXModel.Text = $Text
+        $script:txt_DPXModel.CaretIndex = $Text.Length
+    } finally {
+        $script:DPXSettingModelText = $false
+    }
+}
+
+function Update-DATDriverPackExplorerModelList {
+    param ([AllowEmptyString()][string]$Text = '')
+
+    $found = @(Find-DATDriverPackModel -Models $script:DPXModelRows -Search $Text)
+    $script:list_DPXModel.ItemsSource = $found
+    # With text typed, the closest match is ready for Enter
+    $script:list_DPXModel.SelectedIndex = if ($Text.Trim() -and $found.Count -gt 0) { 0 } else { -1 }
+    $script:popup_DPXModel.IsOpen = ($found.Count -gt 0) -and $script:txt_DPXModel.IsKeyboardFocusWithin
+    return $found.Count
+}
+
+function Select-DATDriverPackExplorerModel {
+    param ($Row)
+
+    $script:DPXSelectedModel = $Row
+    Set-DATDriverPackExplorerModelText -Text $Row.Model
+    $script:popup_DPXModel.IsOpen = $false
+    $baseboards = if ($Row.Baseboards) { " (baseboards $($Row.Baseboards))" } else { '' }
+    $script:txt_DPXStatus.Text = "$($Row.Model)$baseboards is ready to read."
+    Update-DATDriverPackExplorerControl
+}
+
+function Start-DATDriverPackExplorerJob {
+    param (
+        # Models: the catalog's models. Packages: the site's driver packages. Read: one pack or package.
+        [ValidateSet('Models', 'Packages', 'Read')][string]$Mode,
+        [hashtable]$Parameters
+    )
+
+    # A read sends driver rows here before it finishes, and the timer moves them into the grid
+    $script:DPXJob.Queue = $null
+    if ($Mode -eq 'Read') {
+        $script:DPXJob.Queue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+        $Parameters['RowSink'] = $script:DPXJob.Queue
+    }
+
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.Open()
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+        param ($CoreModulePath, $Mode, $Parameters)
+        Import-Module $CoreModulePath -Force -ErrorAction Stop -WarningAction SilentlyContinue
+        if ($Mode -eq 'Models') { return @(Get-DATDriverPackModel @Parameters) }
+        if ($Mode -eq 'Packages') { return @(Get-DATConfigMgrDriverPackage @Parameters) }
+        Invoke-DATDriverPackExplorer @Parameters
+    })
+    [void]$ps.AddArgument((Join-Path $global:ScriptDirectory 'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'))
+    [void]$ps.AddArgument($Mode)
+    [void]$ps.AddArgument($Parameters)
+
+    $script:DPXJob.Mode = $Mode
+    $script:DPXJob.Request = $Parameters
+    $script:DPXJob.Stopping = $false
+    $script:DPXJob.Runspace = $runspace
+    $script:DPXJob.PS = $ps
+    $script:DPXJob.Async = $ps.BeginInvoke()
+
+    if ($null -eq $script:DPXJob.Timer) {
+        $script:DPXJob.Timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $script:DPXJob.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
+        $script:DPXJob.Timer.Add_Tick({ Invoke-DATDriverPackExplorerTick })
+    }
+    $script:DPXJob.Timer.Start()
+    Update-DATDriverPackExplorerControl
+}
+
+function Stop-DATDriverPackExplorerJob {
+    if ($null -eq $script:DPXJob.PS -or $script:DPXJob.Stopping) { return }
+    $script:DPXJob.Stopping = $true
+    if ($script:DPXJob.Mode -eq 'Read') { $script:txt_DPXStatus.Text = 'Stopping...' }
+    [void]$script:DPXJob.PS.BeginStop($null, $null)
+    Update-DATDriverPackExplorerControl
+}
+
+function Request-DATDriverPackExplorerModel {
+    # A change during a model list is picked up when that list finishes
+    if ($script:DPXJob.PS) { $script:DPXReloadModels = $true; return }
+
+    $oem = "$($script:cmb_DPXOEM.SelectedItem.Content)"
+    $os = "$($script:cmb_DPXOS.SelectedItem.Content)"
+    $architecture = "$($script:cmb_DPXArchitecture.SelectedItem.Content)"
+    $fromConfigMgr = (Get-DATDriverPackExplorerSource) -eq 'ConfigMgr'
+    if (-not $oem -or (-not $fromConfigMgr -and (-not $os -or -not $architecture))) { return }
+
+    $script:DPXModelsLoaded = $true
+    $script:DPXModelRows = @()
+    $script:DPXSelectedModel = $null
+    Set-DATDriverPackExplorerModelText -Text ''
+    Clear-DATDriverPackExplorerResult
+    Update-DATDriverPackExplorerSourceNote
+    if ($fromConfigMgr) {
+        $script:txt_DPXStatus.Text = "Finding $oem driver packages in Configuration Manager..."
+        Start-DATDriverPackExplorerJob -Mode 'Packages' -Parameters @{ OEM = $oem }
+    } else {
+        $script:txt_DPXStatus.Text = "Finding $oem models for $os $architecture..."
+        Start-DATDriverPackExplorerJob -Mode 'Models' -Parameters @{ OEM = $oem; OS = $os; Architecture = $architecture }
+    }
+}
+
+function Show-DATDriverPackExplorerModel {
+    param ([object[]]$Models, [string]$Mode = 'Models')
+
+    $script:DPXModelRows = @($Models)
+    $request = $script:DPXJob.Request
+    $count = @($Models).Count
+    $script:txt_DPXStatus.Text = if ($Mode -eq 'Packages') {
+        if ($count -gt 0) { "$count $($request.OEM) driver package$(if ($count -ne 1) { 's' }) in Configuration Manager. Type a model or baseboard to find one." }
+        else { "Configuration Manager has no $($request.OEM) production driver packages ('Drivers - ...')." }
+    } elseif ($count -gt 0) { "$count $($request.OEM) models have a pack for $($request.OS) $($request.Architecture). Type a model or baseboard to find one." }
+    else { "No $($request.OEM) models have a pack for $($request.OS) $($request.Architecture)." }
+}
+
+function Show-DATDriverPackExplorerResult {
+    param ($Result)
+
+    # The finished list replaces the rows shown during the read: it is complete and sorted
+    $null = Update-DATDriverPackExplorerGrid -Rows @($Result.Drivers) -Replace
+    Set-DATDriverPackExplorerSkeleton -State 'Hidden'
+
+    $version = if ($Result.PackageVersion) { ", version $($Result.PackageVersion)" } else { '' }
+    $count = if ($Result.DriverCount -eq 1) { '1 driver' } else { "$($Result.DriverCount) drivers" }
+    if ($Result.PackageID) {
+        $script:txt_DPXStatus.Text = "$count in $($Result.PackageName) ($($Result.PackageID)$version). Select a driver for its details."
+        Write-DATActivityLog "Driver Pack Explorer: read $count from package $($Result.PackageID) ($($Result.PackageName))" -Level Success
+        return
+    }
+    $script:txt_DPXStatus.Text = "$count in the $($Result.OEM) $($Result.Model) pack ($($Result.Source)$version). Select a driver for its details."
+    Write-DATActivityLog "Driver Pack Explorer: read $count from the $($Result.OEM) $($Result.Model) pack" -Level Success
+}
+
+function Invoke-DATDriverPackExplorerTick {
+    $job = $script:DPXJob
+    if ($null -eq $job.PS) { $job.Timer.Stop(); return }
+
+    if ($job.Mode -eq 'Read') {
+        $null = Receive-DATDriverPackExplorerRow -Queue $job.Queue
+        if (-not $job.Stopping) {
+            $message = (Get-ItemProperty -Path $global:RegPath -Name 'RunningMessage' -ErrorAction SilentlyContinue).RunningMessage
+            $shown = Get-DATDriverPackExplorerShownCount
+            # Downloads and reading overlap, so once drivers are listed the line says so, whatever
+            # the current step is
+            $soFar = if ($shown -eq 1) { '1 driver read so far' } else { "$shown drivers read so far" }
+            if (-not [string]::IsNullOrEmpty($message)) {
+                $script:txt_DPXStatus.Text = if ($shown -gt 0) { "$message ($soFar)" } else { $message }
+            } elseif ($shown -gt 0) {
+                $script:txt_DPXStatus.Text = "Reading the INF files ($soFar)..."
+            }
+        }
+    }
+    if (-not $job.Async.IsCompleted) { return }
+    $job.Timer.Stop()
+
+    $mode = $job.Mode
+    $stopped = $job.Stopping
+    $result = $null
+    $failure = ''
+    try {
+        $result = @($job.PS.EndInvoke($job.Async))
+    } catch {
+        $failure = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+    }
+    $request = $job.Request
+    $queue = $job.Queue
+    try { $job.PS.Dispose() } catch { }
+    try { $job.Runspace.Dispose() } catch { }
+    $job.PS = $null
+    $job.Runspace = $null
+    $job.Async = $null
+    $job.Queue = $null
+    $job.Stopping = $false
+
+    if ($script:WindowClosing) { return }
+
+    # A read that did not finish keeps the drivers it had already listed, and says so
+    $partial = ''
+    if ($mode -eq 'Read' -and ($stopped -or $failure)) {
+        $null = Receive-DATDriverPackExplorerRow -Queue $queue
+        $shown = Get-DATDriverPackExplorerShownCount
+        if ($shown -gt 0) {
+            $listed = if ($shown -eq 1) { 'the 1 driver' } else { "the $shown drivers" }
+            $partial = " Showing $listed read before then; the rest of the pack was not read."
+        }
+    }
+
+    if ($stopped) {
+        $script:txt_DPXStatus.Text = "Stopped.$partial"
+        if (-not $partial) { Set-DATDriverPackExplorerSkeleton -State 'Idle' }
+    } elseif ($failure) {
+        Write-DATActivityLog "Driver Pack Explorer failed: $failure" -Level Error
+        $script:txt_DPXStatus.Text = "Failed: $failure$partial"
+        if (-not $partial) { Set-DATDriverPackExplorerSkeleton -State 'Idle' }
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Error -Message $failure | Out-Null
+    } elseif ($mode -eq 'Models' -or $mode -eq 'Packages') {
+        $job.Request = $request
+        Show-DATDriverPackExplorerModel -Models @($result | Where-Object { $null -ne $_ }) -Mode $mode
+    } else {
+        Show-DATDriverPackExplorerResult -Result ($result | Select-Object -Last 1)
+    }
+    Update-DATDriverPackExplorerControl
+
+    # Package Management > Explore Drivers: read that package once the list holding it is here.
+    # A list that failed, or one about to be replaced, leaves the package for the next list.
+    if ($script:DPXPendingPackageID -and -not $script:DPXReloadModels) {
+        $pendingId = $script:DPXPendingPackageID
+        if ($mode -eq 'Packages' -and -not $failure -and -not $stopped) {
+            $script:DPXPendingPackageID = $null
+            $pendingRow = @($script:DPXModelRows | Where-Object { $_.PackageID -eq $pendingId }) | Select-Object -First 1
+            if ($pendingRow) {
+                Select-DATDriverPackExplorerModel -Row $pendingRow
+                Start-DATDriverPackExplorerRead
+            } else {
+                $script:txt_DPXStatus.Text = "Package $pendingId is not in the list of production driver packages for $($request.OEM)."
+            }
+        } elseif ($failure -or $stopped) {
+            $script:DPXPendingPackageID = $null
+        }
+    }
+
+    # Model Selection > Explore Drivers: choose that model once the list holding it is here, and
+    # leave the read to the user
+    if ($script:DPXPendingModel -and -not $script:DPXReloadModels) {
+        $pendingModel = $script:DPXPendingModel
+        if ($mode -eq 'Models' -and -not $failure -and -not $stopped) {
+            $script:DPXPendingModel = $null
+            $pendingRow = Find-DATDriverPackExplorerPendingModel -Rows $script:DPXModelRows -Model $pendingModel.Model -Baseboards $pendingModel.Baseboards
+            if ($pendingRow) {
+                Select-DATDriverPackExplorerModel -Row $pendingRow
+            } else {
+                $script:txt_DPXStatus.Text = "The catalog has no $($request.OEM) pack named $($pendingModel.Model) for $($request.OS) $($request.Architecture). Type a model or baseboard to look for it under another name."
+            }
+        } elseif ($failure -or $stopped) {
+            $script:DPXPendingModel = $null
+        }
+    }
+
+    if ($script:DPXReloadModels) {
+        $script:DPXReloadModels = $false
+        Request-DATDriverPackExplorerModel
+    }
+}
+
+function Show-DATDriverPackExplorerDetail {
+    param ($Driver)
+
+    if ($null -eq $Driver) {
+        # The fields a selected driver fills in, so the panel keeps its shape
+        $placeholders = @(
+            @('Driver', 170), @('INF file', 90), @('Class', 60), @('Class GUID', 170), @('Vendor', 120), @('Manufacturer', 140),
+            @('Version', 90), @('Release date', 72), @('Architectures', 50), @('Catalog file', 100), @('Path in pack', 170), @('Devices', 80)
+        )
+        $script:list_DPXDetails.ItemsSource = @(foreach ($field in $placeholders) {
+            [pscustomobject]@{ Label = $field[0]; Value = ''; GhostWidth = "$($field[1])"; Ghost = 'Visible'; Real = 'Collapsed' }
+        })
+        $script:txt_DPXHardwareIds.Text = ''
+        return
+    }
+    # A graphics or network INF can list hundreds of devices, and the IDs have their own box
+    $deviceNames = @($Driver.DeviceNames)
+    $devices = if ($deviceNames.Count -gt 3) { "$($deviceNames.Count) devices" } else { $deviceNames -join '; ' }
+    $fields = @(
+        @('Driver', $Driver.Name), @('INF file', $Driver.InfName), @('Class', $Driver.Class), @('Class GUID', $Driver.ClassGuid),
+        @('Vendor', $Driver.Vendor), @('Manufacturer', $Driver.Manufacturer), @('Version', $Driver.Version), @('Release date', $Driver.ReleaseDate),
+        @('Architectures', $Driver.Architectures), @('Catalog file', $Driver.CatalogFile), @('Path in pack', $Driver.RelativePath),
+        @('Devices', $devices), @('SoftPaq', $Driver.SoftPaqId), @('SoftPaq name', $Driver.SoftPaqName),
+        @('SoftPaq version', $Driver.SoftPaqVersion), @('SoftPaq category', $Driver.SoftPaqCategory), @('SoftPaq released', $Driver.SoftPaqReleaseDate),
+        @('Read error', $Driver.ReadError)
+    )
+    $items = foreach ($field in $fields) {
+        if (-not [string]::IsNullOrEmpty("$($field[1])")) {
+            [pscustomobject]@{ Label = $field[0]; Value = "$($field[1])"; GhostWidth = '0'; Ghost = 'Collapsed'; Real = 'Visible' }
+        }
+    }
+    $script:list_DPXDetails.ItemsSource = @($items)
+    $script:txt_DPXHardwareIds.Text = @($Driver.HardwareIds) -join [Environment]::NewLine
+}
+
+function Start-DATDriverPackExplorerRead {
+    # Reads the chosen model's pack, or the chosen ConfigMgr package
+    if ($script:DPXJob.PS) { return }
+    $eulaCheck = (Get-ItemProperty -Path $global:RegPath -Name 'EULAAccepted' -ErrorAction SilentlyContinue).EULAAccepted
+    if ($eulaCheck -ne 'True') {
+        Set-DATActiveView -ViewName 'view_About' -NavButtonName 'nav_About'
+        $txt_EulaWarning.Visibility = 'Visible'
+        Write-DATActivityLog 'Driver Pack Explorer blocked -- EULA not yet accepted' -Level Warn
+        return
+    }
+    if ($script:BuildPS -and $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted) {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A build is running. Wait for it to finish before reading a driver pack.' | Out-Null
+        return
+    }
+    $row = $script:DPXSelectedModel
+    if ($null -eq $row) { return }
+
+    Clear-DATDriverPackExplorerResult
+    Set-DATDriverPackExplorerSkeleton -State 'Loading'
+    if ($row.PackageID) {
+        $script:txt_DPXStatus.Text = "Reading $($row.Name) ($($row.PackageID)) from Configuration Manager..."
+        Write-DATActivityLog "Driver Pack Explorer: reading package $($row.PackageID) ($($row.Name))" -Level Info
+        Start-DATDriverPackExplorerJob -Mode 'Read' -Parameters @{ PackageID = $row.PackageID }
+        return
+    }
+    $script:txt_DPXStatus.Text = "Downloading the $($row.OEM) $($row.Model) driver pack..."
+    Write-DATActivityLog "Driver Pack Explorer: reading the $($row.OEM) $($row.Model) pack" -Level Info
+    Start-DATDriverPackExplorerJob -Mode 'Read' -Parameters @{
+        OEM          = $row.OEM
+        Model        = $row.Model
+        OS           = "$($script:cmb_DPXOS.SelectedItem.Content)"
+        Architecture = "$($script:cmb_DPXArchitecture.SelectedItem.Content)"
+        SystemSKU    = $row.Baseboards
+    }
+}
+
+function Open-DATDriverPackExplorerPackage {
+    # Package Management > Explore Drivers: shows the explorer, switched to Configuration Manager
+    # and that package's manufacturer, and reads the package once the package list has loaded
+    param (
+        [Parameter(Mandatory)][string]$PackageID,
+        [AllowEmptyString()][string]$OEM = ''
+    )
+
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, then try again.' | Out-Null
+        return
+    }
+
+    $script:DPXChangingSelection = $true
+    try {
+        $oemItem = @($script:cmb_DPXOEM.Items | Where-Object { "$($_.Content)" -eq $OEM }) | Select-Object -First 1
+        if ($oemItem) { $script:cmb_DPXOEM.SelectedItem = $oemItem }
+        $sourceItem = @($script:cmb_DPXSource.Items | Where-Object { "$($_.Content)" -eq 'Configuration Manager' }) | Select-Object -First 1
+        if ($sourceItem) { $script:cmb_DPXSource.SelectedItem = $sourceItem }
+    } finally {
+        $script:DPXChangingSelection = $false
+    }
+    Update-DATDriverPackExplorerSourceLayout
+    Set-DATActiveView -ViewName 'view_DriverPackExplorer' -NavButtonName 'nav_DriverPackExplorer'
+    $script:DPXPendingModel = $null
+    $script:DPXPendingPackageID = $PackageID
+    # A list already running is replaced when it finishes, and the package is read after that
+    Request-DATDriverPackExplorerModel
+}
+
+function Find-DATDriverPackExplorerComboItem {
+    # The item with this text, or failing that the first that starts with it, so "Windows 11"
+    # (a Dell row that covers every build) finds the newest Windows 11 build
+    param ($ComboBox, [AllowEmptyString()][string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $items = @($ComboBox.Items)
+    $match = @($items | Where-Object { "$($_.Content)" -ieq $Text.Trim() })
+    if ($match.Count -eq 0) {
+        $match = @($items | Where-Object { "$($_.Content)".StartsWith("$($Text.Trim()) ", [System.StringComparison]::OrdinalIgnoreCase) })
+    }
+    if ($match.Count -gt 0) { return $match[0] }
+    return $null
+}
+
+function Find-DATDriverPackExplorerPendingModel {
+    # The explorer's row for a model chosen on another page: the same name, narrowed by baseboard
+    # when the catalog lists that name more than once. Failing a name, a baseboard only one row has.
+    param (
+        [AllowEmptyCollection()][object[]]$Rows = @(),
+        [AllowEmptyString()][string]$Model = '',
+        [AllowEmptyString()][string]$Baseboards = ''
+    )
+
+    $boards = @("$Baseboards" -split '[,;\s]+' | Where-Object { $_ })
+    $sharesBoard = {
+        param ($Row)
+        @(@("$($Row.Baseboards)" -split '[,;\s]+') | Where-Object { $_ -and $boards -contains $_ }).Count -gt 0
+    }
+    $named = @($Rows | Where-Object { $null -ne $_ -and $Model -and "$($_.Model)" -ieq $Model.Trim() })
+    if ($named.Count -eq 1) { return $named[0] }
+    if ($named.Count -gt 1) {
+        $namedWithBoard = @($named | Where-Object { & $sharesBoard $_ })
+        if ($namedWithBoard.Count -gt 0) { return $namedWithBoard[0] }
+        return $named[0]
+    }
+    if ($boards.Count -eq 0) { return $null }
+    # Several models can share a baseboard, so only an unambiguous one is chosen
+    $withBoard = @($Rows | Where-Object { $null -ne $_ -and (& $sharesBoard $_) })
+    if ($withBoard.Count -eq 1) { return $withBoard[0] }
+    return $null
+}
+
+function Open-DATDriverPackExplorerModel {
+    # Model Selection > Explore Drivers: shows the explorer on the OEM catalog with that model's
+    # manufacturer, OS and architecture, and chooses the model once the model list has loaded. It
+    # leaves the read to the user, because a pack can be several gigabytes.
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$OS = '',
+        [AllowEmptyString()][string]$Architecture = '',
+        [AllowEmptyString()][string]$Baseboards = ''
+    )
+
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, then try again.' | Out-Null
+        return
+    }
+    $oemItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXOEM -Text $OEM
+    if ($null -eq $oemItem) {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message "Driver Pack Explorer does not list $OEM models." | Out-Null
+        return
+    }
+    $sourceItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXSource -Text 'OEM catalog'
+    $osItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXOS -Text $OS
+    $architectureItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXArchitecture -Text $Architecture
+
+    $script:DPXChangingSelection = $true
+    try {
+        if ($sourceItem) { $script:cmb_DPXSource.SelectedItem = $sourceItem }
+        $script:cmb_DPXOEM.SelectedItem = $oemItem
+        if ($osItem) { $script:cmb_DPXOS.SelectedItem = $osItem }
+        if ($architectureItem) { $script:cmb_DPXArchitecture.SelectedItem = $architectureItem }
+    } finally {
+        $script:DPXChangingSelection = $false
+    }
+    Update-DATDriverPackExplorerSourceLayout
+    Set-DATActiveView -ViewName 'view_DriverPackExplorer' -NavButtonName 'nav_DriverPackExplorer'
+    $script:DPXPendingPackageID = $null
+    $script:DPXPendingModel = @{ Model = $Model; Baseboards = $Baseboards }
+    # A list already running is replaced when it finishes, and the model is chosen after that
+    Request-DATDriverPackExplorerModel
+}
+
+$script:btn_DPXExplore.Add_Click({ Start-DATDriverPackExplorerRead })
+$script:btn_DPXStop.Add_Click({ Stop-DATDriverPackExplorerJob })
+
+$script:txt_DPXModel.Add_TextChanged({
+    if ($script:DPXSettingModelText) { return }
+
+    $script:DPXSelectedModel = $null
+    $text = $script:txt_DPXModel.Text
+    $exact = @(Find-DATDriverPackModel -Models $script:DPXModelRows -Search $text -Exact)
+    if ($exact.Count -eq 1) {
+        # A whole baseboard or model name identifies one model, so show its full name
+        Select-DATDriverPackExplorerModel -Row $exact[0]
+        return
+    }
+    $found = Update-DATDriverPackExplorerModelList -Text $text
+    if ($text.Trim() -and $found -eq 0) { $script:txt_DPXStatus.Text = "No model or baseboard matches '$($text.Trim())'." }
+    Update-DATDriverPackExplorerControl
+})
+
+$script:txt_DPXModel.Add_GotKeyboardFocus({
+    # With a model already chosen, offer the whole list rather than that one model
+    $listText = if ($script:DPXSelectedModel) { '' } else { $script:txt_DPXModel.Text }
+    $null = Update-DATDriverPackExplorerModelList -Text $listText
+})
+
+$script:txt_DPXModel.Add_PreviewMouseLeftButtonDown({
+    # The first click selects the name, so typing replaces it
+    if (-not $script:txt_DPXModel.IsKeyboardFocusWithin) {
+        $null = $script:txt_DPXModel.Focus()
+        $script:txt_DPXModel.SelectAll()
+        $_.Handled = $true
+    } elseif (-not $script:popup_DPXModel.IsOpen) {
+        $listText = if ($script:DPXSelectedModel) { '' } else { $script:txt_DPXModel.Text }
+        $null = Update-DATDriverPackExplorerModelList -Text $listText
+    }
+})
+
+$script:txt_DPXModel.Add_PreviewKeyDown({
+    $key = "$($_.Key)"
+    $list = $script:list_DPXModel
+    if ($key -eq 'Down' -or $key -eq 'Up') {
+        if (-not $script:popup_DPXModel.IsOpen) { $null = Update-DATDriverPackExplorerModelList -Text $script:txt_DPXModel.Text }
+        if ($list.Items.Count -gt 0) {
+            $step = if ($key -eq 'Down') { 1 } else { -1 }
+            $list.SelectedIndex = [Math]::Max(0, [Math]::Min($list.SelectedIndex + $step, $list.Items.Count - 1))
+            $list.ScrollIntoView($list.SelectedItem)
+        }
+        $_.Handled = $true
+    } elseif ($key -eq 'Return') {
+        # Key.Enter and Key.Return are one value, and it names itself Return
+        if ($script:popup_DPXModel.IsOpen -and $null -ne $list.SelectedItem) {
+            Select-DATDriverPackExplorerModel -Row $list.SelectedItem
+            $_.Handled = $true
+        }
+    } elseif ($key -eq 'Tab') {
+        if ($script:popup_DPXModel.IsOpen -and $null -ne $list.SelectedItem) { Select-DATDriverPackExplorerModel -Row $list.SelectedItem }
+    } elseif ($key -eq 'Escape') {
+        if ($script:popup_DPXModel.IsOpen) {
+            $script:popup_DPXModel.IsOpen = $false
+            $_.Handled = $true
+        }
+    }
+})
+
+$script:list_DPXModel.Add_PreviewMouseLeftButtonUp({
+    # Only a click on a row chooses it, not a click on the scroll bar
+    $node = $_.OriginalSource
+    while ($node -is [System.Windows.DependencyObject] -and $node -isnot [System.Windows.Controls.ListBoxItem]) {
+        $node = try { [System.Windows.Media.VisualTreeHelper]::GetParent($node) } catch { $null }
+    }
+    if ($node -is [System.Windows.Controls.ListBoxItem]) { Select-DATDriverPackExplorerModel -Row $node.Content }
+})
+
+$script:cmb_DPXSource.Add_SelectionChanged({
+    if ($script:DPXChangingSelection) { return }
+    Update-DATDriverPackExplorerSourceLayout
+    if ($script:DPXModelsLoaded) { Request-DATDriverPackExplorerModel } else { Update-DATDriverPackExplorerSourceNote }
+})
+$script:cmb_DPXOEM.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:cmb_DPXOS.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:cmb_DPXArchitecture.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:grid_DPXDrivers.Add_SelectionChanged({ Show-DATDriverPackExplorerDetail -Driver $script:grid_DPXDrivers.SelectedItem })
+$Window.FindName('nav_DriverPackExplorer').Add_Click({
+    # The catalog is read only when the page is first opened, not at every start
+    if (-not $script:DPXModelsLoaded) { Request-DATDriverPackExplorerModel }
+    else { Update-DATDriverPackExplorerSourceNote }
+})
+
+# The page shows the shape of its results before anything has been read. The widths are text
+# because WPF cannot convert a PowerShell number to a width, and the bars would not draw.
+$script:list_DPXSkeletonRows.ItemsSource = @(
+    [pscustomobject]@{ Driver = '240'; Class = '50'; Vendor = '120'; Version = '90'; Inf = '90' }
+    [pscustomobject]@{ Driver = '190'; Class = '70'; Vendor = '90'; Version = '80'; Inf = '110' }
+    [pscustomobject]@{ Driver = '260'; Class = '40'; Vendor = '130'; Version = '100'; Inf = '80' }
+    [pscustomobject]@{ Driver = '170'; Class = '60'; Vendor = '100'; Version = '70'; Inf = '100' }
+    [pscustomobject]@{ Driver = '220'; Class = '50'; Vendor = '110'; Version = '90'; Inf = '90' }
+    [pscustomobject]@{ Driver = '200'; Class = '70'; Vendor = '90'; Version = '80'; Inf = '110' }
+)
+Update-DATDriverPackExplorerSourceLayout
+Clear-DATDriverPackExplorerResult
+
+#endregion Driver Pack Explorer
+
 #region Support This Project
 
 $btn_BuyMeACoffee.Add_Click({
@@ -31082,7 +31890,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.3.8"
+$script:versionString = "v10.3.9"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -31260,6 +32068,7 @@ try { Update-DATCreateWinOnlyBanner } catch { }
 $script:WindowClosing = $false
 $Window.Add_Closing({
     $script:WindowClosing = $true
+    try { Stop-DATDriverPackExplorerJob } catch { }
 
     # Persist current selections to registry on exit
     try {
@@ -32445,6 +33254,14 @@ $script:WhatsNewFeatures = @(
     [pscustomobject]@{ Id = 'github-issue-prompt-10.3.7';       Dot = '';                       Parent = '';                   Pill = 'pill_FeedbackGitHub';             Zone = 'zone_FeedbackGitHub';             Controls = @('btn_FeedbackDown') }
     # 10.3.8: on a required ConfigMgr Application, ConfigMgr can still restart the device (#973)
     [pscustomobject]@{ Id = 'disable-bios-restart-10.3.8';      Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_DisableBIOSRestart';         Zone = 'zone_DisableBIOSRestart';         Controls = @('chk_DisableBIOSRestart') }
+    # 10.3.9: a page that lists the drivers inside a model's driver pack
+    [pscustomobject]@{ Id = 'driver-pack-explorer-10.3.9';      Dot = 'dot_DriverPackExplorer'; Parent = '';                   Pill = 'pill_DriverPackExplorer';         Zone = 'zone_DriverPackExplorer';         Controls = @('cmb_DPXSource', 'txt_DPXModel', 'btn_DPXExplore') }
+    # 10.3.9: Package Management's right-click menu opens a driver package in Driver Pack Explorer.
+    # The menu is not in the main window, so the marker sits on the page title.
+    [pscustomobject]@{ Id = 'pkg-explore-drivers-10.3.9';       Dot = 'dot_Packages';           Parent = 'dot_ConfigMgr';      Pill = 'pill_PkgExploreDrivers';          Zone = 'zone_PkgExploreDrivers';          Controls = @('grid_Packages') }
+    # 10.3.9: Model Selection's right-click menu opens the model in Driver Pack Explorer. The menu is
+    # not in the main window, so the marker sits on the page title, and using the menu item clears it.
+    [pscustomobject]@{ Id = 'model-explore-drivers-10.3.9';     Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ModelExploreDrivers';        Zone = 'zone_ModelExploreDrivers';        Controls = @() }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -32544,15 +33361,15 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.3.8.0'
+$script:WhatsNewReleaseVersion = '10.3.9.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'ConfigMgr BIOS Applications'; Text = 'BIOS Applications no longer fail with 0x87D00324 (not detected after installation). They now use Determine behavior based on return codes, so the device shows Restart Required and the Application shows Installed after the restart. Applications you already have keep the old setting until the next BIOS version or Force Existing Package Update, or you can change it on the deployment type''s User Experience tab.' }
-    [pscustomobject]@{ Category = 'Disable Automatic BIOS Restart'; Text = 'On a required ConfigMgr Application, this setting now stops only the tool''s own restart. ConfigMgr can still restart the device, because its client setting Configuration Manager can force a device to restart is on by default. To leave the restart to users, deploy the Application as Available. Intune apps are not affected.' }
-    [pscustomobject]@{ Category = 'Updating the Tool'; Text = 'The startup prompt now offers Update Now or Later. Update Now installs straight away, shows its progress and asks you to restart when it finishes, with no need to visit the About page. With Later, the About page is ready with its install button. If an update fails, a dialog now gives the reason.' }
+    [pscustomobject]@{ Category = 'Driver Pack Explorer'; Text = 'A new page lists the drivers inside a model''s driver pack, without building anything. Choose the OEM, operating system and model, then click Read Pack. Drivers appear in the table as they are read, and with Latest Drivers each one is listed as soon as its own download finishes. Select a driver to see its version, date, path in the pack and hardware IDs. HP, Dell and Lenovo follow the driver source set in Common Settings, so you see what a build would use. In Model Selection, right-click a model and choose Explore Drivers in Driver Pack to open the page with that model, OS and architecture already chosen.' }
+    [pscustomobject]@{ Category = 'Configuration Manager Driver Packages'; Text = 'Driver Pack Explorer can also read a production driver package the tool has already created in Configuration Manager. Set Source to Configuration Manager, or right-click the package in Package Management and choose Explore Drivers in Driver Pack. Only the INF files are taken from the package''s WIM on its source share, and the package is not changed. The account running the tool needs read access to that share.' }
+    [pscustomobject]@{ Category = 'Downloads in Show Window Mode'; Text = 'Clicking in curl''s window no longer pauses the download. Windows held curl''s output while text in the window was selected, so the download sat idle until a key was pressed. The tool now turns off QuickEdit for curl''s window only. If curl writes nothing for 30 seconds, the progress line says so.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

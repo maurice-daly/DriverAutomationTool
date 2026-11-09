@@ -3,6 +3,14 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.3.9
+What's New & Fixed
+
+- Driver Pack Explorer — a new page lists the drivers inside a model's driver pack without building anything; choose the OEM, operating system and model, then click Read Pack; drivers appear in the table as they are read, and with Latest Drivers each one is listed as soon as its own download finishes; select a driver to see its version, date, path in the pack and hardware IDs; HP, Dell and Lenovo follow the driver source set in Common Settings, so you see what a build would use.
+- Model Selection — right-click a model and choose Explore Drivers in Driver Pack to open Driver Pack Explorer with that model, operating system and architecture already chosen; you then click Read Pack to read it.
+- Configuration Manager Driver Packages — Driver Pack Explorer can also read a production driver package the tool has already created in Configuration Manager; set Source to Configuration Manager, or right-click the package in Package Management and choose Explore Drivers in Driver Pack; only the INF files are taken from the package's WIM on its source share, and the package is not changed; the account running the tool needs read access to that share.
+- Downloads in Show Window Mode — clicking in curl's window no longer pauses the download; Windows held curl's output while text in the window was selected, so the download sat idle until a key was pressed; the tool now turns off QuickEdit for curl's window only, and if curl writes nothing for 30 seconds, the progress line says so.
+
 Version 10.3.8
 What's New & Fixed
 

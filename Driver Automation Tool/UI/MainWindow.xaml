@@ -917,6 +917,46 @@
         </Style>
 
         <!-- Section header -->
+        <!-- A collapsible section in a grouped DataGrid. The chevron and bar follow the theme. -->
+        <Style x:Key="DataGridGroupExpander" TargetType="Expander">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <DockPanel>
+                            <ToggleButton DockPanel.Dock="Top" Cursor="Hand" Focusable="False"
+                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                          Content="{TemplateBinding Header}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource CardBorder}"
+                                                BorderThickness="0,0,0,1" Padding="10,8">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="chevron" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                           Foreground="{DynamicResource InputPlaceholder}"
+                                                           VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="chevron" Property="Text" Value="&#xE70D;"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="groupContent" Visibility="Collapsed"/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="groupContent" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="SectionHeader" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource WindowForeground}"/>
             <Setter Property="FontSize" Value="18"/>
@@ -1064,7 +1104,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.3.8" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.3.9" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -1168,6 +1208,14 @@
                                     <Ellipse x:Name="dot_CustomDriverPack" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="nav_DriverPackExplorer"
+                                    Style="{StaticResource NavButton}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE721;" Style="{StaticResource NavIcon}"/>
+                                    <TextBlock Text="Driver Pack Explorer" Style="{StaticResource NavLabel}"/>
+                                    <Ellipse x:Name="dot_DriverPackExplorer" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
 
                             <TextBlock Text="CONFIGURATION" FontSize="10" FontWeight="Bold" Margin="16,16,0,6"
                                        Foreground="{DynamicResource InputPlaceholder}" Visibility="{DynamicResource NavLabelVisibility}"/>
@@ -1193,6 +1241,7 @@
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE7B8;" Style="{StaticResource NavIcon}"/>
                                         <TextBlock Text="Package Management" Style="{StaticResource NavLabel}"/>
+                                        <Ellipse x:Name="dot_Packages" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="nav_Distribution"
@@ -1324,9 +1373,16 @@
                             </Grid.RowDefinitions>
 
                             <!-- Header -->
-                            <TextBlock Grid.Row="0" Style="{StaticResource SectionHeader}">
-                                <Run Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Model Selection"/>
-                            </TextBlock>
+                            <StackPanel x:Name="zone_ModelExploreDrivers" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Model Selection"/>
+                                </TextBlock>
+                                <!-- The new feature is on the grid's right-click menu, which is not in this window -->
+                                <Border x:Name="pill_ModelExploreDrivers" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                        ToolTip="New: right-click a model and choose Explore Drivers in Driver Pack to open it in Driver Pack Explorer.">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
 
                             <!-- Filter Bar -->
                             <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,16">
@@ -1944,6 +2000,16 @@
 
                                                     <Separator/>
 
+                                                    <!-- Same icon as Driver Pack Explorer in the navigation -->
+                                                    <MenuItem x:Name="ctx_ModelExploreDrivers" Header="Explore Drivers in Driver Pack">
+                                                        <MenuItem.Icon>
+                                                            <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                                       Foreground="{DynamicResource AccentColor}"/>
+                                                        </MenuItem.Icon>
+                                                    </MenuItem>
+
+                                                    <Separator/>
+
                                                     <MenuItem x:Name="ctx_SelectModelsWithUpdates" Header="Select Models With Updates Available">
                                                         <MenuItem.Icon>
                                                             <TextBlock Text="&#xE74A;" FontFamily="Segoe MDL2 Assets" FontSize="14"
@@ -2366,9 +2432,16 @@
                                 <RowDefinition x:Name="row_CmDetail" Height="0" MinHeight="0"/>
                             </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Style="{StaticResource SectionHeader}">
-                                <Run Text="&#xE7B8;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Package Management"/>
-                            </TextBlock>
+                            <StackPanel x:Name="zone_PkgExploreDrivers" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE7B8;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Package Management"/>
+                                </TextBlock>
+                                <!-- The new feature is on the grid's right-click menu, which is not in this window -->
+                                <Border x:Name="pill_PkgExploreDrivers" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                        ToolTip="New: right-click a driver package and choose Explore Drivers in Driver Pack to list the drivers inside it.">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
 
                             <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,16">
                                 <Grid>
@@ -2595,6 +2668,12 @@
                                             <MenuItem x:Name="ctx_PkgAddCustomDrivers" Header="Add Custom Drivers to Driver Pack">
                                                 <MenuItem.Icon>
                                                     <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                               Foreground="{DynamicResource AccentColor}"/>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
+                                            <MenuItem x:Name="ctx_PkgExploreDrivers" Header="Explore Drivers in Driver Pack">
+                                                <MenuItem.Icon>
+                                                    <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                                Foreground="{DynamicResource AccentColor}"/>
                                                 </MenuItem.Icon>
                                             </MenuItem>
@@ -8239,6 +8318,290 @@
                             </Border>
                         </Grid>
 
+                        <!-- View: Driver Pack Explorer -->
+                        <Grid x:Name="view_DriverPackExplorer" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*" MinHeight="180"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel x:Name="zone_DriverPackExplorer" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Driver Pack Explorer"/>
+                                </TextBlock>
+                                <Border x:Name="pill_DriverPackExplorer" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- What to read -->
+                            <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock x:Name="txt_DPXIntro" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,12"
+                                               Foreground="{DynamicResource InputPlaceholder}"
+                                               Text="Downloads a model's driver pack, reads its INF files and lists the drivers inside. Nothing is packaged, and the downloaded files are removed afterwards."/>
+                                    <Grid>
+                                        <!-- Auto widths with sized combo boxes, so the OS and architecture columns close up when a ConfigMgr package is read -->
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="Source" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock Grid.Column="1" Text="OEM" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock x:Name="lbl_DPXOS" Grid.Column="2" Text="Operating System" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock x:Name="lbl_DPXArchitecture" Grid.Column="3" Text="Architecture" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock Grid.Column="4" Text="Model" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+
+                                        <ComboBox x:Name="cmb_DPXSource" Grid.Row="1" Height="34" Width="180">
+                                            <ComboBoxItem Content="OEM catalog" IsSelected="True"/>
+                                            <ComboBoxItem Content="Configuration Manager"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXOEM" Grid.Row="1" Grid.Column="1" Height="34" Width="130" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="Acer"/>
+                                            <ComboBoxItem Content="ASUS"/>
+                                            <ComboBoxItem Content="Dell" IsSelected="True"/>
+                                            <ComboBoxItem Content="Fujitsu"/>
+                                            <ComboBoxItem Content="HP"/>
+                                            <ComboBoxItem Content="Lenovo"/>
+                                            <ComboBoxItem Content="Microsoft"/>
+                                            <ComboBoxItem Content="Panasonic"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXOS" Grid.Row="1" Grid.Column="2" Height="34" Width="170" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="Windows 11 26H2"/>
+                                            <ComboBoxItem Content="Windows 11 26H1"/>
+                                            <ComboBoxItem Content="Windows 11 25H2" IsSelected="True"/>
+                                            <ComboBoxItem Content="Windows 11 24H2"/>
+                                            <ComboBoxItem Content="Windows 11 23H2"/>
+                                            <ComboBoxItem Content="Windows 11 22H2"/>
+                                            <ComboBoxItem Content="Windows 11 21H2"/>
+                                            <ComboBoxItem Content="Windows 10 22H2"/>
+                                            <ComboBoxItem Content="Windows 10 21H2"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXArchitecture" Grid.Row="1" Grid.Column="3" Height="34" Width="100" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="x64" IsSelected="True"/>
+                                            <ComboBoxItem Content="Arm64"/>
+                                        </ComboBox>
+                                        <Grid Grid.Row="1" Grid.Column="4" Margin="8,0,0,0">
+                                            <TextBox x:Name="txt_DPXModel" Style="{StaticResource RoundedTextBox}" Height="34" Tag="Type a model or baseboard"/>
+                                            <!-- The closest matches, as you type -->
+                                            <Popup x:Name="popup_DPXModel" PlacementTarget="{Binding ElementName=txt_DPXModel}" Placement="Bottom"
+                                                   AllowsTransparency="True" StaysOpen="False" VerticalOffset="4">
+                                                <Border Background="{DynamicResource ComboBackground}" BorderBrush="{DynamicResource ComboBorder}"
+                                                        BorderThickness="1" CornerRadius="12" Padding="4"
+                                                        Width="{Binding ActualWidth, ElementName=txt_DPXModel}">
+                                                    <ListBox x:Name="list_DPXModel" MaxHeight="280" Background="Transparent" BorderThickness="0"
+                                                             HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                                        <ListBox.ItemContainerStyle>
+                                                            <Style TargetType="ListBoxItem">
+                                                                <Setter Property="Cursor" Value="Hand"/>
+                                                                <Setter Property="Template">
+                                                                    <Setter.Value>
+                                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                                            <Border x:Name="itemBack" Background="Transparent" CornerRadius="8" Padding="10,7">
+                                                                                <ContentPresenter/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="itemBack" Property="Background" Value="{DynamicResource SidebarActive}"/>
+                                                                                </Trigger>
+                                                                                <Trigger Property="IsSelected" Value="True">
+                                                                                    <Setter TargetName="itemBack" Property="Background" Value="{DynamicResource SidebarActive}"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </Style>
+                                                        </ListBox.ItemContainerStyle>
+                                                        <ListBox.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto" MaxWidth="240"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Model}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Baseboards}" FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource InputPlaceholder}"/>
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ListBox.ItemTemplate>
+                                                    </ListBox>
+                                                </Border>
+                                            </Popup>
+                                        </Grid>
+                                        <StackPanel Grid.Row="1" Grid.Column="5" Orientation="Horizontal" Margin="8,0,0,0">
+                                            <Button x:Name="btn_DPXExplore" Style="{StaticResource RoundedButton}" Height="34" IsEnabled="False">
+                                                <TextBlock><Run Text="&#xE721;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Read Pack"/></TextBlock>
+                                            </Button>
+                                            <Button x:Name="btn_DPXStop" Style="{StaticResource SecondaryButton}" Height="34" Margin="8,0,0,0" Visibility="Collapsed">
+                                                <TextBlock><Run Text="&#xE71A;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Stop"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar x:Name="bar_DPXProgress" Style="{StaticResource RoundedProgressBar}" Height="4" Margin="0,10,0,0"
+                                                 IsIndeterminate="True" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="txt_DPXStatus" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource WindowForeground}"/>
+                                    <TextBlock x:Name="txt_DPXSourceNote" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                               Foreground="{DynamicResource InputPlaceholder}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- What the table will show, until there are drivers to fill it. Rows pulse during a read. -->
+                            <Border x:Name="panel_DPXSkeleton" Grid.Row="2" Tag="Idle" BorderThickness="1"
+                                    Background="{DynamicResource SidebarBackground}" BorderBrush="{DynamicResource SidebarActive}">
+                                <DockPanel>
+                                    <Grid DockPanel.Dock="Top" Background="{DynamicResource SidebarActive}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="2*"/>
+                                            <ColumnDefinition Width="110"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="100"/>
+                                            <ColumnDefinition Width="150"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Driver" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="1" Text="Class" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="2" Text="Vendor" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="3" Text="Version" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="4" Text="Release Date" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="5" Text="INF" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                    </Grid>
+                                    <TextBlock x:Name="txt_DPXSkeletonHint" DockPanel.Dock="Bottom" FontSize="12" Padding="10,8" TextAlignment="Center"
+                                               Foreground="{DynamicResource InputPlaceholder}"/>
+                                    <ItemsControl x:Name="list_DPXSkeletonRows" ClipToBounds="True">
+                                        <ItemsControl.Style>
+                                            <Style TargetType="ItemsControl">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Tag, ElementName=panel_DPXSkeleton}" Value="Loading">
+                                                        <DataTrigger.EnterActions>
+                                                            <BeginStoryboard x:Name="storyboard_DPXPulse">
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:0.8"
+                                                                                     AutoReverse="True" RepeatBehavior="Forever"/>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </DataTrigger.EnterActions>
+                                                        <DataTrigger.ExitActions>
+                                                            <StopStoryboard BeginStoryboardName="storyboard_DPXPulse"/>
+                                                        </DataTrigger.ExitActions>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ItemsControl.Style>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Height="36">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*"/>
+                                                        <ColumnDefinition Width="110"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="130"/>
+                                                        <ColumnDefinition Width="100"/>
+                                                        <ColumnDefinition Width="150"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="{Binding Driver}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="1" Width="{Binding Class}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="2" Width="{Binding Vendor}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="3" Width="{Binding Version}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="4" Width="72" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="5" Width="{Binding Inf}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Drivers in the pack. Sections appear only for HP SoftPaq reads. -->
+                            <DataGrid x:Name="grid_DPXDrivers" Grid.Row="2" Style="{StaticResource ModernDataGrid}" Visibility="Collapsed"
+                                      IsReadOnly="True" SelectionMode="Single" VirtualizingPanel.IsVirtualizingWhenGrouping="True">
+                                <DataGrid.GroupStyle>
+                                    <GroupStyle>
+                                        <GroupStyle.ContainerStyle>
+                                            <Style TargetType="GroupItem">
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="GroupItem">
+                                                            <Expander IsExpanded="True" Style="{StaticResource DataGridGroupExpander}">
+                                                                <Expander.Header>
+                                                                    <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}">
+                                                                        <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="  ("/><Run Text="{Binding ItemCount, Mode=OneWay}"/><Run Text=")"/>
+                                                                    </TextBlock>
+                                                                </Expander.Header>
+                                                                <ItemsPresenter/>
+                                                            </Expander>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </GroupStyle.ContainerStyle>
+                                    </GroupStyle>
+                                </DataGrid.GroupStyle>
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Driver" Width="2*" Binding="{Binding Name}"/>
+                                    <DataGridTextColumn Header="Class" Width="110" Binding="{Binding Class}"/>
+                                    <DataGridTextColumn Header="Vendor" Width="*" Binding="{Binding Vendor}"/>
+                                    <DataGridTextColumn Header="Version" Width="130" Binding="{Binding Version}"/>
+                                    <DataGridTextColumn Header="Release Date" Width="100" Binding="{Binding ReleaseDate}"/>
+                                    <DataGridTextColumn Header="INF" Width="150" Binding="{Binding InfName}"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+
+                            <!-- Everything known about the selected driver -->
+                            <Border x:Name="panel_DPXDetails" Grid.Row="3" Style="{StaticResource CardPanel}" Margin="0,12,0,0">
+                                <Grid Height="190">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="280"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl x:Name="list_DPXDetails">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <!-- Not a UniformGrid: one long value would make every row that tall -->
+                                                    <WrapPanel ItemWidth="320"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,16,6">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="100"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource InputPlaceholder}"/>
+                                                        <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" FontSize="12" TextWrapping="Wrap"
+                                                                 BorderThickness="0" Padding="0" Background="Transparent" Foreground="{DynamicResource WindowForeground}"
+                                                                 Visibility="{Binding Real}"/>
+                                                        <Border Grid.Column="1" Width="{Binding GhostWidth}" Height="10" CornerRadius="5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{DynamicResource CardBorder}" Visibility="{Binding Ghost}"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <DockPanel Grid.Column="1" Margin="12,0,0,0">
+                                        <TextBlock DockPanel.Dock="Top" Text="Hardware IDs" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBox x:Name="txt_DPXHardwareIds" IsReadOnly="True" FontSize="11" FontFamily="Consolas" Style="{StaticResource RoundedTextBox}" Height="Auto" Tag="Select a driver"
+                                                 VerticalContentAlignment="Top" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" AcceptsReturn="True"/>
+                                    </DockPanel>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
                         <!-- View: Modern Driver/BIOS Management -->
                         <Grid x:Name="view_ModernMgmt" Visibility="Collapsed">
                             <Grid.RowDefinitions>
@@ -8456,7 +8819,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.3.8" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.3.9" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
