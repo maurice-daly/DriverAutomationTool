@@ -144,6 +144,63 @@ try {
     Write-Host 'Driver Automation Tool' -ForegroundColor Cyan
 }
 
+function New-DATRegistryKey {
+    <#
+    .SYNOPSIS
+        Creates a registry key, and any missing keys above it, without New-Item.
+    .DESCRIPTION
+        From PowerShell 7.7 the only Windows build is the Microsoft Store (MSIX) package. Even
+        elevated, its container will not open HKLM\SOFTWARE for writing, so New-Item and Copy-Item
+        fail on a new key directly below it with "Requested registry access is not allowed".
+        RegistryKey.CreateSubKey from the hive root never opens that key for writing and works on
+        every engine, so HKLM: and HKCU: paths are created that way. Any other path (such as
+        Pester's TestRegistry: drive) falls back to New-Item.
+
+        The core module has the same function for its own bootstrap.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path
+    )
+
+    if ($Path -match '^(HKLM|HKCU):\\(.+)$') {
+        $hive = if ($Matches[1] -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
+        $key = $hive.CreateSubKey($Matches[2].TrimEnd('\'))
+        if ($null -eq $key) { throw "Could not create registry key '$Path'." }
+        $key.Close()
+    } else {
+        New-Item -Path $Path -Force | Out-Null
+    }
+}
+
+function Copy-DATRegistryKey {
+    <#
+    .SYNOPSIS
+        Copies a registry key, its values and its subkeys to a new path.
+    .DESCRIPTION
+        Copy-Item -Recurse creates the destination itself, which fails directly below
+        HKLM\SOFTWARE in the Microsoft Store PowerShell (see New-DATRegistryKey). So the
+        destination is created first and the values and subkeys are copied into it.
+
+        Values are read raw with their type: Copy-ItemProperty would expand REG_EXPAND_SZ values
+        and cannot copy the default value.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    New-DATRegistryKey -Path $Destination
+    $source = Get-Item -LiteralPath $Path
+    foreach ($valueName in $source.GetValueNames()) {
+        $propertyName = if ($valueName -eq '') { '(default)' } else { $valueName }
+        New-ItemProperty -LiteralPath $Destination -Name $propertyName -PropertyType $source.GetValueKind($valueName) -Force `
+            -Value $source.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) | Out-Null
+    }
+    Get-ChildItem -LiteralPath $Path | Copy-Item -Destination $Destination -Recurse -Force
+}
+
 # Set install directory in registry
 $OldRegPath = "HKLM:\SOFTWARE\MSEndpointMgr\DriverAutomationTool"
 $RegPath    = "HKLM:\SOFTWARE\DriverAutomationTool"
@@ -151,11 +208,11 @@ $RegPath    = "HKLM:\SOFTWARE\DriverAutomationTool"
 # Migrate settings from the legacy registry path on first run after upgrade
 if ((Test-Path $OldRegPath) -and -not (Test-Path $RegPath)) {
     Write-Host "Migrating registry settings from legacy path to new path..." -ForegroundColor Yellow
-    Copy-Item -Path $OldRegPath -Destination $RegPath -Recurse -Force
+    Copy-DATRegistryKey -Path $OldRegPath -Destination $RegPath
 }
 
 if (-not (Test-Path $RegPath)) {
-    New-Item -Path $RegPath -Force | Out-Null
+    New-DATRegistryKey -Path $RegPath
 }
 New-ItemProperty -Path $RegPath -Name "InstallDirectory" -Value $AppRoot -PropertyType String -Force | Out-Null
 

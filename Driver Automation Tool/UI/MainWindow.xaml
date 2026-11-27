@@ -1104,7 +1104,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.3.9" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.4.0" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -1382,6 +1382,14 @@
                                         ToolTip="New: right-click a model and choose Explore Drivers in Driver Pack to open it in Driver Pack Explorer.">
                                     <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
                                 </Border>
+                                <!-- The new models are rows in the grid, so the marker sits on the page title. Its own
+                                     zone, because a zone clears one feature (its Tag). -->
+                                <StackPanel x:Name="zone_ReferenceModels" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+                                    <Border x:Name="pill_ReferenceModels" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                            ToolTip="New: HP and Lenovo models that have no SCCM driver pack are now listed when the DAT API is the catalog source. They are built from the OEM's individual drivers whatever the build type. Select one to see its driver source in Package Details.">
+                                        <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                    </Border>
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- Filter Bar -->
@@ -2260,6 +2268,13 @@
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,10,0,4"/>
                                             <TextBlock x:Name="txt_ModelDetail_Build"
                                                        FontSize="11" Foreground="{DynamicResource WindowForeground}"/>
+                                            <!-- Shown only for a model with no SCCM driver pack (catalog Source HPReference / LenovoReference) -->
+                                            <TextBlock x:Name="lbl_ModelDetail_Source" Text="DRIVER SOURCE" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,10,0,4"
+                                                       Visibility="Collapsed"/>
+                                            <TextBlock x:Name="txt_ModelDetail_Source"
+                                                       FontSize="11" Foreground="{DynamicResource WindowForeground}"
+                                                       TextWrapping="Wrap" Visibility="Collapsed"/>
                                         </StackPanel>
 
                                         <!-- Baseboards & Versions -->
@@ -5381,13 +5396,20 @@
                                     <!-- Custom Branding -->
                                     <Border Tag="Appearance" Style="{StaticResource CardPanel}" Margin="0,0,0,12" Padding="16,12">
                                         <StackPanel>
-                                            <TextBlock FontSize="13" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,4">
-                                                <Run Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="13"/><Run Text="  Custom Branding"/>
-                                            </TextBlock>
+                                            <StackPanel x:Name="zone_CustomBranding" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="13"/><Run Text="  Custom Branding"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_CustomBrandingDark" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="Replace the default banner image in toast notifications with your own branding. Recommended format: PNG, 460 x 110 pixels."
                                                        FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,10" LineHeight="16"/>
 
+                                            <TextBlock Text="Banner image" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
                                             <Grid Margin="0,0,0,8">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -5413,6 +5435,38 @@
                                                 <TextBlock x:Name="txt_BrandingValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                            VerticalAlignment="Center" Margin="0,0,6,0"/>
                                                 <TextBlock x:Name="txt_BrandingValidationText" FontSize="11"
+                                                           VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <TextBlock Text="Dark theme banner (optional)" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,12,0,4"/>
+                                            <TextBlock Text="Shown instead of the banner image when the notification uses a dark theme: the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode. Leave it empty to use the banner image on every theme."
+                                                       FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,8" LineHeight="16"/>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="txt_CustomBrandingDarkPath" Grid.Column="0"
+                                                         Style="{StaticResource RoundedTextBox}" Height="34"
+                                                         IsReadOnly="True"/>
+                                                <Button x:Name="btn_BrowseCustomBrandingDark" Grid.Column="1"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand">
+                                                    <TextBlock FontSize="11"><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
+                                                </Button>
+                                                <Button x:Name="btn_ClearCustomBrandingDark" Grid.Column="2"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand" ToolTip="Use the banner image on dark themes too">
+                                                    <TextBlock FontSize="11"><Run Text="&#xE711;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Clear"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+
+                                            <StackPanel x:Name="panel_BrandingDarkValidation" Orientation="Horizontal" Margin="0,0,0,0" Visibility="Collapsed">
+                                                <TextBlock x:Name="txt_BrandingDarkValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <TextBlock x:Name="txt_BrandingDarkValidationText" FontSize="11"
                                                            VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             </StackPanel>
 
@@ -6940,7 +6994,7 @@
                                             </TextBlock>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
-                                                Model catalogs and download URLs are sourced from the Driver Automation Tool API by default. If you prefer to download catalogs directly from individual OEM sources (Dell, HP, Lenovo, Acer, Microsoft), toggle this setting off.
+                                                Model catalogs and download URLs are sourced from the Driver Automation Tool API by default. If you prefer to download catalogs directly from individual OEM sources (Dell, HP, Lenovo, Acer, Microsoft), toggle this setting off. HP and Lenovo models that have no SCCM driver pack are listed only from the API.
                                             </TextBlock>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
@@ -8819,7 +8873,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.3.9" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.4.0" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"

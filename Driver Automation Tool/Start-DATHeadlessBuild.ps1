@@ -210,6 +210,10 @@ if ($config.AlarmMode) {
 }
 if ($config.CreateIntuneWinOnly) { $processingParams['CreateIntuneWinOnly'] = $true }
 if ($config.ShowBrandingBannerAllToasts) { $processingParams['ShowBrandingBannerAllToasts'] = $true }
+# Toast banner images. Configs written before these keys existed leave them out, so those builds
+# keep the default banner they always had.
+if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingPath)) { $processingParams['CustomBrandingPath'] = $config.CustomBrandingPath }
+if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingDarkPath)) { $processingParams['CustomBrandingDarkPath'] = $config.CustomBrandingDarkPath }
 if (-not [string]::IsNullOrWhiteSpace($config.ToastThemeJson)) { $processingParams['ToastThemeJson'] = $config.ToastThemeJson }
 if ($config.ShowInstallProgress) { $processingParams['ShowInstallProgress'] = $true }
 # On by default (Import-DATBuildConfig fills it in for configs written before the option existed)

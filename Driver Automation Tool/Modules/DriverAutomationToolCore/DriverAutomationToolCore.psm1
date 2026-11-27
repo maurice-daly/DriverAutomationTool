@@ -4,7 +4,7 @@
      Organization:  MSEndpointMgr / Patch My PC
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.3.9.0
+     Version:       10.4.0.0
     ===========================================================================
 #>
 
@@ -37,8 +37,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.3.9.0"
-$global:ScriptBuildDate = "09-11-2026"
+[version]$global:ScriptRelease = "10.4.0.0"
+$global:ScriptBuildDate = "19-11-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -508,9 +508,38 @@ function Test-DATFileSignature {
 
 #region Bootstrap
 
+function New-DATRegistryKey {
+    <#
+    .SYNOPSIS
+        Creates a registry key, and any missing keys above it, without New-Item.
+    .DESCRIPTION
+        From PowerShell 7.7 the only Windows build is the Microsoft Store (MSIX) package. Even
+        elevated, its container will not open HKLM\SOFTWARE for writing, so New-Item fails on a
+        new key directly below it with "Requested registry access is not allowed".
+        RegistryKey.CreateSubKey from the hive root never opens that key for writing and works on
+        every engine, so HKLM: and HKCU: paths are created that way. Any other path (such as
+        Pester's TestRegistry: drive) falls back to New-Item.
+
+        Internal; Start-DriverAutomationTool.ps1 has the same function for the launcher.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path
+    )
+
+    if ($Path -match '^(HKLM|HKCU):\\(.+)$') {
+        $hive = if ($Matches[1] -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
+        $key = $hive.CreateSubKey($Matches[2].TrimEnd('\'))
+        if ($null -eq $key) { throw "Could not create registry key '$Path'." }
+        $key.Close()
+    } else {
+        New-Item -Path $Path -Force | Out-Null
+    }
+}
+
 # Create Registry Key
 if ([boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $false) {
-    New-Item -Path $global:RegPath -ItemType directory -Force | Out-Null
+    New-DATRegistryKey -Path $global:RegPath
 }
 
 # Create required directories
@@ -636,12 +665,12 @@ function Set-DATRegistryValue {
     try {
         if (-not ([string]::IsNullOrEmpty($FullOSRegPath))) {
             if ([boolean](Test-Path -Path $FullOSRegPath -ErrorAction SilentlyContinue) -eq $false) {
-                New-Item -Path $FullOSRegPath -Force | Out-Null
+                New-DATRegistryKey -Path $FullOSRegPath
             }
             New-ItemProperty -Path $FullOSRegPath -Name $Name -Value $Value -PropertyType $Type -Force | Out-Null
         } elseif (-not ([string]::IsNullOrEmpty($global:RegPath))) {
             if ((Test-Path -Path $global:RegPath) -eq $false) {
-                New-Item -Path $global:RegPath -Force | Out-Null
+                New-DATRegistryKey -Path $global:RegPath
             }
             New-ItemProperty -Path $global:RegPath -Name $Name -Value $Value -PropertyType $Type -Force | Out-Null
         }
@@ -7233,6 +7262,8 @@ function Start-DATModelProcessing {
         [int]$RestartDelaySeconds = 600,
         [string]$DebugBuildPath,
         [string]$CustomBrandingPath,
+        # Banner for toasts that use a dark palette (issue #1000)
+        [string]$CustomBrandingDarkPath,
         [string]$HPPasswordBinPath,
         [string]$TeamsWebhookUrl,
         [switch]$TeamsNotificationsEnabled,
@@ -7331,6 +7362,7 @@ function Start-DATModelProcessing {
         if ($MaxDeferrals -gt 0) { $sharedToastParams['MaxDeferrals'] = $MaxDeferrals }
         if ($RestartDelaySeconds -ne 600) { $sharedToastParams['RestartDelaySeconds'] = $RestartDelaySeconds }
         if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $sharedToastParams['CustomBrandingPath'] = $CustomBrandingPath }
+        if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $sharedToastParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
         if ($ShowBrandingBannerAllToasts) { $sharedToastParams['ShowBrandingBannerAllToasts'] = $true }
         if ($ConfigMgrReminderIntervalHours -ne 4) { $sharedToastParams['ReminderIntervalHours'] = $ConfigMgrReminderIntervalHours }
 
@@ -7617,6 +7649,10 @@ function Start-DATModelProcessing {
         $catalogBIOSVersion   = if ($model.BIOSVersion) { $model.BIOSVersion } else { '' }
         $modelForceUpdate     = [bool]$model.ForceUpdate
         $modelDownloadURL     = if ($model.DownloadURL) { [string]$model.DownloadURL } else { '' }
+        # Source of the catalog row: HPReference / LenovoReference for a model with no SCCM driver
+        # pack, which the download module builds in Latest Drivers mode. UI rows and BuildConfig both
+        # carry it; empty for every other model.
+        $modelCatalogSource   = if ($model.Source) { [string]$model.Source } else { '' }
 
         # Per-model package-type narrowing. The UI passes a PackageType per model derived from the
         # deployed-version scan, so a model that only needs a BIOS update (driver already current)
@@ -7895,7 +7931,8 @@ function Start-DATModelProcessing {
                     -ForceRebuild:$modelForceUpdate `
                     -ExistingPackageIds $existingRemoteIds `
                     -VerifyRemoteExistence:$verifyRemote `
-                    -ExtractDownloadOnlyContent $ExtractDownloadOnlyContent
+                    -ExtractDownloadOnlyContent $ExtractDownloadOnlyContent `
+                    -CatalogSource $modelCatalogSource
 
                 if ($global:DATSoftPaqBuildSkipped) {
                     # Say which gate retained the package. The cadence gate returns before the
@@ -7988,6 +8025,7 @@ function Start-DATModelProcessing {
                         if ($RestartDelaySeconds -ne 600) { $intuneParams['RestartDelaySeconds'] = $RestartDelaySeconds }
                         if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $intuneParams['DebugBuildPath'] = $DebugBuildPath }
                         if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $intuneParams['CustomBrandingPath'] = $CustomBrandingPath }
+                        if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $intuneParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
                         if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $intuneParams['CustomToastTitle'] = $CustomToastTitle }
                         if (-not [string]::IsNullOrEmpty($CustomToastBody)) { $intuneParams['CustomToastBody'] = $CustomToastBody }
                         if (-not [string]::IsNullOrEmpty($CustomToastGreeting)) { $intuneParams['CustomToastGreeting'] = $CustomToastGreeting }
@@ -8608,6 +8646,7 @@ function Start-DATModelProcessing {
                                 if ($dellLogoSwitch) { $intuneParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
                                 if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $intuneParams['DebugBuildPath'] = $DebugBuildPath }
                                 if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $intuneParams['CustomBrandingPath'] = $CustomBrandingPath }
+                                if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $intuneParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
                                 if (-not [string]::IsNullOrEmpty($HPPasswordBinPath)) { $intuneParams['HPPasswordBinPath'] = $HPPasswordBinPath }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSToastTitle)) { $intuneParams['CustomToastTitle'] = $CustomBIOSToastTitle }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSToastBody)) { $intuneParams['CustomToastBody'] = $CustomBIOSToastBody }
@@ -9785,6 +9824,9 @@ function Export-DATBuildConfig {
         [bool]$CleanTempOnExit = $true,
         [bool]$CreateIntuneWinOnly = $false,
         [bool]$ShowBrandingBannerAllToasts = $false,
+        # Toast banner images: the standard one and the one for dark palettes (issue #1000)
+        [AllowEmptyString()][string]$CustomBrandingPath = '',
+        [AllowEmptyString()][string]$CustomBrandingDarkPath = '',
         [AllowEmptyString()][string]$ToastThemeJson = '',
         [bool]$ShowInstallProgress = $false,
         [bool]$SilentDuringAutopilot = $true,
@@ -9808,6 +9850,11 @@ function Export-DATBuildConfig {
         # and intentionally omits OSBuild. (#785)
         $modelBuild = if (-not [string]::IsNullOrEmpty($m.Build)) { $m.Build } elseif (-not [string]::IsNullOrEmpty($m.OSBuild)) { $m.OSBuild } else { '' }
         if (-not [string]::IsNullOrEmpty($modelBuild) -and $modelBuild -ne 'All') { $entry['OSBuild'] = $modelBuild }
+        # A model its OEM publishes no SCCM driver pack for (catalog Source HPReference or
+        # LenovoReference) is built in Latest Drivers mode whatever the build type, and the scheduled
+        # run needs the Source to know that. Only those two are written, so a pack model's entry is
+        # unchanged.
+        if (Test-DATReferenceCatalogSource -OEM "$($m.OEM)" -Source "$($m.Source)") { $entry['Source'] = [string]$m.Source }
         $entry
     }
 
@@ -9828,6 +9875,8 @@ function Export-DATBuildConfig {
         DellBIOSLogoAction         = $DellBIOSLogoAction
         CreateIntuneWinOnly        = $CreateIntuneWinOnly
         ShowBrandingBannerAllToasts = $ShowBrandingBannerAllToasts
+        CustomBrandingPath         = $CustomBrandingPath
+        CustomBrandingDarkPath     = $CustomBrandingDarkPath
         CreateConfigMgrApplication = $CreateConfigMgrApplication
         ConfigMgrReminderIntervalHours = $ConfigMgrReminderIntervalHours
         DownloadOnlyExtractContent = $DownloadOnlyExtractContent
@@ -9919,6 +9968,8 @@ function Import-DATBuildConfig {
                 CustomDriverPath = $null
                 Version          = $null
                 BIOSVersion      = $null
+                # Written by Export-DATBuildConfig for a reference model only (see there)
+                Source           = if ($m.Source) { [string]$m.Source } else { '' }
             }
         }
     }
@@ -9946,6 +9997,8 @@ function Import-DATBuildConfig {
         DellBIOSLogoAction        = $dellBiosLogoAction
         CreateIntuneWinOnly       = [bool]$config.CreateIntuneWinOnly
         ShowBrandingBannerAllToasts = [bool]$config.ShowBrandingBannerAllToasts
+        CustomBrandingPath        = [string]$config.CustomBrandingPath
+        CustomBrandingDarkPath    = [string]$config.CustomBrandingDarkPath
         CreateConfigMgrApplication = [bool]$config.CreateConfigMgrApplication
         ConfigMgrReminderIntervalHours = if ($config.ConfigMgrReminderIntervalHours -and [int]$config.ConfigMgrReminderIntervalHours -ge 1 -and
             [int]$config.ConfigMgrReminderIntervalHours -le 24) { [int]$config.ConfigMgrReminderIntervalHours } else { 4 }
@@ -10204,7 +10257,7 @@ function Set-DATRunState {
 
     try {
         $path = Get-DATRunStateRegPath
-        if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+        if (-not (Test-Path $path)) { New-DATRegistryKey -Path $path }
 
         if ($State -eq 'Running') {
             # A fresh run replaces the previous marker wholesale -- the caller has already read and
@@ -11432,6 +11485,43 @@ function Get-DcuNameSignature {
         if ($vendor) { return "$vendor graphics" }
     }
     return ($toks -join ' ')
+}
+
+function Get-DATLenovoNameSignature {
+    <#
+    .SYNOPSIS
+        Newest-per-component collapse key for Lenovo Model-XML package titles.
+    .DESCRIPTION
+        Takes the title before ' - ' (the OS range), lower-cases and tokenises it, and drops stop
+        words and version-like tokens: plain numbers and dotted or dashed versions (1809, 2.0,
+        v2.1.3), OS releases (22H2, Win11), architectures, ordinals (11th) and Lenovo BIOS IDs
+        (N47ET27W). Hardware model identifiers that mix letters and digits are kept, so different
+        devices that share a title shape stay separate: Intel AX211 and BE200 Bluetooth, or
+        Fibocom L830-EB, L850-GL and L860-GL WWAN. Before this, every token containing a digit was
+        dropped, so those collapsed into one component and only the newest was downloaded.
+        Unlike Dell (Get-DcuNameSignature), Lenovo doesn't rename a driver by changing its chipset
+        list between revisions, so model tokens are a stable part of the identity.
+    #>
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
+    $stopWords = @('and', 'the', 'of', 'for', 'with', 'to', 'plus', 'uwd', 'dch', 'a', 'an', 'driver', 'gen')
+    $versionLike = @(
+        '^v?\d+([._-]\d+)*[a-z]?$',              # 1809, 2.0, 10.0.1, v2, v2.1.3, 2024-05-01
+        '^\d{2}h\d$',                            # 21H2, 24H2
+        '^(w|win|windows)\d+$',                  # W11, Win10, Windows11
+        '^(x64|x86|x86_64|amd64|arm64|aarch64)$',
+        '^\d+-?bit$',                            # 64bit, 64-bit
+        '^\d+(st|nd|rd|th)$',                    # 11th, 12th
+        '^[a-z0-9]{2,4}et\d{2}[a-z]$',           # Lenovo BIOS IDs such as N47ET27W
+        '^kb\d+$'
+    )
+    $core = ($Name -split '\s-\s')[0]
+    $toks = $core -split '[\s/,()]+' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object {
+        $t = $_
+        $t -and ($stopWords -notcontains $t) -and
+            (($t -notmatch '\d') -or (($t -match '[a-z]') -and -not ($versionLike | Where-Object { $t -match $_ })))
+    }
+    return (($toks | Sort-Object -Unique) -join ' ')
 }
 
 function Get-DATLatestStagingName {
@@ -12689,14 +12779,7 @@ function Invoke-DATLenovoLatestDriverPackage {
     Write-DATLogEntry -Value "[Lenovo] Latest Drivers mode (Model-XML catalog) for $Model (MT: $SystemSKU, $WindowsVersion $WindowsBuild $Architecture)" -Severity 1
 
     # -- Nested helpers --
-    $sigStopWords = @('and', 'the', 'of', 'for', 'with', 'to', 'plus', 'uwd', 'dch', 'a', 'an', 'driver', 'gen')
-    function Get-LnvSignature { param([string]$Name)
-        if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
-        $core = ($Name -split '\s-\s')[0]
-        $toks = $core -split '[\s/,()]+' | ForEach-Object { $_.Trim().ToLowerInvariant() } |
-            Where-Object { $_ -and ($_ -notmatch '\d') -and ($sigStopWords -notcontains $_) }
-        return (($toks | Sort-Object -Unique) -join ' ')
-    }
+    # The collapse signature is the module-scope Get-DATLenovoNameSignature.
     function ConvertTo-LnvVersion { param([string]$Version)
         $v = $null
         if ([version]::TryParse((($Version -replace '[^0-9.]', ' ').Trim() -split '\s+')[0], [ref]$v)) { return $v }
@@ -12839,7 +12922,7 @@ function Invoke-DATLenovoLatestDriverPackage {
         $applicable.Add([PSCustomObject]@{
             Category    = $category
             Title       = $title
-            Signature   = "$category|$(Get-LnvSignature -Name $title)"
+            Signature   = "$category|$(Get-DATLenovoNameSignature -Name $title)"
             Version     = $version
             VersionSort = (ConvertTo-LnvVersion -Version $version)
             Severity    = $severity
@@ -13140,6 +13223,47 @@ function Invoke-DATFujitsuDownload {
         -OverrideFileName (Split-Path -Path $OutFile -Leaf)
 }
 
+function Test-DATReferenceCatalogSource {
+    <#
+    .SYNOPSIS
+        Returns $true for a DAT API catalog row whose OEM publishes no SCCM driver pack for it.
+    .DESCRIPTION
+        The DAT API lists two kinds of these "reference" rows, each only on request:
+          HPReference      HP supports the model on a Windows 11 release but has no driver pack for
+                           it. It is built from HP's SoftPaq list for that release.
+          LenovoReference  a ThinkCentre neo model that Lenovo leaves out of catalogv2.xml (#994).
+                           It is built from Lenovo's per-machine-type list, {MT}_win11.xml.
+        HP pack rows carry Source HPDriverPack and Lenovo pack rows carry none.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [AllowEmptyString()][string]$OEM,
+        [AllowEmptyString()][string]$Source
+    )
+    return (($OEM -eq 'HP' -and $Source -eq 'HPReference') -or ($OEM -eq 'Lenovo' -and $Source -eq 'LenovoReference'))
+}
+
+function Resolve-DATDriverBuildType {
+    <#
+    .SYNOPSIS
+        Returns the driver build type for one model: SoftPaqs (Latest Drivers) for a reference row,
+        otherwise the build type chosen in Common Settings.
+    .DESCRIPTION
+        A reference row (see Test-DATReferenceCatalogSource) has no SCCM driver pack, so the pack
+        lookup always fails for it. It is built in Latest Drivers mode whatever the build type.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$OEM,
+        [AllowEmptyString()][string]$CatalogSource,
+        [AllowEmptyString()][string]$BuildType
+    )
+    if (Test-DATReferenceCatalogSource -OEM $OEM -Source $CatalogSource) { return 'SoftPaqs' }
+    return $BuildType
+}
+
 function Invoke-DATOEMDownloadModule {
     [CmdletBinding()]
     param (
@@ -13161,7 +13285,11 @@ function Invoke-DATOEMDownloadModule {
         [switch]$ForceRebuild,
         [string[]]$ExistingPackageIds = @(),
         [switch]$VerifyRemoteExistence,
-        [bool]$ExtractDownloadOnlyContent = $true
+        [bool]$ExtractDownloadOnlyContent = $true,
+        # Source of the DAT API catalog row the model was listed from. A reference row (HPReference,
+        # LenovoReference) is built in Latest Drivers mode whatever the build type -- see
+        # Resolve-DATDriverBuildType. Empty, or a pack row's Source, changes nothing.
+        [AllowEmptyString()][string]$CatalogSource = ''
     )
 
     [Net.ServicePointManager]::SecurityProtocol = (
@@ -13358,6 +13486,10 @@ function Invoke-DATOEMDownloadModule {
             # Check user preference for HP driver source: DriverPack (single SCCM pack) or SoftPaqs (individual drivers)
             $HPDriverPackSource = (Get-ItemProperty -Path $global:RegPath -Name 'HPDriverPackSource' -ErrorAction SilentlyContinue).HPDriverPackSource
             if ([string]::IsNullOrEmpty($HPDriverPackSource)) { $HPDriverPackSource = 'DriverPack' }
+            if (Test-DATReferenceCatalogSource -OEM 'HP' -Source $CatalogSource) {
+                Write-DATLogEntry -Value "[HP] HP publishes no driver pack for $Model on $WindowsVersion $WindowsBuild (catalog source HPReference) -- building it from SoftPaqs whatever the build type" -Severity 1
+            }
+            $HPDriverPackSource = Resolve-DATDriverBuildType -OEM 'HP' -CatalogSource $CatalogSource -BuildType $HPDriverPackSource
             Write-DATLogEntry -Value "[HP] Driver pack source mode: $HPDriverPackSource" -Severity 1
 
             if ($HPDriverPackSource -eq 'DriverPack') {
@@ -14162,6 +14294,10 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             # Latest Drivers (Model-XML catalog) mode: resolve, download, extract and package the
             # newest individual driver packages, then return -- bypassing the SCCM pack resolution.
             $LenovoBuildType = (Get-ItemProperty -Path $global:RegPath -Name 'HPDriverPackSource' -ErrorAction SilentlyContinue).HPDriverPackSource
+            if (Test-DATReferenceCatalogSource -OEM 'Lenovo' -Source $CatalogSource) {
+                Write-DATLogEntry -Value "[Lenovo] $Model is not in catalogv2.xml (catalog source LenovoReference) -- building it from Lenovo's driver list whatever the build type" -Severity 1
+            }
+            $LenovoBuildType = Resolve-DATDriverBuildType -OEM 'Lenovo' -CatalogSource $CatalogSource -BuildType $LenovoBuildType
             if ($LenovoBuildType -eq 'SoftPaqs') {
                 return (Invoke-DATLenovoLatestDriverPackage -Model $Model -SystemSKU $SystemSKU `
                     -WindowsVersion $WindowsVersion -WindowsBuild $WindowsBuild -Architecture $Architecture `
@@ -17969,7 +18105,9 @@ function Resolve-DATToastTheme {
         original toast look), and Custom with an invalid colour falls back to Dark with a warning
         rather than failing the build. System embeds both presets; the toast picks one per user.
 
-        Returns Mode, Palettes (name -> palette) and Warnings.
+        Returns Mode, Palettes (name -> palette), DarkPalettes and Warnings. DarkPalettes names the
+        palettes with a dark background (white text reads better on it than black), which is when
+        the dark theme branding image is shown.
     #>
     [CmdletBinding()]
     param ([AllowEmptyString()][string]$ToastThemeJson)
@@ -18005,7 +18143,12 @@ function Resolve-DATToastTheme {
         }
         default { $palettes[$mode] = Get-DATToastPalette -Mode $mode }
     }
-    return [pscustomobject]@{ Mode = $mode; Palettes = $palettes; Warnings = $warnings.ToArray() }
+    $darkPalettes = @(foreach ($name in $palettes.Keys) {
+        $background = $palettes[$name].Background
+        if ((Get-DATColorContrastRatio -Foreground '#FFFFFF' -Background $background) -gt
+            (Get-DATColorContrastRatio -Foreground '#000000' -Background $background)) { $name }
+    })
+    return [pscustomobject]@{ Mode = $mode; Palettes = $palettes; DarkPalettes = $darkPalettes; Warnings = $warnings.ToArray() }
 }
 
 function Set-DATToastThemeForBuild {
@@ -18079,6 +18222,10 @@ function Get-DATToastThemeScriptBlock {
         $lines.Add("    $name = @{ $($pairs -join '; ') }")
     }
     $lines.Add('}')
+    # Palettes with a dark background (Resolve-DATToastTheme); the branding banner uses the dark
+    # theme image, when one is set, on these
+    $darkNames = @($Theme.DarkPalettes | Where-Object { "$_" -match '^\w+$' } | ForEach-Object { "'$_'" })
+    $lines.Add("`$DATToastDarkPalettes = @($($darkNames -join ', '))")
     $lines.Add(@'
 $DATToastThemeName = $DATToastThemeMode
 if ($DATToastThemeMode -eq 'System') {
@@ -18092,6 +18239,7 @@ if ($DATToastThemeMode -eq 'System') {
     }
 }
 if (-not $DATToastPalettes.ContainsKey($DATToastThemeName)) { $DATToastThemeName = @($DATToastPalettes.Keys)[0] }
+$DATToastIsDark = $DATToastDarkPalettes -contains $DATToastThemeName
 $tp = $DATToastPalettes[$DATToastThemeName]
 # Flattened to $tp<Slot> variables -- the toast XAML below expands these
 foreach ($tpSlot in @($tp.Keys)) { Set-Variable -Name "tp$tpSlot" -Value $tp[$tpSlot] }
@@ -18101,6 +18249,39 @@ $tpStatusIconBackground = $tp["$($DATToastStatusKind)IconBackground"]
 Write-ToastLog "[Theme] Mode: $DATToastThemeMode -- using the $DATToastThemeName palette"
 '@)
     return ($lines -join "`n")
+}
+
+function Get-DATToastDarkBannerScript {
+    <#
+    .SYNOPSIS
+        The generated toast script's lines that swap the branding banner for the dark theme image.
+    .DESCRIPTION
+        Toast scripts embed the banner as Base64 ($logoBase64) and write it to ProgramData just
+        before the toast is shown. When a dark theme image is set (issue #1000) it is embedded as
+        well, and these lines put it in $logoBase64 when the palette picked on the device is dark
+        ($DATToastIsDark, set by the theme section). The lines end with a newline and the caller
+        places them directly before the next line, so with no dark image set ('' returned) the
+        generated script is unchanged.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ([AllowEmptyString()][string]$DarkImagePath)
+
+    if ([string]::IsNullOrWhiteSpace($DarkImagePath)) { return '' }
+    if (-not (Test-Path -LiteralPath $DarkImagePath -PathType Leaf)) {
+        Write-DATLogEntry -Value "[Toast] Dark theme branding image not found at '$DarkImagePath' -- dark notifications use the standard banner" -Severity 2
+        return ''
+    }
+    $darkBase64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($DarkImagePath))
+    $block = @"
+# --- Branding: dark theme banner ---
+`$logoBase64Dark = '$darkBase64'
+if (`$DATToastIsDark -and -not [string]::IsNullOrEmpty(`$logoBase64Dark)) {
+    `$logoBase64 = `$logoBase64Dark
+    Write-ToastLog "[Branding] The `$DATToastThemeName palette is dark -- using the dark theme banner"
+}
+"@
+    return $block + "`n"
 }
 #endregion Toast Theme
 
@@ -18124,6 +18305,8 @@ function New-DATIntuneToastScript {
         [ValidateSet('Drivers','BIOS','Success','SuccessRestart','BIOSSuccess','Issues','BIOSIssues','BIOSFinalNotice')][string]$UpdateType = 'Drivers',
         [string]$BrandingPath = '',
         [string]$CustomBrandingImagePath = '',
+        # Banner shown instead when the toast uses a dark palette (Get-DATToastDarkBannerScript)
+        [string]$CustomBrandingDarkImagePath = '',
         [string]$CustomToastTitle = '',
         [string]$CustomToastBody = '',
         [string]$CustomToastGreeting = '',
@@ -18479,9 +18662,10 @@ try {
             }
             $bannerLogoBase64 = if ($bannerLogoPath -and (Test-Path $bannerLogoPath)) { [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($bannerLogoPath)) } else { '' }
             if (-not [string]::IsNullOrEmpty($bannerLogoBase64)) {
+                $statusDarkBannerScript = Get-DATToastDarkBannerScript -DarkImagePath $CustomBrandingDarkImagePath
                 $statusImageDropBlock = @"
 `$logoBase64 = '$bannerLogoBase64'
-try {
+${statusDarkBannerScript}try {
     if (-not [string]::IsNullOrEmpty(`$logoBase64)) {
         `$imgBytes = [Convert]::FromBase64String(`$logoBase64)
         `$imgDir = Join-Path `$env:ProgramData "DriverAutomationTool"
@@ -18656,10 +18840,14 @@ try { Stop-Transcript } catch {}
         } else {
             $logoBase64 = ""
         }
+        $darkBannerScript = Get-DATToastDarkBannerScript -DarkImagePath $CustomBrandingDarkImagePath
+        if (-not [string]::IsNullOrEmpty($darkBannerScript)) {
+            Write-DATLogEntry -Value "[Toast] Using dark theme branding image: $CustomBrandingDarkImagePath" -Severity 1
+        }
 
         $imageDropBlock = @"
 `$logoBase64 = '$logoBase64'
-try {
+${darkBannerScript}try {
     if (-not [string]::IsNullOrEmpty(`$logoBase64)) {
         Write-ToastLog "Decoding and writing branding logo..."
         `$imgBytes = [Convert]::FromBase64String(`$logoBase64)
@@ -22647,6 +22835,8 @@ function New-DATPackageScriptSet {
         [int]$MaxDeferrals = 0,
         [int]$RestartDelaySeconds = 600,
         [string]$CustomBrandingPath,
+        # Banner for toasts that use a dark palette (issue #1000)
+        [string]$CustomBrandingDarkPath,
         [string]$CustomToastTitle,
         [string]$CustomToastBody,
         [string]$CustomToastGreeting,
@@ -22736,6 +22926,7 @@ function New-DATPackageScriptSet {
             BrandingPath = Join-Path $global:ScriptDirectory 'Branding'
         }
         if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $toastParams['CustomBrandingImagePath'] = $CustomBrandingPath }
+        if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $toastParams['CustomBrandingDarkImagePath'] = $CustomBrandingDarkPath }
         if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $toastParams['CustomToastTitle'] = $CustomToastTitle }
         if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $toastParams['CustomToastBody']  = $CustomToastBody  }
         if (-not [string]::IsNullOrEmpty($CustomToastGreeting))  { $toastParams['CustomToastGreeting']  = $CustomToastGreeting  }
@@ -22760,6 +22951,7 @@ function New-DATPackageScriptSet {
             BrandingPath = Join-Path $global:ScriptDirectory 'Branding'
         }
         if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $statusToastParams['CustomBrandingImagePath'] = $CustomBrandingPath }
+        if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $statusToastParams['CustomBrandingDarkImagePath'] = $CustomBrandingDarkPath }
         if ($ShowBrandingBannerAllToasts) { $statusToastParams['ShowBrandingBanner'] = $true }
         if ($UpdateType -eq 'BIOS' -and $RestartDelaySeconds -gt 0) {
             $statusToastParams['RestartDelayMinutes'] = [math]::Round($RestartDelaySeconds / 60, 0)
@@ -23235,6 +23427,7 @@ function Invoke-DATToastTestPackageCreation {
         [int]$MaxDeferrals = 0,
         [int]$RestartDelaySeconds = 600,
         [string]$CustomBrandingPath,
+        [AllowEmptyString()][string]$CustomBrandingDarkPath,
         [AllowEmptyString()][string]$CustomToastTextsJson,
         [AllowEmptyString()][string]$ToastThemeJson = '',
         [switch]$ShowInstallProgress,
@@ -23273,6 +23466,7 @@ function Invoke-DATToastTestPackageCreation {
     if ($MaxDeferrals -gt 0) { $scriptSetParams['MaxDeferrals'] = $MaxDeferrals }
     if ($RestartDelaySeconds -ne 600) { $scriptSetParams['RestartDelaySeconds'] = $RestartDelaySeconds }
     if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $scriptSetParams['CustomBrandingPath'] = $CustomBrandingPath }
+    if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $scriptSetParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
 
     $workDir = Join-Path $global:TempDirectory "ToastTest\$UpdateType"
     if (-not (Test-Path $workDir)) { New-Item -Path $workDir -ItemType Directory -Force | Out-Null }
@@ -23411,6 +23605,8 @@ function Invoke-DATIntunePackageCreation {
         [int]$RestartDelaySeconds = 600,
         [string]$DebugBuildPath,
         [string]$CustomBrandingPath,
+        # Banner for toasts that use a dark palette (issue #1000); passed on to New-DATPackageScriptSet
+        [string]$CustomBrandingDarkPath,
         [string]$Version,
         [string]$ReleaseDate,
         [string]$HPPasswordBinPath,
@@ -24102,6 +24298,35 @@ function Repair-DATCatalogSurfaceSku {
     return $Catalog
 }
 
+# Driver catalog rows the DAT API serves only on request: HP models HP supports on a Windows 11
+# release but publishes no driver pack for (hp-reference -> Source HPReference), and Lenovo
+# ThinkCentre neo models catalogv2.xml leaves out (lenovo-reference -> Source LenovoReference, #994).
+# The API leaves them out for clients that do not ask, because those clients would look each one up
+# in the OEM's pack catalog at build time and fail. This client builds them in Latest Drivers mode
+# (Resolve-DATDriverBuildType).
+$script:DATDriverCatalogIncludes = @('hp-reference', 'lenovo-reference')
+
+function Get-DATDriverCatalogRequest {
+    <#
+    .SYNOPSIS
+        Returns the driver catalog URL, asking for the opt-in rows this client builds, and the name
+        of the file it is cached in.
+    .DESCRIPTION
+        The cache file is named after the rows asked for. Otherwise a client upgraded from one that
+        asked for fewer would serve that catalog from its 24-hour cache, without the new rows.
+        LegacyCacheFileName is the file releases before 10.4.0 cached the catalog in, without the
+        reference rows. Get-DATDriverCatalog falls back to it only when the API is unreachable and
+        there is no new cache yet, and removes it after the first successful download.
+    #>
+    [CmdletBinding()]
+    param ()
+    [pscustomobject]@{
+        Url                 = "https://api.driverautomationtool.com/api/catalog/drivers?include=$($script:DATDriverCatalogIncludes -join ',')"
+        CacheFileName       = "DATDriverCatalog_$($script:DATDriverCatalogIncludes -join '_').json"
+        LegacyCacheFileName = 'DATDriverCatalog.json'
+    }
+}
+
 function Get-DATDriverCatalog {
 
     [CmdletBinding()]
@@ -24114,8 +24339,11 @@ function Get-DATDriverCatalog {
         return $global:DriverCatalog
     }
 
-    $catalogURL = "https://api.driverautomationtool.com/api/catalog/drivers"
-    $cachePath = Join-Path $global:TempDirectory "DATDriverCatalog.json"
+    $catalogRequest = Get-DATDriverCatalogRequest
+    $catalogURL = $catalogRequest.Url
+    $cachePath = Join-Path $global:TempDirectory $catalogRequest.CacheFileName
+    # Cached by a release before 10.4.0, without the reference rows (see Get-DATDriverCatalogRequest)
+    $legacyCachePath = Join-Path $global:TempDirectory $catalogRequest.LegacyCacheFileName
 
     # Check if cached file is fresh (less than 24 hours old) to avoid unnecessary downloads
     $cacheIsFresh = (Test-Path $cachePath) -and ((Get-Date) - (Get-Item $cachePath).LastWriteTime).TotalHours -lt 24
@@ -24160,6 +24388,13 @@ function Get-DATDriverCatalog {
                 Invoke-WebRequest -Uri $catalogURL -OutFile $tempDownload -Headers $hmacHeaders -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop @proxyParams
                 Move-Item -Path $tempDownload -Destination $cachePath -Force
                 $downloaded = $true
+                # The new cache now exists, so the old one is no longer needed as a fallback
+                if (Test-Path $legacyCachePath) {
+                    Remove-Item -Path $legacyCachePath -Force -ErrorAction SilentlyContinue
+                    if (-not (Test-Path $legacyCachePath)) {
+                        Write-DATLogEntry -Value "[DRIVERS] Removed the driver catalog cached by an earlier release ($legacyCachePath)" -Severity 1
+                    }
+                }
                 break
             } catch {
                 if (Test-Path $tempDownload) { Remove-Item $tempDownload -Force -ErrorAction SilentlyContinue }
@@ -24174,6 +24409,12 @@ function Get-DATDriverCatalog {
                     # If download fails but we have a cached copy, use it
                     if (Test-Path $cachePath) {
                         Write-DATLogEntry -Value "[DRIVERS] Using previously cached driver catalog" -Severity 2
+                        $downloaded = $true
+                    } elseif (Test-Path $legacyCachePath) {
+                        # First run after an upgrade with the API unreachable: better the old catalog
+                        # than none. It is kept until a download succeeds.
+                        Write-DATLogEntry -Value "[DRIVERS] Using the driver catalog cached by an earlier release. It lists no HP or Lenovo models without an SCCM driver pack until the next successful download." -Severity 2
+                        $cachePath = $legacyCachePath
                         $downloaded = $true
                     } else {
                         throw "Driver catalog unavailable after 3 attempts: $($_.Exception.Message)"
@@ -28358,6 +28599,10 @@ function Get-DATDriverPackModel {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($entry in @(Get-DATDriverCatalog)) {
         if ($entry.Manufacturer -ne $OEM) { continue }
+        # A reference row (HPReference, LenovoReference) has no driver pack to read: it is built from
+        # the OEM's driver list. Left out, the explorer lists exactly what it did before the catalog
+        # carried these rows.
+        if (Test-DATReferenceCatalogSource -OEM "$($entry.Manufacturer)" -Source "$($entry.Source)") { continue }
 
         if ($entry.SupportedArchitecture) {
             if (($entry.SupportedArchitecture -replace 'amd64', 'x64') -notmatch [regex]::Escape($Architecture)) { continue }

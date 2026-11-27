@@ -28,10 +28,10 @@ Add-Type -AssemblyName System.Windows.Forms
 # ModelItem implements INotifyPropertyChanged so that WPF bindings update automatically
 # when Selected changes -- no manual visual-tree walking required.
 $_existingType = ([System.Management.Automation.PSTypeName]'ModelItem').Type
-$_needsCompile = (-not $_existingType) -or (-not $_existingType.GetProperty('BIOSVersion')) -or (-not $_existingType.GetProperty('DriverStatus')) -or (-not $_existingType.GetProperty('SearchText'))
+$_needsCompile = (-not $_existingType) -or (-not $_existingType.GetProperty('BIOSVersion')) -or (-not $_existingType.GetProperty('DriverStatus')) -or (-not $_existingType.GetProperty('SearchText')) -or (-not $_existingType.GetProperty('Source'))
 if ($_needsCompile) {
     if ($_existingType) {
-        Write-Warning "ModelItem type is stale (missing BIOSVersion, DriverStatus or SearchText). Recompiling with a new name is not possible in the same AppDomain. Affected columns may be empty, and model search falls back to a slower per-field match, until a fresh PowerShell process is used."
+        Write-Warning "ModelItem type is stale (missing BIOSVersion, DriverStatus, SearchText or Source). Recompiling with a new name is not possible in the same AppDomain. Affected columns may be empty, model search falls back to a slower per-field match, and models with no SCCM driver pack are built with the global build type, until a fresh PowerShell process is used."
     }
     try {
     Add-Type -ReferencedAssemblies @('System.ComponentModel', 'System.ObjectModel', 'System.Runtime') -TypeDefinition @'
@@ -90,6 +90,9 @@ public class ModelItem : INotifyPropertyChanged {
     public string BIOSVersion { get; set; }
     public bool   BIOSOnly   { get; set; }
     public string DownloadURL { get; set; }
+    // DAT API catalog Source. HPReference / LenovoReference mark a model with no SCCM driver pack,
+    // which is built in Latest Drivers mode whatever the build type.
+    public string Source     { get; set; }
     private bool _isKnownModel;
     public bool IsKnownModel {
         get { return _isKnownModel; }
@@ -3859,17 +3862,44 @@ function Show-DATBiosNamePromptModal {
     return $script:biosPromptResult
 }
 
+function Test-DATBugNoticeApplies {
+    <#
+    .SYNOPSIS
+        Whether the 10.1.9 Intune BIOS bug notice applies to this machine.
+    .DESCRIPTION
+        The notice is for machines that ran a build before 10.1.9 (10.0.0 to 10.1.8). Every such
+        build stored EULAAccepted = True and nothing clears it, so a machine without it at startup
+        never used an affected build. FirstRunVersion, recorded on a machine's first launch,
+        keeps that answer after the EULA has been accepted. An acknowledged notice never returns.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$EulaAcceptedAtStartup,
+        [AllowNull()][AllowEmptyString()][string]$FirstRunVersion,
+        [AllowNull()]$Acknowledged
+    )
+    if ($Acknowledged -eq 1) { return $false }
+    if ($EulaAcceptedAtStartup -ne 'True') { return $false }
+    $first = $null
+    if ([version]::TryParse($FirstRunVersion, [ref]$first) -and $first -ge [version]'10.1.9') { return $false }
+    return $true
+}
+
 function Show-DATBugNoticeModal {
     <#
     .SYNOPSIS
         Shows a one-time informational modal advising of Intune BIOS update bugs
-        that were corrected in build 10.1.9. Displayed only once per machine,
-        gated by the BugNoticeAcknowledged1019 registry value.
+        that were corrected in build 10.1.9, on machines that ran an earlier build
+        (Test-DATBugNoticeApplies). Displayed only once per machine, gated by the
+        BugNoticeAcknowledged1019 registry value.
     #>
+    param ([AllowNull()][AllowEmptyString()][string]$EulaAcceptedAtStartup)
 
-    # One-time gate -- do not show again once acknowledged
+    # Only machines upgraded from an affected build, and only until acknowledged
     $ackValue = (Get-ItemProperty -Path $global:RegPath -Name 'BugNoticeAcknowledged1019' -ErrorAction SilentlyContinue).BugNoticeAcknowledged1019
-    if ($ackValue -eq 1) { return }
+    $firstRun = (Get-ItemProperty -Path $global:RegPath -Name 'FirstRunVersion' -ErrorAction SilentlyContinue).FirstRunVersion
+    if (-not (Test-DATBugNoticeApplies -EulaAcceptedAtStartup $EulaAcceptedAtStartup -FirstRunVersion $firstRun -Acknowledged $ackValue)) { return }
 
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
     $bgColor  = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
@@ -9274,6 +9304,17 @@ function Sort-DATModelsSelectedFirst {
     $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('Model', [System.ComponentModel.ListSortDirection]::Ascending))
 }
 
+# Package Details "DRIVER SOURCE" text for a model. Only a model its OEM publishes no SCCM driver
+# pack for has one (DAT API catalog Source HPReference or LenovoReference); a pack row gets none, so
+# its details read as they always have.
+function Get-DATCatalogSourceLabel ([string]$Source) {
+    switch ($Source) {
+        'HPReference'     { return 'Built from SoftPaqs (no HP driver pack)' }
+        'LenovoReference' { return "Built from Lenovo's driver list (no SCCM pack)" }
+    }
+    return ''
+}
+
 # Model detail panel: show package details when a row is selected
 $grid_Models.Add_SelectionChanged({
     param($s, $e)
@@ -9289,6 +9330,15 @@ $grid_Models.Add_SelectionChanged({
     $txt_ModelDetail_OS.Text         = $item.OS
     $txt_ModelDetail_Build.Text      = $item.Build
     $txt_ModelDetail_Baseboards.Text = if ($item.Baseboards) { $item.Baseboards } else { '--' }
+
+    # Driver source: shown only for a model with no SCCM driver pack
+    $sourceLabel = Get-DATCatalogSourceLabel -Source "$(try { $item.Source } catch { '' })"
+    $sourceVisibility = if ($sourceLabel) { 'Visible' } else { 'Collapsed' }
+    if ($null -ne $lbl_ModelDetail_Source) { $lbl_ModelDetail_Source.Visibility = $sourceVisibility }
+    if ($null -ne $txt_ModelDetail_Source) {
+        $txt_ModelDetail_Source.Text = $sourceLabel
+        $txt_ModelDetail_Source.Visibility = $sourceVisibility
+    }
 
     # Known Model indicator -- check Intune and ConfigMgr known device lists
     $isKnown = $false
@@ -9475,11 +9525,16 @@ $grid_Models.ContextMenu.Add_Opened({
     # Driver Pack Explorer reads driver packs, so a BIOS-only model, or a manufacturer the
     # explorer does not list, has nothing to open
     $isBIOSOnlyModel = ($null -ne $selectedItem) -and $(try { [bool]$selectedItem.BIOSOnly } catch { $false })
+    # A model with no SCCM driver pack (catalog Source HPReference / LenovoReference) is built from the
+    # OEM's driver list, and the explorer does not list it
+    $isNoPackModel = ($null -ne $selectedItem) -and ("$(try { $selectedItem.Source } catch { '' })" -in @('HPReference', 'LenovoReference'))
     $explorerListsOEM = ($null -ne $selectedItem) -and
         (@($script:cmb_DPXOEM.Items | Where-Object { "$($_.Content)" -ieq "$($selectedItem.OEM)" }).Count -gt 0)
-    $ctx_ModelExploreDrivers.IsEnabled = $explorerListsOEM -and -not $isBIOSOnlyModel
+    $ctx_ModelExploreDrivers.IsEnabled = $explorerListsOEM -and -not $isBIOSOnlyModel -and -not $isNoPackModel
     $ctx_ModelExploreDrivers.Header = if ($isBIOSOnlyModel) {
         'Explore Drivers in Driver Pack (BIOS-only model)'
+    } elseif ($isNoPackModel) {
+        'Explore Drivers in Driver Pack (no driver pack for this model)'
     } elseif ($null -ne $selectedItem -and -not $explorerListsOEM) {
         "Explore Drivers in Driver Pack (not available for $($selectedItem.OEM))"
     } else {
@@ -9678,6 +9733,10 @@ $btn_RefreshModels.Add_Click({
                             # Dell Latest Drivers (DCU) builds are date-stamped; SCCM pack mode shows the
                             # enterprise catalog version. Mirrors the HP SoftPaq convention. (#931)
                             $displayVersion = (Get-Date -Format 'ddMMyyyy')
+                        } elseif ($Entry.Source -eq 'LenovoReference') {
+                            # No SCCM pack and no catalog version: always built from Lenovo's driver
+                            # list, so date-stamped as Latest Drivers builds are, whatever the build type
+                            $displayVersion = (Get-Date -Format 'ddMMyyyy')
                         } elseif ($Entry.Manufacturer -in @('Acer', 'Panasonic')) {
                             # Acer uses current date as version (matches OEM XML method)
                             $displayVersion = (Get-Date -Format 'ddMMyyyy')
@@ -9696,6 +9755,9 @@ $btn_RefreshModels.Add_Click({
                             DriverPackVersion = $hpPackVersion
                             Architecture = $RowArchitecture
                             DownloadURL = if ($Entry.DownloadURL) { $Entry.DownloadURL } else { '' }
+                            # HPReference / LenovoReference: no SCCM driver pack, so the build routes
+                            # the model to Latest Drivers (Invoke-DATOEMDownloadModule -CatalogSource)
+                            Source     = if ($Entry.Source) { [string]$Entry.Source } else { '' }
                         }
                     }
 
@@ -9750,6 +9812,23 @@ $btn_RefreshModels.Add_Click({
                             # An empty SupportedOS gives no Windows version: take it from the file name too
                             # (w11 / win11 / Win11), or leave the entry unmatched rather than guess.
                             if ($entryBuild -and $entryMajors.Count -eq 0 -and $entryFile -match '(?i)(?<![a-z0-9])w(?:in(?:dows)?)?_?(1[01])(?!\d)') { $entryMajors = @($Matches[1]) }
+                        }
+
+                        # Lenovo reference rows (ThinkCentre neo models catalogv2.xml leaves out, #994)
+                        # say 'win11 *' because Lenovo's per-machine-type list covers Windows 11 as a
+                        # whole: each package in it names the builds it applies to, and the Latest
+                        # Drivers build keeps only those for the build it is making. So, unlike a
+                        # generic pack, the row is listed for every selected Windows 11 build, as a row
+                        # for that build. A selected OS with no build gets the generic row below.
+                        # Windows 11 26H1 (build 28000) ships only on new Arm64 devices, so an x64 row
+                        # (every neo model today) is not listed for it.
+                        if ($entry.Source -eq 'LenovoReference') {
+                            foreach ($SingleOS in $OSList) {
+                                $refOSParts = $SingleOS.Split(" ")
+                                if ($refOSParts.Count -lt 3 -or $entryMajors -notcontains $refOSParts[1]) { continue }
+                                if ($refOSParts[2] -eq '26H1' -and $entryArchNorm -ne 'Arm64') { continue }
+                                $OEMSupportedModels += New-DATCatalogModelRow -Entry $entry -RowOS "$($refOSParts[0]) $($refOSParts[1])" -RowBuild $refOSParts[2] -RowArchitecture $entryArchNorm
+                            }
                         }
 
                         # Dell packs are build-agnostic by design: one row with Build 'All' (packaged as
@@ -10783,6 +10862,7 @@ $btn_RefreshModels.Add_Click({
                             try { $modelItem.BIOSOnly = if ($model.BIOSOnly) { $true } else { $false } } catch { }
                             try { $modelItem.DownloadURL = if ($model.DownloadURL) { $model.DownloadURL } else { '' } } catch { }
                             try { $modelItem.DriverPackVersion = if ($model.DriverPackVersion) { $model.DriverPackVersion } else { '' } } catch { }
+                            try { $modelItem.Source = if ($model.Source) { [string]$model.Source } else { '' } } catch { }
                             $script:ModelData.Add($modelItem)
                         }
                     }
@@ -12456,6 +12536,8 @@ $btn_Build.Add_Click({
             BIOSOnly         = $(try { [bool]$model.BIOSOnly } catch { $false })
             DownloadURL      = $(try { $model.DownloadURL } catch { '' })
             PackageType      = $perModelPkgType
+            # The build routes a model with no SCCM driver pack (HPReference / LenovoReference) to Latest Drivers
+            Source           = $(try { [string]$model.Source } catch { '' })
         }
         $global:SelectedModels.Add($modelObj) | Out-Null
     }
@@ -12594,7 +12676,7 @@ $btn_Build.Add_Click({
     $script:BuildPS.Runspace = $script:BuildRunspace
     Add-DATCoreRunspaceBootstrap -PowerShell $script:BuildPS -IntuneAuthContext $intuneAuthContext -ModulePath $resolvedModulePath
     [void]$script:BuildPS.AddScript({
-        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $DellBIOSLogoAction)
+        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $DellBIOSLogoAction, $CustomBrandingDarkPath)
         try {
             $procParams = @{
                 ScriptDirectory = $ScriptDir
@@ -12622,6 +12704,7 @@ $btn_Build.Add_Click({
             if ($DellBIOSLogoAction -and $DellBIOSLogoAction -ne 'None') { $procParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
             if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $procParams['DebugBuildPath'] = $DebugBuildPath }
             if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $procParams['CustomBrandingPath'] = $CustomBrandingPath }
+            if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $procParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
             if (-not [string]::IsNullOrEmpty($HPPasswordBinPath)) { $procParams['HPPasswordBinPath'] = $HPPasswordBinPath }
             if (-not [string]::IsNullOrEmpty($CustomToastTextsJson)) { $procParams['CustomToastTextsJson'] = $CustomToastTextsJson }
             if (-not [string]::IsNullOrEmpty($ToastThemeJson)) { $procParams['ToastThemeJson'] = $ToastThemeJson }
@@ -12787,6 +12870,9 @@ $btn_Build.Add_Click({
 
     # Dell BIOS boot logo switch (BIOS Security page) -- Intune / ConfigMgr Applications
     [void]$script:BuildPS.AddArgument((Get-DATDellBIOSLogoAction))
+
+    # Toast banner for dark notification themes (Toast Notifications > Custom Branding, issue #1000)
+    [void]$script:BuildPS.AddArgument([string]$script:CustomBrandingDarkImagePath)
 
     # Every build starts unpaused (Start-DATModelProcessing clears these too)
     Set-DATRegistryValue -Name 'BuildPauseRequested' -Value 0 -Type DWord
@@ -19013,6 +19099,8 @@ $btn_ScheduleSave.Add_Click({
             -DownloadOnlyExtractContent $schedDownloadOnlyExtract `
             -CreateIntuneWinOnly $schedCreateWinOnly `
             -ShowBrandingBannerAllToasts $schedBrandingAllToasts `
+            -CustomBrandingPath ([string]$script:CustomBrandingImagePath) `
+            -CustomBrandingDarkPath ([string]$script:CustomBrandingDarkImagePath) `
             -ToastThemeJson ([string](Get-DATToastThemeJson)) `
             -ShowInstallProgress ($schedToastPlatform -and (Get-DATShowInstallProgress)) `
             -SilentDuringAutopilot ([bool](Get-DATSilentDuringAutopilot)) `
@@ -20432,7 +20520,7 @@ $btn_CustomBuild.Add_Click({
         param($Make, $Model, $BaseBoard, $Platform, $TempStorage, $PackageStorage, $RegPath,
               $OSLabel, $Architecture, $Version, $ScriptDir, $SiteServer, $SiteCode, $DisableToast, $TotalSteps,
               $Method, $DriverFolderPath, $DPGroups, $DPs, $DistPriority, $DebugBuildPath, $CustomBrandingPath, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly,
-              $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $AdditionalDriversPath)
+              $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $AdditionalDriversPath, $CustomBrandingDarkPath)
 
         $global:ScriptDirectory = $ScriptDir
         $global:RegPath = $RegPath
@@ -20980,6 +21068,7 @@ $btn_CustomBuild.Add_Click({
                 }
                 if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $intuneCreateParams['DebugBuildPath'] = $DebugBuildPath }
                 if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $intuneCreateParams['CustomBrandingPath'] = $CustomBrandingPath }
+                if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $intuneCreateParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
                 if (-not [string]::IsNullOrEmpty($MaintenanceWindowsJson)) { $intuneCreateParams['MaintenanceWindowsJson'] = $MaintenanceWindowsJson }
                 if ($AlarmMode) { $intuneCreateParams['AlarmMode'] = $true }
                 if ($AlarmSound) { $intuneCreateParams['AlarmSound'] = $true }
@@ -21113,6 +21202,7 @@ $btn_CustomBuild.Add_Click({
     [void]$script:CustomBuildPS.AddArgument(($platform -eq 'Intune') -and (Get-DATShowInstallProgress))
     [void]$script:CustomBuildPS.AddArgument([bool](Get-DATSilentDuringAutopilot))
     [void]$script:CustomBuildPS.AddArgument($additionalDriversPath)
+    [void]$script:CustomBuildPS.AddArgument([string]$script:CustomBrandingDarkImagePath)
     $script:CustomBuildAsyncResult = $script:CustomBuildPS.BeginInvoke()
 
     # Poll registry for progress updates
@@ -23004,6 +23094,10 @@ $panel_ToastButtonText    = $Window.FindName('panel_ToastButtonText')
 # Load banner image
 $script:DefaultBannerPath = Join-Path (Split-Path $UIPath -Parent) 'Branding\DATLogo_Wide.png'
 $script:CustomBrandingImagePath = $null
+# Banner for notifications that use a dark theme (issue #1000). Empty: the banner image is used.
+$script:CustomBrandingDarkImagePath = $null
+# The image the inline preview shows, so a theme change only reloads it when it differs
+$script:ToastPreviewBannerShown = $null
 
 function Set-DATToastBannerImage {
     param([string]$ImagePath)
@@ -23030,93 +23124,180 @@ function Set-DATToastBannerImage {
     }
 }
 
-# Load default banner
-Set-DATToastBannerImage -ImagePath $script:DefaultBannerPath
-
-# Restore persisted custom branding path
-$savedBrandingPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue).CustomBrandingPath
-if (-not [string]::IsNullOrEmpty($savedBrandingPath) -and (Test-Path $savedBrandingPath)) {
-    $script:CustomBrandingImagePath = $savedBrandingPath
-    $txt_CustomBrandingPath = $Window.FindName('txt_CustomBrandingPath')
-    $txt_CustomBrandingPath.Text = $savedBrandingPath
-    Set-DATToastBannerImage -ImagePath $savedBrandingPath
-    # Show validation
-    $panel_BrandingValidation = $Window.FindName('panel_BrandingValidation')
-    $txt_BrandingValidationIcon = $Window.FindName('txt_BrandingValidationIcon')
-    $txt_BrandingValidationText = $Window.FindName('txt_BrandingValidationText')
-    Add-Type -AssemblyName System.Drawing
-    $img = [System.Drawing.Image]::FromFile($savedBrandingPath)
-    $w = $img.Width; $h = $img.Height; $img.Dispose()
-    $panel_BrandingValidation.Visibility = 'Visible'
-    $txt_BrandingValidationIcon.Text = [string][char]0xE73E
-    $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-    $txt_BrandingValidationText.Text = "Custom branding active -- ${w} x ${h} pixels"
-    $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
+function Get-DATToastPreviewTheme {
+    <#
+    .SYNOPSIS
+        The notification theme a toast would use on this machine for the theme selected on the page:
+        the palette's name, the palette, and whether it is dark (Resolve-DATToastTheme). System
+        resolves against the signed-in admin's own Windows app theme, as the toast would.
+    #>
+    $theme = Resolve-DATToastTheme -ToastThemeJson ([string](Get-DATToastThemeJson))
+    $name = $theme.Mode
+    if ($name -eq 'System') {
+        $appsUseLight = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -ErrorAction SilentlyContinue).AppsUseLightTheme
+        $name = if ($appsUseLight -eq 0) { 'Dark' } else { 'Light' }
+    }
+    if (-not $theme.Palettes.Contains($name)) { $name = @($theme.Palettes.Keys)[0] }
+    return [pscustomobject]@{ Name = $name; Palette = $theme.Palettes[$name]; IsDark = (@($theme.DarkPalettes) -contains $name) }
 }
 
-# Custom Branding -- Browse
+function Get-DATToastPreviewBannerPath {
+    # The banner a toast would show for the theme selected on the page: the dark theme image on a
+    # dark palette when one is set, otherwise the custom banner, otherwise the default.
+    $dark = $script:CustomBrandingDarkImagePath
+    if (-not [string]::IsNullOrEmpty($dark) -and (Test-Path -LiteralPath $dark)) {
+        $isDark = $false
+        try { $isDark = [bool](Get-DATToastPreviewTheme).IsDark } catch { }
+        if ($isDark) { return $dark }
+    }
+    $custom = $script:CustomBrandingImagePath
+    if (-not [string]::IsNullOrEmpty($custom) -and (Test-Path -LiteralPath $custom)) { return $custom }
+    return $script:DefaultBannerPath
+}
+
+function Update-DATToastPreviewBanner {
+    # Shows the banner for the selected theme in the inline preview. -Force reloads it even when
+    # the path is unchanged, for a re-imported file with new content (issue #896).
+    param([switch]$Force)
+    $path = Get-DATToastPreviewBannerPath
+    if ($Force -or $path -ne $script:ToastPreviewBannerShown) {
+        Set-DATToastBannerImage -ImagePath $path
+        $script:ToastPreviewBannerShown = $path
+    }
+}
+
+function Get-DATBrandingImageSize {
+    # Width and height of an image file; throws when it is not a readable image.
+    param([Parameter(Mandatory)][string]$Path)
+    Add-Type -AssemblyName System.Drawing
+    $img = [System.Drawing.Image]::FromFile($Path)
+    try { return [pscustomobject]@{ Width = $img.Width; Height = $img.Height } } finally { $img.Dispose() }
+}
+
+function Set-DATBrandingValidation {
+    # Shows a branding image's status under its picker in the theme's success, warning or error colour.
+    param(
+        [Parameter(Mandatory)]$Panel,
+        [Parameter(Mandatory)]$Icon,
+        [Parameter(Mandatory)]$Text,
+        [Parameter(Mandatory)][ValidateSet('Success', 'Warning', 'Error', 'Hidden')][string]$State,
+        [AllowEmptyString()][string]$Message = ''
+    )
+    if ($State -eq 'Hidden') { $Panel.Visibility = 'Collapsed'; return }
+    $glyph = switch ($State) { 'Success' { 0xE73E } 'Warning' { 0xE7BA } default { 0xEA39 } }
+    $Icon.Text = [string][char]$glyph
+    $Text.Text = $Message
+    foreach ($element in @($Icon, $Text)) {
+        $element.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "Status$State")
+    }
+    $Panel.Visibility = 'Visible'
+}
+
+function Select-DATBrandingImage {
+    # Asks for a PNG and shows its dimensions under the picker. Returns the chosen path, or $null
+    # when the dialog is cancelled or the file is not a readable image.
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)]$Panel,
+        [Parameter(Mandatory)]$Icon,
+        [Parameter(Mandatory)]$Text
+    )
+    $ofd = [Microsoft.Win32.OpenFileDialog]::new()
+    $ofd.Title = $Title
+    $ofd.Filter = "PNG Images (*.png)|*.png"
+    if ($ofd.ShowDialog() -ne $true) { return $null }
+    try {
+        $size = Get-DATBrandingImageSize -Path $ofd.FileName
+    } catch {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Error -Message "Invalid image file: $($_.Exception.Message)"
+        return $null
+    }
+    if ($size.Width -eq 460 -and $size.Height -eq 110) {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Success -Message "Perfect -- $($size.Width) x $($size.Height) pixels (recommended dimensions)"
+    } else {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Warning -Message "Image is $($size.Width) x $($size.Height) -- recommended 460 x 110 pixels. It will be stretched to fit."
+    }
+    return $ofd.FileName
+}
+
 $btn_BrowseCustomBranding = $Window.FindName('btn_BrowseCustomBranding')
 $btn_ClearCustomBranding = $Window.FindName('btn_ClearCustomBranding')
 $txt_CustomBrandingPath = $Window.FindName('txt_CustomBrandingPath')
 $panel_BrandingValidation = $Window.FindName('panel_BrandingValidation')
 $txt_BrandingValidationIcon = $Window.FindName('txt_BrandingValidationIcon')
 $txt_BrandingValidationText = $Window.FindName('txt_BrandingValidationText')
+$btn_BrowseCustomBrandingDark = $Window.FindName('btn_BrowseCustomBrandingDark')
+$btn_ClearCustomBrandingDark = $Window.FindName('btn_ClearCustomBrandingDark')
+$txt_CustomBrandingDarkPath = $Window.FindName('txt_CustomBrandingDarkPath')
+$panel_BrandingDarkValidation = $Window.FindName('panel_BrandingDarkValidation')
+$txt_BrandingDarkValidationIcon = $Window.FindName('txt_BrandingDarkValidationIcon')
+$txt_BrandingDarkValidationText = $Window.FindName('txt_BrandingDarkValidationText')
+
+# Restore the persisted branding images
+$savedBrandingPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue).CustomBrandingPath
+if (-not [string]::IsNullOrEmpty($savedBrandingPath) -and (Test-Path $savedBrandingPath)) {
+    $script:CustomBrandingImagePath = $savedBrandingPath
+    $txt_CustomBrandingPath.Text = $savedBrandingPath
+    try {
+        $size = Get-DATBrandingImageSize -Path $savedBrandingPath
+        Set-DATBrandingValidation -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText `
+            -State Success -Message "Custom branding active -- $($size.Width) x $($size.Height) pixels"
+    } catch { }
+}
+$savedBrandingDarkPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingDarkPath' -ErrorAction SilentlyContinue).CustomBrandingDarkPath
+if (-not [string]::IsNullOrEmpty($savedBrandingDarkPath) -and (Test-Path $savedBrandingDarkPath)) {
+    $script:CustomBrandingDarkImagePath = $savedBrandingDarkPath
+    $txt_CustomBrandingDarkPath.Text = $savedBrandingDarkPath
+    try {
+        $size = Get-DATBrandingImageSize -Path $savedBrandingDarkPath
+        Set-DATBrandingValidation -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText `
+            -State Success -Message "Dark theme banner active -- $($size.Width) x $($size.Height) pixels"
+    } catch { }
+}
+Update-DATToastPreviewBanner -Force
 
 $btn_BrowseCustomBranding.Add_Click({
-    $ofd = [Microsoft.Win32.OpenFileDialog]::new()
-    $ofd.Title = "Select custom branding image"
-    $ofd.Filter = "PNG Images (*.png)|*.png"
-    if ($ofd.ShowDialog() -eq $true) {
-        $filePath = $ofd.FileName
-        try {
-            Add-Type -AssemblyName System.Drawing
-            $img = [System.Drawing.Image]::FromFile($filePath)
-            $w = $img.Width; $h = $img.Height; $img.Dispose()
-
-            $panel_BrandingValidation.Visibility = 'Visible'
-            if ($w -eq 460 -and $h -eq 110) {
-                $txt_BrandingValidationIcon.Text = [string][char]0xE73E
-                $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-                $txt_BrandingValidationText.Text = "Perfect -- ${w} x ${h} pixels (recommended dimensions)"
-                $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-            } else {
-                $txt_BrandingValidationIcon.Text = [string][char]0xE7BA
-                $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#E8A035'))
-                $txt_BrandingValidationText.Text = "Image is ${w} x ${h} -- recommended 460 x 110 pixels. It will be stretched to fit."
-                $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#E8A035'))
-            }
-
-            $txt_CustomBrandingPath.Text = $filePath
-            $script:CustomBrandingImagePath = $filePath
-            Set-DATToastBannerImage -ImagePath $filePath
-            Set-DATRegistryValue -Name 'CustomBrandingPath' -Value $filePath -Type String
-        } catch {
-            $panel_BrandingValidation.Visibility = 'Visible'
-            $txt_BrandingValidationIcon.Text = [string][char]0xEA39
-            $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.ColorConverter]::ConvertFromString('#E74C3C'))
-            $txt_BrandingValidationText.Text = "Invalid image file: $($_.Exception.Message)"
-            $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.ColorConverter]::ConvertFromString('#E74C3C'))
-        }
+    $filePath = Select-DATBrandingImage -Title 'Select custom branding image' `
+        -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText
+    if ($filePath) {
+        $txt_CustomBrandingPath.Text = $filePath
+        $script:CustomBrandingImagePath = $filePath
+        Set-DATRegistryValue -Name 'CustomBrandingPath' -Value $filePath -Type String
+        Update-DATToastPreviewBanner -Force
     }
 })
 
 $btn_ClearCustomBranding.Add_Click({
     $txt_CustomBrandingPath.Text = ''
     $script:CustomBrandingImagePath = $null
-    $panel_BrandingValidation.Visibility = 'Collapsed'
-    Set-DATToastBannerImage -ImagePath $script:DefaultBannerPath
+    Set-DATBrandingValidation -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText -State Hidden
+    Update-DATToastPreviewBanner -Force
     # Clear the registry value -- write empty string so the next launch restore skips it,
     # then remove the property entirely (Remove-ItemProperty can silently fail depending on permissions)
     Set-DATRegistryValue -Name 'CustomBrandingPath' -Value '' -Type String
     Remove-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue
+})
+
+$btn_BrowseCustomBrandingDark.Add_Click({
+    $filePath = Select-DATBrandingImage -Title 'Select dark theme banner image' `
+        -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText
+    if ($filePath) {
+        $txt_CustomBrandingDarkPath.Text = $filePath
+        $script:CustomBrandingDarkImagePath = $filePath
+        Set-DATRegistryValue -Name 'CustomBrandingDarkPath' -Value $filePath -Type String
+        Write-DATActivityLog "Dark theme branding banner set: $filePath" -Level Info
+        Update-DATToastPreviewBanner -Force
+    }
+})
+
+$btn_ClearCustomBrandingDark.Add_Click({
+    $txt_CustomBrandingDarkPath.Text = ''
+    $script:CustomBrandingDarkImagePath = $null
+    Set-DATBrandingValidation -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText -State Hidden
+    Update-DATToastPreviewBanner -Force
+    Set-DATRegistryValue -Name 'CustomBrandingDarkPath' -Value '' -Type String
+    Remove-ItemProperty -Path $global:RegPath -Name 'CustomBrandingDarkPath' -ErrorAction SilentlyContinue
+    Write-DATActivityLog "Dark theme branding banner cleared" -Level Info
 })
 
 # Show branding banner on all notifications (status toasts) toggle
@@ -23662,21 +23843,16 @@ function ConvertTo-DATBrush {
 }
 
 function Get-DATToastPreviewPalette {
-    # The palette a toast would use on this machine for the theme currently selected on the page.
-    # Match Windows resolves against the signed-in admin's own app theme, as the toast would.
-    $theme = Resolve-DATToastTheme -ToastThemeJson ([string](Get-DATToastThemeJson))
-    $name = $theme.Mode
-    if ($name -eq 'System') {
-        $appsUseLight = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -ErrorAction SilentlyContinue).AppsUseLightTheme
-        $name = if ($appsUseLight -eq 0) { 'Dark' } else { 'Light' }
-    }
-    if (-not $theme.Palettes.Contains($name)) { $name = @($theme.Palettes.Keys)[0] }
-    return $theme.Palettes[$name]
+    # The palette a toast would use on this machine for the theme currently selected on the page
+    # (see Get-DATToastPreviewTheme).
+    return (Get-DATToastPreviewTheme).Palette
 }
 
 function Set-DATToastPreviewTheme {
-    # Applies the selected notification theme to the inline toast mockups.
+    # Applies the selected notification theme to the inline toast mockups, including the banner:
+    # a dark theme shows the dark theme banner when one is set.
     param([ValidateSet('Info','Success','Warning')][string]$StatusKind = 'Info')
+    try { Update-DATToastPreviewBanner } catch { }
     try { $p = Get-DATToastPreviewPalette } catch { return }
     $bg = ConvertTo-DATBrush $p.Background
     $textPrimary = ConvertTo-DATBrush $p.TextPrimary
@@ -24336,9 +24512,8 @@ $btn_ShowToastPreview.Add_Click({
         $bannerBorder = [System.Windows.Controls.Border]::new()
         $bannerBorder.CornerRadius = [System.Windows.CornerRadius]::new(12, 12, 0, 0)
         $bannerBorder.ClipToBounds = $true
-        $bannerImagePath = if (-not [string]::IsNullOrEmpty($script:CustomBrandingImagePath) -and (Test-Path $script:CustomBrandingImagePath)) {
-            $script:CustomBrandingImagePath
-        } else { $script:DefaultBannerPath }
+        # The dark theme banner on a dark palette, otherwise the custom or default banner
+        $bannerImagePath = Get-DATToastPreviewBannerPath
         if (Test-Path $bannerImagePath) {
             # Load from an in-memory byte copy so a re-imported branding image is not
             # served stale from WPF's URI-keyed decode cache (issue #896).
@@ -24565,6 +24740,7 @@ $btn_BuildToastTestPackage.Add_Click({
         MaxDeferrals                = $maxDeferrals
         RestartDelaySeconds         = $restartDelayMinutes * 60
         CustomBrandingPath          = [string]$script:CustomBrandingImagePath
+        CustomBrandingDarkPath      = [string]$script:CustomBrandingDarkImagePath
         CustomToastTextsJson        = [string](Get-DATCustomToastTextsJson)
         ToastThemeJson              = [string](Get-DATToastThemeJson)
         ShowInstallProgress         = [bool](Get-DATShowInstallProgress)
@@ -31890,7 +32066,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.3.9"
+$script:versionString = "v10.4.0"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -32873,6 +33049,13 @@ $Window.Add_Closing({
 # Show the window
 # If EULA not yet accepted, navigate to About page on first render so the user sees it immediately
 $eulaAtStartup = (Get-ItemProperty -Path $global:RegPath -Name "EULAAccepted" -ErrorAction SilentlyContinue).EULAAccepted
+# A machine that has never accepted the EULA is new to the tool: record the version it started
+# on. Where the EULA was accepted earlier, the first version is unknown and stays unset
+# (Test-DATBugNoticeApplies relies on both).
+if ($eulaAtStartup -ne 'True' -and
+    -not (Get-ItemProperty -Path $global:RegPath -Name 'FirstRunVersion' -ErrorAction SilentlyContinue).FirstRunVersion) {
+    try { Set-DATRegistryValue -Name 'FirstRunVersion' -Value ([string]$global:ScriptRelease) -Type String } catch { }
+}
 $Window.Add_ContentRendered({
     if ($eulaAtStartup -ne "True") {
         Set-DATActiveView -ViewName 'view_About' -NavButtonName 'nav_About'
@@ -32880,9 +33063,9 @@ $Window.Add_ContentRendered({
         Write-DATActivityLog "EULA not accepted -- navigated to About page on startup" -Level Warn
     }
 
-    # One-time Bug Notice modal (Intune BIOS update fixes in 10.1.9)
+    # One-time Bug Notice modal (Intune BIOS update fixes in 10.1.9), for upgraded machines only
     try {
-        Show-DATBugNoticeModal
+        Show-DATBugNoticeModal -EulaAcceptedAtStartup $eulaAtStartup
     } catch {
         Write-DATActivityLog "Bug notice modal failed to display: $($_.Exception.Message)" -Level Warn
     }
@@ -33262,6 +33445,11 @@ $script:WhatsNewFeatures = @(
     # 10.3.9: Model Selection's right-click menu opens the model in Driver Pack Explorer. The menu is
     # not in the main window, so the marker sits on the page title, and using the menu item clears it.
     [pscustomobject]@{ Id = 'model-explore-drivers-10.3.9';     Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ModelExploreDrivers';        Zone = 'zone_ModelExploreDrivers';        Controls = @() }
+    # 10.4.0: Custom Branding takes a second banner for dark notification themes (issue #1000)
+    [pscustomobject]@{ Id = 'branding-dark-banner-10.4.0';     Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_CustomBrandingDark';         Zone = 'zone_CustomBranding';             Controls = @('btn_BrowseCustomBrandingDark', 'btn_ClearCustomBrandingDark') }
+    # 10.4.0: Model Selection lists HP and Lenovo models with no SCCM driver pack (DAT API catalog
+    # Source HPReference / LenovoReference). They are grid rows, so the marker sits on the page title.
+    [pscustomobject]@{ Id = 'reference-models-10.4.0';         Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ReferenceModels';            Zone = 'zone_ReferenceModels';            Controls = @() }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -33361,15 +33549,17 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.3.9.0'
+$script:WhatsNewReleaseVersion = '10.4.0.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Driver Pack Explorer'; Text = 'A new page lists the drivers inside a model''s driver pack, without building anything. Choose the OEM, operating system and model, then click Read Pack. Drivers appear in the table as they are read, and with Latest Drivers each one is listed as soon as its own download finishes. Select a driver to see its version, date, path in the pack and hardware IDs. HP, Dell and Lenovo follow the driver source set in Common Settings, so you see what a build would use. In Model Selection, right-click a model and choose Explore Drivers in Driver Pack to open the page with that model, OS and architecture already chosen.' }
-    [pscustomobject]@{ Category = 'Configuration Manager Driver Packages'; Text = 'Driver Pack Explorer can also read a production driver package the tool has already created in Configuration Manager. Set Source to Configuration Manager, or right-click the package in Package Management and choose Explore Drivers in Driver Pack. Only the INF files are taken from the package''s WIM on its source share, and the package is not changed. The account running the tool needs read access to that share.' }
-    [pscustomobject]@{ Category = 'Downloads in Show Window Mode'; Text = 'Clicking in curl''s window no longer pauses the download. Windows held curl''s output while text in the window was selected, so the download sat idle until a key was pressed. The tool now turns off QuickEdit for curl''s window only. If curl writes nothing for 30 seconds, the progress line says so.' }
+    [pscustomobject]@{ Category = 'Dark Theme Branding'; Text = 'Custom Branding on the Toast Notifications page takes a second, optional banner for dark themes. Notifications show it instead of the banner image when they use the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode. Leave it empty to keep one banner on every theme. The toast previews show the banner for the theme you have selected.' }
+    [pscustomobject]@{ Category = 'Scheduled Builds'; Text = 'Scheduled builds now use your custom branding banners. The schedule never saved the banner image, so notifications from scheduled builds always showed the default banner. Save the schedule again to pick up your banners.' }
+    [pscustomobject]@{ Category = 'PowerShell 7.7'; Text = 'The tool now starts in PowerShell 7.7 and later, which Microsoft ships only as a Microsoft Store package. On first launch it stopped with "Requested registry access is not allowed", because the Store package cannot create the tool''s registry key the usual way, even when run as administrator.' }
+    [pscustomobject]@{ Category = 'Panasonic Task Sequences'; Text = 'Panasonic driver packages now match in the task sequence (Invoke-CMApplyDriverPackage.ps1 4.3.9). The script named the device Panasonic Corporation while the packages are stamped Panasonic, so every package was filtered out. A board such as FZ55-3H now matches its model ID. Panasonic BIOS matching is still not supported in task sequences.' }
+    [pscustomobject]@{ Category = 'Models Without a Driver Pack'; Text = 'Model Selection now lists HP models that HP supports on a Windows 11 release but publishes no driver pack for, and ThinkCentre neo models that Lenovo leaves out of its driver pack catalog. They are built from the OEM''s individual drivers in Latest Drivers mode, whatever build type you have chosen, and Package Details shows where their drivers come from. They are listed only when the DAT API is the catalog source.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

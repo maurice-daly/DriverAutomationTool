@@ -759,8 +759,9 @@ function Get-ExpectedDetection {
             $Expected.SystemSKU = $Truncated
         }
         "Panasonic" {
-            $Expected.Manufacturer = "Panasonic Corporation"
-            $Expected.Notes += "Get-ComputerData normalises Panasonic to 'Panasonic Corporation'; driver packages must carry that manufacturer value."
+            $Expected.Manufacturer = "Panasonic"
+            $Expected.Notes += "Get-ComputerData normalises 'Panasonic Corporation' to 'Panasonic', the manufacturer the Driver Automation Tool sets on its packages; packages carrying 'Panasonic Corporation' are also accepted."
+            $Expected.Notes += "A Panasonic board (BaseBoardProduct) matches a model ID it equals or that ID followed by letters, so SystemSKU 'FZ55-3H' matches a package listing 'FZ55-3'."
         }
         "Viglen" { $Expected.SKUSource = "Win32_BaseBoard.SKU" }
         "Fujitsu" { $Expected.SKUSource = "Win32_BaseBoard.SKU" }

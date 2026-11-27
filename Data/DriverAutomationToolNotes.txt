@@ -3,6 +3,19 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.4.0
+What's New & Fixed
+
+- Dark Theme Branding — Custom Branding on the Toast Notifications page takes a second, optional banner for dark themes; notifications show it instead of the banner image when they use the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode; leave it empty to keep one banner on every theme; the toast previews show the banner for the theme you have selected. (#1000)
+- Scheduled Builds — scheduled builds now use your custom branding banners; the schedule never saved the banner image, so notifications from scheduled builds always showed the default banner; save the schedule again to pick up your banners.
+- PowerShell 7.7 — the tool now starts in PowerShell 7.7 and later, which Microsoft ships only as a Microsoft Store package; on first launch it stopped with "Requested registry access is not allowed", because the Store package cannot create the tool's registry key the usual way, even when run as administrator.
+- Models Without a Driver Pack — Model Selection now lists HP models that HP supports on a Windows 11 release but publishes no driver pack for, and ThinkCentre neo models that Lenovo leaves out of its driver pack catalog; they are built from the OEM's individual drivers in Latest Drivers mode, whatever build type you have chosen, and Package Details shows where their drivers come from; they are listed only when the DAT API is the catalog source; HP models on Windows 11 26H2 need HPCMSL 1.9.1 or later, which the tool installs from the PowerShell Gallery when it builds them. (#994)
+- Lenovo Latest Drivers — Lenovo builds no longer drop drivers for hardware whose package has the same title as another; packages for different Bluetooth, WLAN and WWAN modules, and for different graphics chips, were treated as one driver, so only the newest was downloaded and devices with the other hardware got nothing; affected models include the ThinkPad T14 Gen 5, X13 2-in-1 Gen 5, T490, T480, X1 Carbon Gen 10, L14 Gen 2 and P16 Gen 1; use Force Existing Package Update to rebuild packages you already have.
+- Bug Notice on New Installs — the startup notice about the Intune BIOS update fixes in 10.1.9 no longer appears on a new installation; it now shows only on machines that ran a build earlier than 10.1.9.
+- Panasonic Task Sequences — Panasonic driver packages now match in the task sequence (Invoke-CMApplyDriverPackage.ps1 4.3.9); the script named the device Panasonic Corporation while the packages are stamped Panasonic, so every package was filtered out; a board such as FZ55-3H now matches its model ID; Panasonic BIOS matching is still not supported in task sequences. (#980)
+- XML Logic Task Sequences — Invoke-CMApplyDriverPackage.ps1 4.3.10 accepts -OSVersionFallback with -XMLPackage, so a task sequence that reads packages from the XML logic file can fall back to a driver package for an earlier Windows 11 release; set -TargetOSVersion as well, except in DriverUpdate mode, which uses the running Windows version. (#998)
+- Task Sequence Progress — Invoke-CMApplyDriverPackage.ps1 4.3.11 shows the device and the selected driver package in the task sequence progress window, for example Installing HP EliteBook 840 G9 Windows 11 25H2 x64 driver pack (A05); it also sets the task sequence variables MDMDetectedManufacturer, MDMDetectedModel and MDMDetectedSystemSKU for what the device reported, and MDMDriverPackageID, MDMDriverPackageName and MDMDriverPackageVersion for the selected package; Invoke-CMDownloadBIOSPackage.ps1 3.0.13 sets MDMBIOSCurrentVersion, MDMBIOSPackageID, MDMBIOSPackageName and MDMBIOSPackageVersion. (MSEndpointMgr/ModernDriverManagement#347)
+
 Version 10.3.9
 What's New & Fixed
 
