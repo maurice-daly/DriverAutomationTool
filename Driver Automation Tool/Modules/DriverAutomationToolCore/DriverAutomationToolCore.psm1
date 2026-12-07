@@ -4,7 +4,10 @@
      Organization:  MSEndpointMgr / Patch My PC
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.4.0.0
+     Version:       10.5.0.0
+
+     Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+     License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     ===========================================================================
 #>
 
@@ -37,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.4.0.0"
-$global:ScriptBuildDate = "19-11-2026"
+[version]$global:ScriptRelease = "10.5.0.0"
+$global:ScriptBuildDate = "06-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -1253,6 +1256,27 @@ function Get-DATOEMModelInfo {
 
 #region Download
 
+function Test-DATBuildAbortRequested {
+    <#
+    .SYNOPSIS
+        Says whether a download should stop because the user aborted the build.
+    .DESCRIPTION
+        The Abort button sets RunningState to Aborted in the registry, and it stays Aborted until the
+        next build starts. A Driver Pack Explorer read uses the same download code but is not a build:
+        its Stop button stops the read's runspace, so the build's flag is ignored while a read runs.
+        Without this, every read after an aborted build stopped at once with "download aborted by
+        user". $global:DATDriverPackExplorerRun is per runspace, so a build running alongside a read
+        still honours its own abort.
+    .PARAMETER State
+        The RunningState value already read from the registry.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([AllowEmptyString()][AllowNull()][string]$State)
+    if ($global:DATDriverPackExplorerRun) { return $false }
+    return ($State -eq 'Aborted')
+}
+
 function Invoke-DATContentDownload {
     [CmdletBinding()]
     param (
@@ -1530,7 +1554,7 @@ function Invoke-DATContentDownload {
             while (-not $DownloadProcess.HasExited) {
                 # Check for abort
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                if ($abortReg.RunningState -eq 'Aborted') {
+                if (Test-DATBuildAbortRequested -State $abortReg.RunningState) {
                     Write-DATLogEntry -Value "[CURL] Abort detected -- killing curl process" -Severity 2
                     try { $DownloadProcess.Kill() } catch { Stop-Process -Id $DownloadProcess.Id -Force -ErrorAction SilentlyContinue }
                     return
@@ -1816,7 +1840,7 @@ function Invoke-DATContentDownload {
                         # Check for abort
                         if ($lastRegistryUpdate.ElapsedMilliseconds -ge 500) {
                             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                            if ($abortReg.RunningState -eq 'Aborted') {
+                            if (Test-DATBuildAbortRequested -State $abortReg.RunningState) {
                                 Write-DATLogEntry -Value "[HttpClient] Abort detected -- cancelling download" -Severity 2
                                 return
                             }
@@ -2684,6 +2708,17 @@ function Invoke-DATDriverFilePackaging {
         $customInfCount = @(Get-ChildItem -Path $customDriverDest -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue).Count
         $customFileCount = @(Get-ChildItem -Path $customDriverDest -Recurse -File -ErrorAction SilentlyContinue).Count
         Write-DATLogEntry -Value "[$OEM] Custom drivers injected: $customFileCount files ($customInfCount .inf files)" -Severity 1
+    }
+
+    # Security checks before anything is packaged: a Defender scan of everything extracted (a threat
+    # deletes the download and throws, stopping this item) and a CVE check of the drivers, whose
+    # outcome Start-DATModelProcessing reads to hold the package from distribution. Every OEM, the UI
+    # and headless builds all extract through here. A Driver Pack Explorer read builds nothing.
+    if (-not $global:DATDriverPackExplorerRun) {
+        if (Wait-DATBuildPause -Checkpoint "security checks for $OEM $Model") { throw "Build aborted while paused before the security checks for $OEM $Model" }
+        $securityDownloads = @(@($FilePath) + @($SupplementalFilePaths) | Where-Object { -not [string]::IsNullOrEmpty($_) })
+        $null = Invoke-DATSecurityScanStep -Path $DriverFolder -OEM $OEM -Model $Model -OS $OS -Kind 'Driver' `
+            -DownloadPaths $securityDownloads -WorkDirectory $localWorkDir
     }
 
     # Embed a machine-readable manifest of the package contents (components + INF drivers) so it is
@@ -7291,7 +7326,10 @@ function Start-DATModelProcessing {
         [ValidateRange(1, 24)][int]$ConfigMgrReminderIntervalHours = 4,
         # Dell BIOS packages: keep a custom boot logo (Preserve, /keeplogo) or put the Dell logo
         # back (Restore, /DellLogo) when the update is flashed. None adds no switch (issue #990).
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # Security scanning settings for this build only (Build Wizard, or a headless BuildConfig
+        # Security block); anything not given uses the saved settings. See Get-DATSecuritySettings.
+        [hashtable]$SecurityOverride
     )
     $global:ScriptDirectory = $ScriptDirectory
     $global:LogDirectory = Join-Path $ScriptDirectory "Logs"
@@ -7596,6 +7634,14 @@ function Start-DATModelProcessing {
     Set-DATRegistryValue -Name 'BuildPaused' -Value 0 -Type DWord
     Set-DATRegistryValue -Name 'BuildPauseReason' -Value '' -Type String
 
+    # Security checks: apply this build's settings, report Defender's state and refresh its security
+    # intelligence once, before the first download is scanned.
+    try {
+        Initialize-DATSecurityScan -Override $SecurityOverride
+    } catch {
+        Write-DATLogEntry -Value "[Warning] - Security scanning could not be prepared: $($_.Exception.Message)" -Severity 2
+    }
+
     foreach ($model in $modelList) {
         $currentIndex++
         $oem = $model.OEM
@@ -7632,6 +7678,10 @@ function Start-DATModelProcessing {
         # the model's result -- see Get-DATIncompleteBuildAction.
         $modelIncompleteAction = ''
         $modelWarning = ''
+        # Set when the CVE check holds this model's driver package or BIOS from distribution
+        $modelSecurityHold = $false
+        $thisBiosSecurityReason = ''
+        $thisBiosSecurityHold = $false
 
         # Proactively refresh Intune token before each model to prevent expiry during long builds
         if ($RunningMode -eq 'Intune' -and -not [string]::IsNullOrEmpty($script:IntuneAuthToken)) {
@@ -7913,6 +7963,8 @@ function Start-DATModelProcessing {
                     $verifyRemote = $true
                 }
 
+                # Security results recorded from here on belong to this model's driver package
+                $securityResultStart = @(Get-DATSecurityScanResults).Count
                 $catalogVersion = Invoke-DATOEMDownloadModule -OEM $oem `
                     -Model $modelName `
                     -SystemSKU "$baseboards" `
@@ -7994,6 +8046,53 @@ function Start-DATModelProcessing {
                         Write-DATLogEntry -Value "[$currentIndex/$totalModels] [Warning] - $oem $modelName Latest Drivers build is incomplete ($incompleteSummary). No package is deployed for this model yet, so the partial package is published as v$resolvedPkgVersion; the next run retries the failed components." -Severity 2 -UpdateUI
                         $modelWarning = "driver package published incomplete ($incompleteSummary) -- no earlier package existed to keep"
                     }
+                }
+
+                # CVE hold: a package with a finding at or above the hold level (or KEV-listed) is
+                # built but not distributed. The staged package is moved to <Package path>\Held with its
+                # findings, so it can be reviewed and released, and nothing below publishes it. The
+                # deployed package stays current. Download Only builds nothing to hold.
+                $driverSecurity = @(Get-DATSecurityScanResults -Kind 'Driver' -Skip $securityResultStart)
+                $warnSecurity = @($driverSecurity | Where-Object { $_.Outcome -eq 'Warn' })
+                if ($publishDriverPackage -and $RunningMode -ne 'Download Only' -and @($driverSecurity | Where-Object { $_.Outcome -eq 'Hold' }).Count -gt 0) {
+                    $publishDriverPackage = $false
+                    $modelSecurityHold = $true
+                    $securitySettings = Get-DATSecuritySettings
+                    $holdSummary = Get-DATSecurityHoldSummary -Results $driverSecurity
+                    $holdDetail = Get-DATSecurityHoldSummary -Results $driverSecurity -Detailed
+                    $stagedDir = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel"
+                    $heldDir = Join-Path $PackagePath "Held\$oemPath\$modelPath\$osPkgLabel"
+                    try {
+                        if (Test-Path -LiteralPath $heldDir) { Remove-Item -LiteralPath $heldDir -Recurse -Force -ErrorAction Stop }
+                        New-Item -Path $heldDir -ItemType Directory -Force | Out-Null
+                        if (Test-Path -LiteralPath $stagedDir) {
+                            Get-ChildItem -LiteralPath $stagedDir -Force | Move-Item -Destination $heldDir -Force -ErrorAction Stop
+                            Remove-Item -LiteralPath $stagedDir -Recurse -Force -ErrorAction SilentlyContinue
+                        }
+                        [ordered]@{
+                            oem            = $oem
+                            model          = $modelName
+                            os             = $osPkgLabel
+                            architecture   = $arch
+                            packageVersion = $resolvedPkgVersion
+                            platform       = $RunningMode
+                            heldUtc        = (Get-Date).ToUniversalTime().ToString('o')
+                            results        = $driverSecurity
+                        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $heldDir 'SecurityHold.json') -Encoding UTF8 -Force
+                    } catch {
+                        Write-DATLogEntry -Value "[Security] Could not move the held package to ${heldDir}: $($_.Exception.Message)" -Severity 2
+                    }
+                    $modelFailReason = "Held for security review: $holdDetail. The package was built but not distributed; it is in $heldDir."
+                    Write-DATLogEntry -Value "[$currentIndex/$totalModels] $oem $modelName driver package v$resolvedPkgVersion held from distribution: $holdDetail. Package kept in $heldDir." -Severity 3
+                    Set-DATRegistryValue -Name "RunningMessage" -Value "Held for security review: $oem $modelName" -Type String
+                    $modelWarning = if ($securitySettings.TeamsFindings) { "driver package held for security review -- $holdDetail" } else { "driver package held for security review -- $holdSummary" }
+                } elseif ($warnSecurity.Count -gt 0) {
+                    $warnFindings = @($warnSecurity | ForEach-Object { @($_.Cve.Findings) } | Where-Object { $_.Outcome -eq 'Warn' })
+                    $warnText = "$(@($warnFindings | ForEach-Object { $_.Id } | Sort-Object -Unique).Count) known vulnerability finding(s) below the hold level"
+                    if ((Get-DATSecuritySettings).TeamsFindings) {
+                        $warnText += ': ' + ((@($warnFindings | ForEach-Object { "$($_.Id) ($($_.Severity))" } | Sort-Object -Unique)) -join ', ')
+                    }
+                    $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $warnText } else { "$modelWarning; $warnText" }
                 }
 
                 # Intune: Create and upload Win32 app after packaging
@@ -8419,6 +8518,8 @@ function Start-DATModelProcessing {
                     $dlDestDir = Join-Path $StoragePath "$oemPath\$modelPath"
                     $dlFileExists = (Test-Path $dlDestDir) -and @(Get-ChildItem -Path $dlDestDir -File -ErrorAction SilentlyContinue).Count -gt 0
                     if ($dlFileExists) { $driverPackageSuccessCount++; $packagesCreated++ }
+                } elseif ($modelSecurityHold) {
+                    # Held for security review: built but not distributed, so not a created package
                 } elseif ((Test-Path $drvWimCheck) -or $script:driverPipelineSuccess) { $driverPackageSuccessCount++; $packagesCreated++ }
                 $script:driverPipelineSuccess = $false
                 # Flush the counter immediately rather than waiting for the end of the model
@@ -8598,8 +8699,33 @@ function Start-DATModelProcessing {
                         }
                     }
 
+                    # Security checks on the BIOS download: a Defender threat deletes it and skips the BIOS
+                    # (Invoke-DATSecurityScanStep throws); a CVE hold skips packaging it and keeps the
+                    # download for review. Only when nothing else already rules the BIOS out.
+                    if (-not [string]::IsNullOrEmpty($biosFilePath) -and -not $fujitsuNotFlashable -and -not $thisBiosLogoUnsupported) {
+                        try {
+                            $biosSecurity = Invoke-DATSecurityScanStep -Path $biosFilePath -OEM $oem -Model $modelName -OS 'BIOS' `
+                                -Kind 'BIOS' -BiosVersion "$($biosEntry.Version)" -DownloadPaths @($biosFilePath)
+                            if ($biosSecurity.Outcome -eq 'Hold' -and $RunningMode -ne 'Download Only') {
+                                $thisBiosSecurityHold = $true
+                                $thisBiosSecurityReason = "Held for security review: $(Get-DATSecurityHoldSummary -Results @($biosSecurity) -Detailed). The BIOS was not packaged; the download is kept in $biosDownloadDir."
+                            } elseif ($biosSecurity.Outcome -eq 'Warn') {
+                                $biosWarnText = 'BIOS has known vulnerability finding(s) below the hold level -- see the log'
+                                $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $biosWarnText } else { "$modelWarning; $biosWarnText" }
+                            }
+                        } catch {
+                            $thisBiosSecurityReason = $_.Exception.Message
+                        }
+                    }
+
                     if ([string]::IsNullOrEmpty($biosFilePath)) {
                         Write-DATLogEntry -Value "[Warning] - BIOS download failed for $oem $modelName -- skipping BIOS" -Severity 2
+                    } elseif ($thisBiosSecurityReason) {
+                        Write-DATLogEntry -Value "[Warning] - $oem $modelName BIOS v$($biosEntry.Version) skipped -- $thisBiosSecurityReason" -Severity 2
+                        Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS skipped (security): $oem $modelName" -Type String
+                        if ($thisBiosSecurityHold) {
+                            $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { 'BIOS held for security review' } else { "$modelWarning; BIOS held for security review" }
+                        }
                     } elseif ($fujitsuNotFlashable) {
                         Write-DATLogEntry -Value "[Warning] - $oem $modelName BIOS v$($biosEntry.Version) cannot be deployed silently from Windows -- $fujitsuNotFlashable. Skipping BIOS; update this model's BIOS with Fujitsu's own tools." -Severity 2
                         Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS skipped (no silent Windows update from Fujitsu): $oem $modelName" -Type String
@@ -8940,6 +9066,7 @@ function Start-DATModelProcessing {
             if ($oem -ne 'Microsoft') {
                 $biosReason = if ($thisBiosNoMatch) { 'No BIOS update found in catalog' }
                               elseif ($thisBiosLogoUnsupported) { $thisBiosLogoUnsupported }
+                              elseif ($thisBiosSecurityReason) { $thisBiosSecurityReason }
                               elseif (-not [string]::IsNullOrEmpty($modelFailReason)) { $modelFailReason }
                               else { 'BIOS package was not created -- see log for details' }
                 $buildFailures.Add([pscustomobject]@{ OEM = $oem; Model = $modelName; PackageType = 'BIOS'; OS = "$os"; Reason = $biosReason })
@@ -8961,6 +9088,7 @@ function Start-DATModelProcessing {
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore -and $modelIncompleteAction -eq 'KeepExisting') { 'Incomplete' }
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore -and $modelIncompleteAction -eq 'PublishPartial') { 'Partial' }
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore) { 'Updated' }
+                     elseif ($modelSecurityHold) { 'Held' }
                      else { 'Failed' }
         # Surface BIOS ships inside the driver package -- reported as not applicable, not failed.
         $biosStatus = if ($modelPackageType -notin @('BIOS', 'All')) { '' }
@@ -8968,6 +9096,7 @@ function Start-DATModelProcessing {
                       elseif ($biosWasSkipped) { 'Current' }
                       elseif ($thisBiosNoMatch) { 'No update' }
                       elseif ($biosPackageSuccessCount -gt $biosSuccessBefore) { 'Updated' }
+                      elseif ($thisBiosSecurityHold) { 'Held' }
                       else { 'Failed' }
         $rowDriverVersion = if (-not [string]::IsNullOrEmpty($modelDriverVersion)) { "$modelDriverVersion" }
                             elseif (-not [string]::IsNullOrEmpty($catalogDriverVersion)) { "$catalogDriverVersion" }
@@ -9006,6 +9135,15 @@ function Start-DATModelProcessing {
         if ($interModelReg.RunningState -eq 'Aborted') {
             Write-DATLogEntry -Value "--- Build aborted by user after model $currentIndex ---" -Severity 2
             return
+        }
+
+        # A Defender threat with the "stop the whole build" policy ends the run here. The remaining
+        # models are not processed; the summary, failures report and notifications below still run.
+        if (Test-DATSecurityStopBuild) {
+            $remaining = $totalModels - $currentIndex
+            Write-DATLogEntry -Value "--- Build stopped after model $currentIndex by the security policy: Microsoft Defender found a threat. $remaining model(s) not processed. ---" -Severity 3
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Build stopped: Microsoft Defender found a threat" -Type String
+            break
         }
     }
 
@@ -9191,6 +9329,7 @@ function ConvertTo-DATBuildStatusLabel {
         # deployed yet -- the partial package was published.
         'Incomplete' { 'No (incomplete build, existing kept)' }
         'Partial'    { 'Yes (incomplete)' }
+        'Held'       { 'No (held for security review)' }
         'Failed'     { 'Failed' }
         'No update'  { 'No update found' }
         'N/A'        { 'N/A' }
@@ -9509,6 +9648,7 @@ function Send-DATTeamsNotification {
             'Current'    { if ($ver) { "$ver (current)" } else { 'Current' } }
             'Incomplete' { if ($ver) { "$ver kept (incomplete build)" } else { 'Incomplete build' } }
             'Partial'    { if ($ver) { "$ver (incomplete)" } else { 'Updated (incomplete)' } }
+            'Held'       { if ($ver) { "$ver held (security review)" } else { 'Held (security review)' } }
             'Failed'     { 'Failed' }
             'No update'  { 'No update found' }
             'N/A'        { 'N/A' }
@@ -9835,8 +9975,18 @@ function Export-DATBuildConfig {
         [bool]$DownloadOnlyExtractContent = $true,
         [bool]$PackageRetentionEnabled = $false,
         [int]$PackageRetentionCount = 0,
-        [bool]$DeleteSourceFolderOnRemoval = $false
+        [bool]$DeleteSourceFolderOnRemoval = $false,
+        # Security scanning settings for the scheduled run; the saved settings when not given. The NVD
+        # API key is never written here -- the run reads it from the registry.
+        [hashtable]$Security
     )
+
+    $securityBlock = [ordered]@{}
+    $securitySource = if ($Security) { ConvertTo-DATSecurityOverride -InputObject $Security } else { @{} }
+    $savedSecurity = Get-DATSecuritySettings -SavedOnly
+    foreach ($k in $script:DATSecurityDefaults.Keys) {
+        $securityBlock[$k] = if ($securitySource.ContainsKey($k)) { $securitySource[$k] } else { $savedSecurity.$k }
+    }
 
     $modelArray = foreach ($m in $Models) {
         $entry = [ordered]@{
@@ -9897,6 +10047,7 @@ function Export-DATBuildConfig {
             RetainCount                 = $PackageRetentionCount
             DeleteSourceFolderOnRemoval = $DeleteSourceFolderOnRemoval
         }
+        Security                   = $securityBlock
         Models                     = @($modelArray)
     }
 
@@ -10017,6 +10168,9 @@ function Import-DATBuildConfig {
         SilentDuringAutopilot     = if ($null -ne $config.SilentDuringAutopilot) { [bool]$config.SilentDuringAutopilot } else { $true }
         WimEngine                 = if ($config.WimEngine) { $config.WimEngine } else { $null }
         CompressionLevel          = if ($config.CompressionLevel) { $config.CompressionLevel } else { $null }
+        # Defender scan and CVE check settings for this run. Only valid names and values are kept;
+        # anything missing (or a config with no Security block) uses the saved settings.
+        Security                  = if ($null -ne $config.Security) { ConvertTo-DATSecurityOverride -InputObject $config.Security } else { $null }
         Models                    = @($models)
         Intune                    = $config.Intune
         ConfigMgr                 = $config.ConfigMgr
@@ -11318,7 +11472,7 @@ function Invoke-DATConcurrentDriverDownload {
         $i = 0
         foreach ($it in $list) {
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-            if ($abortReg.RunningState -eq 'Aborted') { throw "$OEM download aborted by user" }
+            if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "$OEM download aborted by user" }
             $i++
             Set-DATRegistryValue -Name "RunningMessage" -Value "Downloading $OEM driver $i of ${total}: $($it.Name)" -Type String
             Set-DATRegistryValue -Name "BytesTransferred" -Value "$i" -Type String
@@ -11359,7 +11513,7 @@ function Invoke-DATConcurrentDriverDownload {
         try {
             while ($queue.Count -gt 0 -or $activeProcs.Count -gt 0) {
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                if ($abortReg.RunningState -eq 'Aborted') { throw "$OEM download aborted by user" }
+                if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "$OEM download aborted by user" }
 
                 # Fill slots up to the concurrency limit.
                 while ($activeProcs.Count -lt $MaxConcurrency -and $queue.Count -gt 0) {
@@ -11433,7 +11587,7 @@ function Invoke-DATConcurrentDriverDownload {
             Write-DATLogEntry -Value "[$OEM] Retrying $($failedItems.Count) failed download(s) sequentially..." -Severity 2
             foreach ($it in $failedItems) {
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                if ($abortReg.RunningState -eq 'Aborted') { throw "$OEM download aborted by user" }
+                if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "$OEM download aborted by user" }
                 Set-DATRegistryValue -Name "RunningMessage" -Value "Retrying $OEM driver: $($it.Name)" -Type String
                 try {
                     Invoke-DATContentDownload -DownloadURL $it.Url -DownloadDestination $DestinationDirectory
@@ -12555,7 +12709,7 @@ function Invoke-DATDellLatestDriverPackage {
 
     foreach ($dup in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-        if ($abortReg.RunningState -eq 'Aborted') { throw "Dell download aborted by user" }
+        if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "Dell download aborted by user" }
 
         # Already handled as its download landed (Driver Pack Explorer reads only)
         if ($dellEarly.Done.Contains("$($dup.FileName)")) { continue }
@@ -13020,7 +13174,7 @@ function Invoke-DATLenovoLatestDriverPackage {
 
     foreach ($pkg in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-        if ($abortReg.RunningState -eq 'Aborted') { throw "Lenovo download aborted by user" }
+        if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "Lenovo download aborted by user" }
 
         # Already handled as its download landed (Driver Pack Explorer reads only)
         if ($lnvEarly.Done.Contains("$($pkg.FileName)")) { continue }
@@ -14000,7 +14154,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             # ── Step 2: Download SoftPaqs in parallel (separate processes) ────────
             # Check for abort before starting downloads
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-            if ($abortReg.RunningState -eq 'Aborted') { throw "HP download aborted by user" }
+            if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "HP download aborted by user" }
 
             Write-DATLogEntry -Value "[HP] Downloading $totalSoftPaqs SoftPaqs ($HPConcurrentDownloads concurrent processes)..." -Severity 1
             Set-DATRegistryValue -Name "RunningMessage" -Value "Downloading $totalSoftPaqs HP SoftPaqs..." -Type String
@@ -14045,7 +14199,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                 while ($downloadQueue.Count -gt 0 -or $activeProcs.Count -gt 0) {
                     # Check for abort
                     $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                    if ($abortReg.RunningState -eq 'Aborted') {
+                    if (Test-DATBuildAbortRequested -State $abortReg.RunningState) {
                         Write-DATLogEntry -Value "[HP] Abort detected -- killing download processes" -Severity 2
                         throw "HP download aborted by user"
                     }
@@ -14154,7 +14308,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                 $retryFailed = @()
                 foreach ($spId in $failedDownloads) {
                     $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                    if ($abortReg.RunningState -eq 'Aborted') { throw "HP download aborted by user" }
+                    if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "HP download aborted by user" }
 
                     $savePath = Join-Path $HPTempDirectory "SP$spId.exe"
                     # Remove any partial file from the first attempt
@@ -14210,7 +14364,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
 
             # ── Step 3: Extract and copy INF-targeted drivers ─────────────────────
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-            if ($abortReg.RunningState -eq 'Aborted') { throw "HP download aborted by user" }
+            if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "HP download aborted by user" }
 
             Set-DATRegistryValue -Name "RunningMode" -Value "Extracting" -Type String
             Write-DATLogEntry -Value "[HP] Extracting $($successfulIDs.Count) SoftPaqs and copying drivers..." -Severity 1
@@ -14221,7 +14375,7 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
             $hpExtract.Total = $successfulIDs.Count
             foreach ($spId in $successfulIDs) {
                 $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                if ($abortReg.RunningState -eq 'Aborted') { throw "HP download aborted by user" }
+                if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "HP download aborted by user" }
 
                 # Already extracted as its download landed (Driver Pack Explorer reads only)
                 if (-not $hpExtract.Done.Add("$spId")) { continue }
@@ -18416,6 +18570,8 @@ function New-DATIntuneToastScript {
     $scriptContent = @"
 <#
     Driver Automation Tool - Toast Notification Script
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     Update Type : $UpdateType
     Version     : $scriptVersion
     Built       : $buildTimestamp
@@ -19734,6 +19890,8 @@ function New-DATIntuneProgressToastScript {
     $header = @"
 <#
     Driver Automation Tool - Install Progress Notification
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     Update Type : $UpdateType
     Built       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
     Runs in the signed-in user's session through a scheduled task. Shows the progress the SYSTEM
@@ -21191,6 +21349,8 @@ function Set-DATApplicability {
     $scriptContent = @'
 <#
     Driver Automation Tool - Requirement Script
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     OEM: {0}
     Model: {1}
     OS: {2}
@@ -21473,6 +21633,8 @@ $pendingRebootGuard
     $scriptContent = @'
 <#
     Driver Automation Tool - Detection Script
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     OEM: {0}
     Model: {1}
     OS: {2}
@@ -24314,7 +24476,7 @@ function Get-DATDriverCatalogRequest {
     .DESCRIPTION
         The cache file is named after the rows asked for. Otherwise a client upgraded from one that
         asked for fewer would serve that catalog from its 24-hour cache, without the new rows.
-        LegacyCacheFileName is the file releases before 10.4.0 cached the catalog in, without the
+        LegacyCacheFileName is the file releases before 10.5.0 cached the catalog in, without the
         reference rows. Get-DATDriverCatalog falls back to it only when the API is unreachable and
         there is no new cache yet, and removes it after the first successful download.
     #>
@@ -24342,7 +24504,7 @@ function Get-DATDriverCatalog {
     $catalogRequest = Get-DATDriverCatalogRequest
     $catalogURL = $catalogRequest.Url
     $cachePath = Join-Path $global:TempDirectory $catalogRequest.CacheFileName
-    # Cached by a release before 10.4.0, without the reference rows (see Get-DATDriverCatalogRequest)
+    # Cached by a release before 10.5.0, without the reference rows (see Get-DATDriverCatalogRequest)
     $legacyCachePath = Join-Path $global:TempDirectory $catalogRequest.LegacyCacheFileName
 
     # Check if cached file is fresh (less than 24 hours old) to avoid unnecessary downloads
@@ -29160,3 +29322,1340 @@ function Read-DATConfigMgrDriverPackage {
 }
 
 #endregion Driver Pack Explorer
+
+#region Security Scanning
+
+# Checks run on downloaded content before it is packaged: a Microsoft Defender scan of the download
+# and everything extracted from it, and a check of driver and BIOS versions against published
+# vulnerabilities (CVEs). See docs/BuildWizardProposal.md section 6 for the design.
+#
+# Settings live in the registry under $global:RegPath with a 'Security' prefix. A build can override
+# them for that run only (Start-DATModelProcessing -SecurityOverride): the Build Wizard does this, and
+# so does a headless build whose BuildConfig carries a Security block.
+
+$script:DATSecurityDefaults = [ordered]@{
+    DefenderScanEnabled          = $true
+    DefenderUpdateSignatures     = $true
+    DefenderMaxSignatureAgeHours = 24
+    DefenderThreatAction         = 'StopItem'
+    CveCheckEnabled              = $true
+    CveSourceOem                 = $true
+    CveSourceNvd                 = $true
+    CveSourceKev                 = $true
+    CveWarnSeverity              = 'Medium'
+    CveHoldSeverity              = 'Never'
+    CveHoldOnKev                 = $false
+    ReportEnabled                = $true
+    TeamsFindings                = $false
+}
+
+# Allowed values for the settings that are not switches
+$script:DATSecurityChoices = @{
+    DefenderThreatAction = @('StopItem', 'StopBuild')
+    CveWarnSeverity      = @('Low', 'Medium', 'High', 'Critical')
+    CveHoldSeverity      = @('Medium', 'High', 'Critical', 'Never')
+}
+
+# Ranks used to compare severities. Unknown is a finding with no score and no vendor rating.
+$script:DATSeverityRank = @{ None = 0; Unknown = 0; Low = 1; Medium = 2; High = 3; Critical = 4; Never = 99 }
+
+# Override for the current build (set by Start-DATModelProcessing), results for the current build,
+# and the flag a threat sets when the policy is to stop the whole build.
+$script:DATSecuritySettingsOverride = $null
+$script:DATSecurityResults = [System.Collections.Generic.List[object]]::new()
+$script:DATSecurityStopBuild = $false
+
+# Links an INF driver to its NVD CPE product, for the direct NVD lookup used when the DAT advisory
+# feed is not available. An entry matches an INF whose Class matches Class and whose Provider matches
+# Provider or whose hardware IDs carry one of VendorIds. Transform converts the INF DriverVer into the
+# version NVD records use; a converted version gives Medium confidence (warn, hold only if KEV-listed).
+# Product names were checked against the NVD CPE dictionary and recent CVE records. The backend feed
+# carries the maintained table; this list covers the most common driver families until it is live.
+$script:DATCveProductMap = @(
+    @{ Name = 'Intel Graphics Driver'; Cpe = 'cpe:2.3:a:intel:graphics_driver'; Class = '^Display$'; Provider = '^Intel'; VendorIds = @('VEN_8086'); Transform = 'None'; Confidence = 'High' },
+    @{ Name = 'Intel Graphics Drivers'; Cpe = 'cpe:2.3:a:intel:graphics_drivers'; Class = '^Display$'; Provider = '^Intel'; VendorIds = @('VEN_8086'); Transform = 'None'; Confidence = 'High' },
+    @{ Name = 'NVIDIA GPU Display Driver'; Cpe = 'cpe:2.3:a:nvidia:gpu_display_driver'; Class = '^Display$'; Provider = '^NVIDIA'; VendorIds = @('VEN_10DE'); Transform = 'NvidiaInf'; Confidence = 'Medium' }
+)
+
+$script:DATNvdLastRequest = [datetime]::MinValue
+
+function ConvertTo-DATSecurityBool {
+    # Settings arrive as registry DWORDs, JSON booleans or strings; returns $null when not a switch value
+    param ($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [bool]) { return $Value }
+    $text = "$Value".Trim()
+    if ($text -in @('1', 'true', 'True', 'TRUE', 'yes', 'on')) { return $true }
+    if ($text -in @('0', 'false', 'False', 'FALSE', 'no', 'off')) { return $false }
+    return $null
+}
+
+function ConvertTo-DATSecuritySettingValue {
+    # Normalises one setting to its type, or returns $null when the value is not valid for it
+    param (
+        [Parameter(Mandatory)][string]$Name,
+        $Value
+    )
+    if ($null -eq $Value) { return $null }
+    $default = $script:DATSecurityDefaults[$Name]
+    if ($default -is [bool]) { return (ConvertTo-DATSecurityBool -Value $Value) }
+    if ($default -is [int]) {
+        $n = 0
+        if ([int]::TryParse("$Value", [ref]$n) -and $n -ge 1 -and $n -le 720) { return $n }
+        return $null
+    }
+    $choices = $script:DATSecurityChoices[$Name]
+    if ($choices) {
+        $match = @($choices | Where-Object { $_ -eq "$Value".Trim() })
+        if ($match.Count -gt 0) { return $match[0] }
+        return $null
+    }
+    return "$Value"
+}
+
+function ConvertTo-DATSecurityOverride {
+    <#
+    .SYNOPSIS
+        Turns a Security block (a BuildConfig object or a hashtable) into a hashtable of valid settings.
+    .DESCRIPTION
+        Unknown names and invalid values are left out, so a hand-edited build config cannot switch a
+        check off by mistake: anything not given falls back to the saved settings.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param ($InputObject)
+
+    $result = @{}
+    if ($null -eq $InputObject) { return $result }
+    $pairs = if ($InputObject -is [System.Collections.IDictionary]) {
+        foreach ($k in $InputObject.Keys) { [pscustomobject]@{ Name = "$k"; Value = $InputObject[$k] } }
+    } else {
+        foreach ($p in $InputObject.PSObject.Properties) { [pscustomobject]@{ Name = $p.Name; Value = $p.Value } }
+    }
+    foreach ($pair in $pairs) {
+        $key = @($script:DATSecurityDefaults.Keys | Where-Object { $_ -eq $pair.Name })
+        if ($key.Count -eq 0) { continue }
+        $value = ConvertTo-DATSecuritySettingValue -Name $key[0] -Value $pair.Value
+        if ($null -ne $value) { $result[$key[0]] = $value }
+    }
+    return $result
+}
+
+function Get-DATSecuritySettings {
+    <#
+    .SYNOPSIS
+        Returns the security scanning settings in effect: defaults, then the saved registry values,
+        then the override for the current build.
+    .PARAMETER SavedOnly
+        Ignores the build override and returns only what is saved (used by Settings and the export).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param ([switch]$SavedOnly)
+
+    $settings = [ordered]@{}
+    foreach ($k in $script:DATSecurityDefaults.Keys) { $settings[$k] = $script:DATSecurityDefaults[$k] }
+
+    $reg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    if ($reg) {
+        foreach ($k in @($settings.Keys)) {
+            $prop = $reg.PSObject.Properties["Security$k"]
+            if ($null -eq $prop) { continue }
+            $value = ConvertTo-DATSecuritySettingValue -Name $k -Value $prop.Value
+            if ($null -ne $value) { $settings[$k] = $value }
+        }
+    }
+
+    if (-not $SavedOnly -and $script:DATSecuritySettingsOverride -is [hashtable]) {
+        foreach ($k in $script:DATSecuritySettingsOverride.Keys) {
+            if ($settings.Contains($k)) { $settings[$k] = $script:DATSecuritySettingsOverride[$k] }
+        }
+    }
+
+    $settings['NvdApiKeySet'] = ($reg -and -not [string]::IsNullOrEmpty([string]$reg.SecurityNvdApiKey))
+    return [pscustomobject]$settings
+}
+
+function Set-DATSecuritySettings {
+    <#
+    .SYNOPSIS
+        Saves security scanning settings to the registry. Only the names given are changed.
+    .PARAMETER Settings
+        Hashtable of setting names (as in Get-DATSecuritySettings) and values.
+    .PARAMETER NvdApiKey
+        NVD API key, stored DPAPI-encrypted. An empty string removes the stored key.
+    #>
+    [CmdletBinding()]
+    param (
+        [hashtable]$Settings = @{},
+        [AllowEmptyString()][AllowNull()][string]$NvdApiKey
+    )
+
+    $valid = ConvertTo-DATSecurityOverride -InputObject $Settings
+    foreach ($k in $valid.Keys) {
+        $value = $valid[$k]
+        if ($value -is [bool]) {
+            Set-DATRegistryValue -Name "Security$k" -Value ([int]$value) -Type DWord
+        } elseif ($value -is [int]) {
+            Set-DATRegistryValue -Name "Security$k" -Value $value -Type DWord
+        } else {
+            Set-DATRegistryValue -Name "Security$k" -Value "$value" -Type String
+        }
+    }
+    foreach ($k in $Settings.Keys) {
+        if (-not $valid.ContainsKey("$k")) {
+            Write-DATLogEntry -Value "[Security] Setting '$k' was not saved: the name or value is not valid" -Severity 2
+        }
+    }
+
+    if ($PSBoundParameters.ContainsKey('NvdApiKey')) {
+        if ([string]::IsNullOrWhiteSpace($NvdApiKey)) {
+            Remove-ItemProperty -Path $global:RegPath -Name 'SecurityNvdApiKey' -ErrorAction SilentlyContinue
+        } else {
+            $secure = ConvertTo-SecureString -String $NvdApiKey.Trim() -AsPlainText -Force
+            Set-DATRegistryValue -Name 'SecurityNvdApiKey' -Value (ConvertFrom-SecureString -SecureString $secure) -Type String
+        }
+    }
+}
+
+function Get-DATNvdApiKey {
+    # Decrypts the stored NVD API key; returns '' when none is stored or it cannot be decrypted (a key
+    # saved by another account, such as a UI user's key read by a SYSTEM scheduled task)
+    $blob = (Get-ItemProperty -Path $global:RegPath -Name 'SecurityNvdApiKey' -ErrorAction SilentlyContinue).SecurityNvdApiKey
+    if ([string]::IsNullOrEmpty($blob)) { return '' }
+    try {
+        $ss = ConvertTo-SecureString -String $blob -ErrorAction Stop
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)
+        try { return [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
+        finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    } catch {
+        Write-DATLogEntry -Value "[Security] The stored NVD API key could not be decrypted by this account -- NVD is queried without a key (slower)" -Severity 2
+        return ''
+    }
+}
+
+function Get-DATSecurityDataDirectory {
+    # Cache for advisory data (DAT feed, NVD, CISA KEV); kept outside Temp so it survives temp cleanup
+    $dir = Join-Path $global:ScriptDirectory 'Data\Security'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+    return $dir
+}
+
+#region Security -- Microsoft Defender
+
+function Get-DATDefenderCommandPath {
+    <#
+    .SYNOPSIS
+        Returns the newest MpCmdRun.exe: the platform folder under ProgramData first, then Program Files.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $platformRoot = Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform'
+    if (Test-Path -LiteralPath $platformRoot) {
+        $folders = @(Get-ChildItem -LiteralPath $platformRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $v = $null
+            # Folder names are versions, some with a suffix such as 4.18.25070.5-0
+            if ([version]::TryParse(($_.Name -replace '-.*$', ''), [ref]$v)) { [pscustomobject]@{ Version = $v; Path = $_.FullName } }
+        } | Sort-Object -Property Version -Descending)
+        foreach ($f in $folders) {
+            $exe = Join-Path $f.Path 'MpCmdRun.exe'
+            if (Test-Path -LiteralPath $exe) { return $exe }
+        }
+    }
+    $fallback = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+    if (Test-Path -LiteralPath $fallback) { return $fallback }
+    return ''
+}
+
+function Get-DATDefenderStatus {
+    <#
+    .SYNOPSIS
+        Reports whether Microsoft Defender Antivirus can scan on this machine, its running mode and the
+        age of its security intelligence.
+    .DESCRIPTION
+        Active (Normal) and passive modes (Passive Mode, EDR Block Mode, SxS Passive Mode) all scan
+        files on demand and report detections; passive mode only stops Defender remediating them,
+        which this tool never asks for. Disabled, missing or a stopped service means no scan.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param ()
+
+    $status = [ordered]@{
+        Available            = $false
+        CommandPath          = Get-DATDefenderCommandPath
+        RunningMode          = 'Unknown'
+        SignatureVersion     = ''
+        SignatureLastUpdated = $null
+        SignatureAgeHours    = $null
+        Message              = ''
+    }
+
+    $mp = $null
+    if (Get-Command -Name 'Get-MpComputerStatus' -ErrorAction SilentlyContinue) {
+        try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { $status.Message = "Get-MpComputerStatus failed: $($_.Exception.Message)" }
+    }
+    if ($mp) {
+        if (-not [string]::IsNullOrEmpty([string]$mp.AMRunningMode)) { $status.RunningMode = [string]$mp.AMRunningMode }
+        $status.SignatureVersion = [string]$mp.AntivirusSignatureVersion
+        if ($mp.AntivirusSignatureLastUpdated) {
+            $status.SignatureLastUpdated = [datetime]$mp.AntivirusSignatureLastUpdated
+            $status.SignatureAgeHours = [math]::Round(((Get-Date) - $status.SignatureLastUpdated).TotalHours, 1)
+        }
+    }
+
+    if ([string]::IsNullOrEmpty($status.CommandPath)) {
+        $status.Message = 'Microsoft Defender Antivirus is not installed (MpCmdRun.exe not found)'
+    } elseif ($mp -and $mp.AMServiceEnabled -eq $false) {
+        $status.Message = 'The Microsoft Defender Antivirus service is not running'
+    } elseif ($status.RunningMode -match 'Not running|Disabled') {
+        $status.Message = "Microsoft Defender Antivirus is $($status.RunningMode)"
+    } else {
+        $status.Available = $true
+        if ([string]::IsNullOrEmpty($status.Message)) { $status.Message = "Microsoft Defender Antivirus: $($status.RunningMode)" }
+    }
+    return [pscustomobject]$status
+}
+
+function Invoke-DATDefenderProcess {
+    # Runs MpCmdRun.exe hidden as an external process (like DISM) and returns its exit code and output
+    param (
+        [Parameter(Mandatory)][string]$CommandPath,
+        [Parameter(Mandatory)][string]$Arguments,
+        [int]$TimeoutMinutes = 120
+    )
+    $token = [System.IO.Path]::GetRandomFileName()
+    $stdout = Join-Path ([System.IO.Path]::GetTempPath()) "DAT_mpcmdrun_$token.out"
+    $stderr = Join-Path ([System.IO.Path]::GetTempPath()) "DAT_mpcmdrun_$token.err"
+    try {
+        $proc = Start-Process -FilePath $CommandPath -ArgumentList $Arguments -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ErrorAction Stop
+        # Reading the handle now keeps ExitCode available after the process exits (PowerShell 5.1)
+        $null = $proc.Handle
+        $timedOut = -not $proc.WaitForExit($TimeoutMinutes * 60000)
+        if ($timedOut) {
+            try { $proc.Kill() } catch { }
+        }
+        return [pscustomobject]@{
+            ExitCode = if ($timedOut) { -1 } else { [int]$proc.ExitCode }
+            TimedOut = $timedOut
+            Output   = ([string](Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue)) + ([string](Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue))
+        }
+    } finally {
+        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function ConvertFrom-DATDefenderScanOutput {
+    <#
+    .SYNOPSIS
+        Reads the MpCmdRun custom scan output: the threats listed (name and affected files) and any
+        error HRESULT. Exit code 2 means a threat or a scan error, so the output decides which.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$Output = '',
+        [int]$ExitCode = 0
+    )
+
+    $threats = [System.Collections.Generic.List[object]]::new()
+    $current = $null
+    $reportedCount = 0
+    $noThreats = $false
+    $errorCode = ''
+    foreach ($line in ($Output -split "`r?`n")) {
+        if ($line -match 'found no threats') { $noThreats = $true; continue }
+        if ($line -match 'found (\d+) threats?') { $reportedCount = [int]$Matches[1]; continue }
+        if ($line -match '^\s*Threat\s*:\s*(.+?)\s*$') {
+            $current = [pscustomobject]@{ Name = $Matches[1]; Resources = [System.Collections.Generic.List[string]]::new() }
+            $threats.Add($current)
+            continue
+        }
+        if ($null -ne $current -and $line -match '^\s*(file|containerfile|process|regkey|regkeyvalue)\s*:\s*(.+?)\s*$') {
+            $current.Resources.Add($Matches[2])
+            continue
+        }
+        if ($line -match 'hr\s*=\s*(0x[0-9A-Fa-f]{8})') { $errorCode = $Matches[1] }
+    }
+
+    $status = if ($threats.Count -gt 0 -or $reportedCount -gt 0) { 'ThreatFound' }
+              elseif ($ExitCode -eq 0) { 'Clean' }
+              elseif ($noThreats -and [string]::IsNullOrEmpty($errorCode)) { 'Clean' }
+              else { 'Error' }
+    return [pscustomobject]@{
+        Status      = $status
+        ThreatCount = if ($reportedCount -gt $threats.Count) { $reportedCount } else { $threats.Count }
+        Threats     = @($threats)
+        ErrorCode   = $errorCode
+    }
+}
+
+function Invoke-DATDefenderSignatureUpdate {
+    <#
+    .SYNOPSIS
+        Updates Defender security intelligence when it is older than MaxAgeHours. Returns $true when
+        intelligence is current (or was updated), $false when it is stale and the update failed.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([int]$MaxAgeHours = 24)
+
+    $status = Get-DATDefenderStatus
+    if (-not $status.Available) { return $false }
+    if ($null -ne $status.SignatureAgeHours -and $status.SignatureAgeHours -le $MaxAgeHours) {
+        Write-DATLogEntry -Value "[Security] Defender security intelligence $($status.SignatureVersion) is $($status.SignatureAgeHours) hour(s) old -- no update needed" -Severity 1
+        return $true
+    }
+    Write-DATLogEntry -Value "[Security] Defender security intelligence is older than $MaxAgeHours hour(s) -- updating" -Severity 1
+    Set-DATRegistryValue -Name 'RunningMessage' -Value 'Updating Microsoft Defender security intelligence...' -Type String
+    $result = Invoke-DATDefenderProcess -CommandPath $status.CommandPath -Arguments '-SignatureUpdate' -TimeoutMinutes 15
+    if ($result.ExitCode -eq 0) {
+        $after = Get-DATDefenderStatus
+        Write-DATLogEntry -Value "[Security] Defender security intelligence updated to $($after.SignatureVersion)" -Severity 1
+        return $true
+    }
+    Write-DATLogEntry -Value "[Security] Defender security intelligence update failed (exit code $($result.ExitCode)) -- scanning with the intelligence already installed" -Severity 2
+    return $false
+}
+
+function Invoke-DATDefenderScan {
+    <#
+    .SYNOPSIS
+        Scans a file or folder with Microsoft Defender and reports what it found without remediating.
+    .DESCRIPTION
+        Runs MpCmdRun.exe -Scan -ScanType 3 -File <path> -DisableRemediation. With -DisableRemediation
+        Defender ignores exclusions, scans inside archives, takes no action and lists detections in its
+        output, so the build decides what to do. A scan error is retried once; it is reported as Error,
+        never as a threat. Status is Clean, ThreatFound, Error or Skipped (Defender unavailable).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [int]$TimeoutMinutes = 120
+    )
+
+    $started = Get-Date
+    $status = Get-DATDefenderStatus
+    if (-not $status.Available) {
+        return [pscustomobject]@{ Status = 'Skipped'; ThreatCount = 0; Threats = @(); ExitCode = $null; Message = $status.Message; DurationSeconds = 0 }
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ Status = 'Error'; ThreatCount = 0; Threats = @(); ExitCode = $null; Message = "Path not found: $Path"; DurationSeconds = 0 }
+    }
+
+    # A trailing backslash would escape the closing quote
+    $target = $Path.TrimEnd('\')
+    $arguments = "-Scan -ScanType 3 -File `"$target`" -DisableRemediation"
+    $parsed = $null
+    $run = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $run = Invoke-DATDefenderProcess -CommandPath $status.CommandPath -Arguments $arguments -TimeoutMinutes $TimeoutMinutes
+        $parsed = ConvertFrom-DATDefenderScanOutput -Output $run.Output -ExitCode $run.ExitCode
+        if ($parsed.Status -ne 'Error' -or $run.TimedOut) { break }
+        Write-DATLogEntry -Value "[Security] Defender scan returned an error (exit code $($run.ExitCode) $($parsed.ErrorCode)) -- retrying once" -Severity 2
+        Start-Sleep -Seconds 10
+    }
+
+    $message = switch ($parsed.Status) {
+        'Clean'       { 'No threats found' }
+        'ThreatFound' { "$($parsed.ThreatCount) threat(s) found: " + (($parsed.Threats | ForEach-Object { $_.Name }) -join ', ') }
+        default       { if ($run.TimedOut) { "Scan did not finish within $TimeoutMinutes minute(s)" } else { "Scan error (exit code $($run.ExitCode) $($parsed.ErrorCode))".Trim() } }
+    }
+    return [pscustomobject]@{
+        Status          = $parsed.Status
+        ThreatCount     = $parsed.ThreatCount
+        Threats         = $parsed.Threats
+        ExitCode        = $run.ExitCode
+        Message         = $message
+        DurationSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds)
+    }
+}
+
+#endregion Security -- Microsoft Defender
+
+#region Security -- CVE check
+
+function Get-DATCvssSeverity {
+    <#
+    .SYNOPSIS
+        Maps a CVSS base score to its severity band (CVSS specification): Low 0.1-3.9, Medium 4.0-6.9,
+        High 7.0-8.9, Critical 9.0-10.0. 0 or no score is None.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ([double]$Score)
+    if ($Score -ge 9.0) { return 'Critical' }
+    if ($Score -ge 7.0) { return 'High' }
+    if ($Score -ge 4.0) { return 'Medium' }
+    if ($Score -gt 0) { return 'Low' }
+    return 'None'
+}
+
+function Compare-DATDriverVersion {
+    <#
+    .SYNOPSIS
+        Compares two dotted versions numerically, part by part (missing parts count as 0).
+        Returns -1, 0 or 1, or $null when either version is not numeric.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowEmptyString()][string]$Version,
+        [AllowEmptyString()][string]$Reference
+    )
+    if ([string]::IsNullOrWhiteSpace($Version) -or [string]::IsNullOrWhiteSpace($Reference)) { return $null }
+    $a = @($Version.Trim() -split '\.')
+    $b = @($Reference.Trim() -split '\.')
+    foreach ($part in ($a + $b)) { if ($part -notmatch '^\d{1,18}$') { return $null } }
+    $count = [math]::Max($a.Count, $b.Count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $x = if ($i -lt $a.Count) { [int64]$a[$i] } else { 0 }
+        $y = if ($i -lt $b.Count) { [int64]$b[$i] } else { 0 }
+        if ($x -lt $y) { return -1 }
+        if ($x -gt $y) { return 1 }
+    }
+    return 0
+}
+
+function ConvertTo-DATProductVersion {
+    <#
+    .SYNOPSIS
+        Converts an INF DriverVer version into the version an advisory uses for that product.
+    .DESCRIPTION
+        None: unchanged. NvidiaInf: NVIDIA's INF version 32.0.15.6094 is product version 560.94 (the
+        last five digits of the third and fourth parts). Returns '' when the version cannot be converted.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$Version,
+        [AllowEmptyString()][string]$Transform = 'None'
+    )
+    if ([string]::IsNullOrWhiteSpace($Version)) { return '' }
+    switch ($Transform) {
+        'NvidiaInf' {
+            $parts = @($Version.Trim() -split '\.')
+            if ($parts.Count -ne 4 -or $parts[2] -notmatch '^\d+$' -or $parts[3] -notmatch '^\d{1,4}$') { return '' }
+            $digits = $parts[2] + $parts[3].PadLeft(4, '0')
+            if ($digits.Length -lt 5) { return '' }
+            $digits = $digits.Substring($digits.Length - 5)
+            return ('{0}.{1}' -f [int]$digits.Substring(0, 3), $digits.Substring(3))
+        }
+        default { return $Version.Trim() }
+    }
+}
+
+function Test-DATVersionInRange {
+    <#
+    .SYNOPSIS
+        Tests a version against an advisory range (StartIncluding, StartExcluding, EndIncluding,
+        EndExcluding). Returns $true or $false, or $null when the versions cannot be compared.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowEmptyString()][string]$Version,
+        [Parameter(Mandatory)]$Range
+    )
+    $bounds = @(
+        @{ Value = [string]$Range.StartIncluding; Test = { param($c) $c -ge 0 } },
+        @{ Value = [string]$Range.StartExcluding; Test = { param($c) $c -gt 0 } },
+        @{ Value = [string]$Range.EndIncluding;   Test = { param($c) $c -le 0 } },
+        @{ Value = [string]$Range.EndExcluding;   Test = { param($c) $c -lt 0 } }
+    )
+    foreach ($b in $bounds) {
+        if ([string]::IsNullOrWhiteSpace($b.Value)) { continue }
+        $c = Compare-DATDriverVersion -Version $Version -Reference $b.Value
+        if ($null -eq $c) { return $null }
+        if (-not (& $b.Test $c)) { return $false }
+    }
+    # Inside every bound given (a range with no bounds covers every version)
+    return $true
+}
+
+function Get-DATDriverInventory {
+    <#
+    .SYNOPSIS
+        Lists the drivers in an extracted package: one entry per INF with its Provider, Class, DriverVer
+        and the PCI/HDAUDIO vendor IDs it binds to. %token% values are resolved from [Strings].
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param ([Parameter(Mandatory)][string]$Path)
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return @() }
+    $root = (Get-Item -LiteralPath $Path).FullName.TrimEnd('\')
+    foreach ($inf in @(Get-ChildItem -LiteralPath $Path -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)) {
+        $text = $null
+        try { $text = Get-Content -LiteralPath $inf.FullName -Raw -ErrorAction Stop } catch { continue }
+        if ([string]::IsNullOrEmpty($text)) { continue }
+
+        $strings = @{}
+        $section = ''
+        $class = ''; $provider = ''; $version = ''; $date = ''
+        foreach ($line in ($text -split "`r?`n")) {
+            $clean = ($line -replace ';.*$', '').Trim()
+            if ($clean -match '^\[(.+)\]$') { $section = $Matches[1].Trim().ToLowerInvariant(); continue }
+            if ($section -eq 'version') {
+                if ($clean -match '^Class\s*=\s*(.+)$') { $class = $Matches[1].Trim().Trim('"') }
+                elseif ($clean -match '^Provider\s*=\s*(.+)$') { $provider = $Matches[1].Trim().Trim('"') }
+                elseif ($clean -match '^DriverVer\s*=\s*(.+)$') {
+                    $parts = $Matches[1] -split ','
+                    $date = $parts[0].Trim()
+                    if ($parts.Count -gt 1) { $version = $parts[1].Trim() }
+                }
+            } elseif ($section -eq 'strings' -and $clean -match '^([^=]+?)\s*=\s*"?(.*?)"?$') {
+                $strings[$Matches[1].Trim()] = $Matches[2]
+            }
+        }
+        if ($provider -match '^%(.+)%$' -and $strings.ContainsKey($Matches[1])) { $provider = $strings[$Matches[1]] }
+        if ($class -match '^%(.+)%$' -and $strings.ContainsKey($Matches[1])) { $class = $strings[$Matches[1]] }
+
+        $vendorIds = @([regex]::Matches($text, '(?i)\\(?:VEN|FUNC_[0-9A-F]{2}&VEN)_([0-9A-F]{4})') |
+            ForEach-Object { 'VEN_' + $_.Groups[1].Value.ToUpperInvariant() } | Sort-Object -Unique)
+
+        $rel = $inf.FullName
+        if ($rel.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { $rel = $rel.Substring($root.Length).TrimStart('\') }
+        $items.Add([pscustomobject]@{
+            Inf       = $inf.Name
+            Path      = $rel
+            Provider  = $provider
+            Class     = $class
+            Version   = $version
+            Date      = $date
+            VendorIds = $vendorIds
+        })
+    }
+    return $items.ToArray()
+}
+
+function Test-DATAdvisoryComponentMatch {
+    # True when an inventory item is the component an advisory (or product map entry) describes
+    param (
+        [Parameter(Mandatory)]$Item,
+        [Parameter(Mandatory)]$Match
+    )
+    $classPattern = [string]$Match.Class
+    $providerPattern = [string]$Match.Provider
+    $infPattern = [string]$Match.Inf
+    if (-not [string]::IsNullOrEmpty($classPattern) -and "$($Item.Class)" -notmatch $classPattern) { return $false }
+    if (-not [string]::IsNullOrEmpty($infPattern) -and "$($Item.Inf)" -notmatch $infPattern) { return $false }
+    $byProvider = -not [string]::IsNullOrEmpty($providerPattern) -and "$($Item.Provider)" -match $providerPattern
+    $byVendor = $false
+    foreach ($v in @($Match.VendorIds)) { if ($v -and @($Item.VendorIds) -contains $v) { $byVendor = $true; break } }
+    if ([string]::IsNullOrEmpty($providerPattern) -and @($Match.VendorIds | Where-Object { $_ }).Count -eq 0) { return $true }
+    return ($byProvider -or $byVendor)
+}
+
+function Invoke-DATSecurityWebRequest {
+    # GET a JSON document through the configured proxy
+    param (
+        [Parameter(Mandatory)][string]$Uri,
+        [hashtable]$Headers = @{},
+        [int]$TimeoutSec = 120
+    )
+    $proxy = Get-DATWebRequestProxy
+    return Invoke-RestMethod -Uri $Uri -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop @proxy
+}
+
+function Get-DATCachedSecurityData {
+    <#
+    .SYNOPSIS
+        Returns cached advisory data when it is younger than MaxAgeHours, else runs Fetch and caches the
+        result. When the fetch fails, the last cached copy is used whatever its age, so a build keeps
+        working offline. Returns $null when there is neither.
+    #>
+    param (
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][scriptblock]$Fetch,
+        [int]$MaxAgeHours = 24
+    )
+    $file = Join-Path (Get-DATSecurityDataDirectory) "$Name.json"
+    $cached = $null
+    if (Test-Path -LiteralPath $file) {
+        try { $cached = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $cached = $null }
+    }
+    if ($cached -and $cached.FetchedUtc) {
+        $age = ((Get-Date).ToUniversalTime() - ([datetime]$cached.FetchedUtc).ToUniversalTime()).TotalHours
+        if ($age -lt $MaxAgeHours) { return $cached.Data }
+    }
+    try {
+        # @() keeps a one-item result an array; the cache always holds a list
+        $data = @(& $Fetch)
+        $wrapper = [ordered]@{ FetchedUtc = (Get-Date).ToUniversalTime().ToString('o'); Data = $data }
+        $wrapper | ConvertTo-Json -Depth 12 -Compress | Set-Content -LiteralPath $file -Encoding UTF8 -Force
+        return ((Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).Data)
+    } catch {
+        if ($cached) {
+            Write-DATLogEntry -Value "[Security] Could not refresh $Name ($($_.Exception.Message)) -- using the copy from $($cached.FetchedUtc)" -Severity 2
+            return $cached.Data
+        }
+        Write-DATLogEntry -Value "[Security] Could not download $Name and no cached copy exists: $($_.Exception.Message)" -Severity 2
+        return $null
+    }
+}
+
+function Get-DATKevCatalog {
+    <#
+    .SYNOPSIS
+        Returns the CVE IDs in CISA's Known Exploited Vulnerabilities catalog, as a case-insensitive set.
+    #>
+    [CmdletBinding()]
+    param ([switch]$Force)
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $maxAge = if ($Force) { 0 } else { 24 }
+    $ids = Get-DATCachedSecurityData -Name 'cisa-kev' -MaxAgeHours $maxAge -Fetch {
+        $kev = Invoke-DATSecurityWebRequest -Uri 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+        @($kev.vulnerabilities | ForEach-Object { [string]$_.cveID } | Where-Object { $_ })
+    }
+    foreach ($id in @($ids)) { if ($id) { [void]$set.Add([string]$id) } }
+    return ,$set
+}
+
+function Get-DATCveFeedAdvisories {
+    <#
+    .SYNOPSIS
+        Returns the advisories from the DAT advisory feed (endpoints.cveFeed in DATAPIConfig.json), or
+        $null while that endpoint is not published.
+    .DESCRIPTION
+        The feed is built by the DAT backend from OEM security bulletins, NVD (through the maintained
+        CPE mapping table) and CISA KEV. Each advisory carries Id, Cves, Source (OEM or NVD), Kind
+        (Driver or BIOS), Title, Url, Match (Class, Provider, VendorIds, Inf patterns) and Transform for
+        drivers, Oem and Models for BIOS, Ranges, FixedVersion, Score, CvssVersion, ScoreSource,
+        Severity, Kev, Epss and Confidence.
+    #>
+    [CmdletBinding()]
+    param ([switch]$Force)
+    $config = Get-DATTelemetryConfig
+    if ($null -eq $config -or [string]::IsNullOrEmpty($config.apiBaseUrl)) { return $null }
+    if ($null -eq $config.endpoints -or -not $config.endpoints.PSObject.Properties['cveFeed']) { return $null }
+    $path = [string]$config.endpoints.cveFeed
+    if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+    $uri = if ($path -match '^https://') { $path } else { "$(([string]$config.apiBaseUrl).TrimEnd('/'))/$($path.TrimStart('/'))" }
+    $maxAge = if ($Force) { 0 } else { 24 }
+    $data = Get-DATCachedSecurityData -Name 'dat-advisory-feed' -MaxAgeHours $maxAge -Fetch {
+        $feed = Invoke-DATSecurityWebRequest -Uri $uri
+        @($feed.advisories)
+    }
+    if ($null -eq $data -and -not (Test-Path -LiteralPath (Join-Path (Get-DATSecurityDataDirectory) 'dat-advisory-feed.json'))) { return $null }
+    # The comma keeps an empty or one-item feed an array, so it is not mistaken for no feed
+    return ,@($data | Where-Object { $null -ne $_ })
+}
+
+function Get-DATSecurityDataStatus {
+    <#
+    .SYNOPSIS
+        Reports when each advisory source was last downloaded, for the Settings page.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param ()
+    $dir = Get-DATSecurityDataDirectory
+    $sources = @(
+        @{ Name = 'DAT advisory feed'; File = 'dat-advisory-feed.json' },
+        @{ Name = 'CISA KEV'; File = 'cisa-kev.json' }
+    )
+    foreach ($p in $script:DATCveProductMap) {
+        $sources += @{ Name = "NVD: $($p.Name)"; File = 'nvd-' + (($p.Cpe -replace '^cpe:2\.3:a:', '') -replace '[^A-Za-z0-9_.-]', '_') + '.json' }
+    }
+    foreach ($src in $sources) {
+        $path = Join-Path $dir $src.File
+        $fetched = $null
+        $count = 0
+        if (Test-Path -LiteralPath $path) {
+            try {
+                $c = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+                $fetched = ([datetime]$c.FetchedUtc).ToLocalTime()
+                $count = @($c.Data | Where-Object { $null -ne $_ }).Count
+            } catch { }
+        }
+        [pscustomobject]@{ Source = $src.Name; LastUpdated = $fetched; Records = $count }
+    }
+}
+
+function Invoke-DATSecurityDataRefresh {
+    <#
+    .SYNOPSIS
+        Brings the cached advisory data up to date for the sources switched on in Settings: the DAT
+        advisory feed, the CISA KEV catalog and, while the feed is not published, the NVD products in
+        the CPE map. Returns when each source was last downloaded.
+    .DESCRIPTION
+        Without -Force only data older than the 24-hour cache is downloaded (the refresh at launch).
+        -Force downloads all of it again now (Settings, Refresh now). A source that cannot be reached
+        keeps its last copy, and the failure is logged.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param ([switch]$Force)
+    $s = Get-DATSecuritySettings -SavedOnly
+    if ($s.CveSourceKev) { $null = Get-DATKevCatalog -Force:$Force }
+    $feed = $null
+    if ($s.CveSourceOem -or $s.CveSourceNvd) { $feed = Get-DATCveFeedAdvisories -Force:$Force }
+    # Without the feed, builds check drivers against NVD directly. Fetching the products now spares a
+    # build the wait that NVD's rate limit imposes.
+    if ($null -eq $feed -and $s.CveSourceNvd) {
+        $apiKey = Get-DATNvdApiKey
+        foreach ($product in $script:DATCveProductMap) {
+            $null = Get-DATNvdAdvisories -Product $product -ApiKey $apiKey -Force:$Force
+        }
+    }
+    return @(Get-DATSecurityDataStatus)
+}
+
+function Get-DATNvdCveScore {
+    # Picks the CVSS score from NVD metrics: v4.0, then v3.1, then v3.0; NVD's own (Primary) before the CNA's
+    param ($Metrics)
+    if ($null -eq $Metrics) { return $null }
+    foreach ($key in @('cvssMetricV40', 'cvssMetricV31', 'cvssMetricV30')) {
+        $prop = $Metrics.PSObject.Properties[$key]
+        if ($null -eq $prop) { continue }
+        $list = @($prop.Value | Where-Object { $_ })
+        if ($list.Count -eq 0) { continue }
+        $pick = @($list | Where-Object { $_.type -eq 'Primary' })
+        $source = 'NVD'
+        if ($pick.Count -eq 0) { $pick = $list; $source = 'CNA' }
+        return [pscustomobject]@{ Score = [double]$pick[0].cvssData.baseScore; Version = [string]$pick[0].cvssData.version; Source = $source }
+    }
+    return $null
+}
+
+function ConvertFrom-DATNvdCve {
+    <#
+    .SYNOPSIS
+        Converts NVD API 2.0 CVE records into advisories for one CPE product (vulnerable matches only,
+        Windows or any platform).
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]$Vulnerabilities,
+        [Parameter(Mandatory)][hashtable]$Product
+    )
+    $prefix = "$($Product.Cpe):"
+    foreach ($v in @($Vulnerabilities)) {
+        $cve = $v.cve
+        if ($null -eq $cve -or [string]$cve.vulnStatus -eq 'Rejected') { continue }
+        $ranges = [System.Collections.Generic.List[object]]::new()
+        foreach ($config in @($cve.configurations)) {
+            foreach ($node in @($config.nodes)) {
+                foreach ($m in @($node.cpeMatch)) {
+                    if (-not $m.vulnerable) { continue }
+                    $criteria = [string]$m.criteria
+                    if (-not $criteria.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                    $fields = $criteria -split ':'
+                    # target_sw is the 11th field; ranges for Linux or other platforms do not apply
+                    if ($fields.Count -gt 10 -and $fields[10] -notin @('*', '-', 'windows')) { continue }
+                    $range = [ordered]@{
+                        StartIncluding = [string]$m.versionStartIncluding
+                        StartExcluding = [string]$m.versionStartExcluding
+                        EndIncluding   = [string]$m.versionEndIncluding
+                        EndExcluding   = [string]$m.versionEndExcluding
+                    }
+                    if ($fields.Count -gt 5 -and $fields[5] -notin @('*', '-')) {
+                        $range.StartIncluding = $fields[5]; $range.EndIncluding = $fields[5]
+                    }
+                    $ranges.Add([pscustomobject]$range)
+                }
+            }
+        }
+        if ($ranges.Count -eq 0) { continue }
+        $score = Get-DATNvdCveScore -Metrics $cve.metrics
+        $desc = @($cve.descriptions | Where-Object { $_.lang -eq 'en' } | ForEach-Object { [string]$_.value })
+        $title = if ($desc.Count -gt 0) { $desc[0] } else { '' }
+        if ($title.Length -gt 240) { $title = $title.Substring(0, 237) + '...' }
+        [pscustomobject]@{
+            Id          = [string]$cve.id
+            Cves        = @([string]$cve.id)
+            Source      = 'NVD'
+            Kind        = 'Driver'
+            Product     = $Product.Name
+            Title       = $title
+            Url         = "https://nvd.nist.gov/vuln/detail/$($cve.id)"
+            Match       = [pscustomobject]@{ Class = $Product.Class; Provider = $Product.Provider; VendorIds = @($Product.VendorIds) }
+            Transform   = $Product.Transform
+            Ranges      = $ranges.ToArray()
+            FixedVersion = ''
+            Score       = if ($score) { $score.Score } else { 0 }
+            CvssVersion = if ($score) { $score.Version } else { '' }
+            ScoreSource = if ($score) { $score.Source } else { '' }
+            Severity    = ''
+            Kev         = -not [string]::IsNullOrEmpty([string]$cve.cisaExploitAdd)
+            Confidence  = $Product.Confidence
+        }
+    }
+}
+
+function Get-DATNvdAdvisories {
+    <#
+    .SYNOPSIS
+        Downloads the CVEs NVD lists for one CPE product (cached for 24 hours) and returns them as
+        advisories. Requests are spaced to NVD's rate limit: 5 per 30 seconds, or 50 with an API key.
+        -Force downloads them again whatever the age of the cached copy.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][hashtable]$Product,
+        [AllowEmptyString()][string]$ApiKey = '',
+        [switch]$Force
+    )
+    $cacheName = 'nvd-' + (($Product.Cpe -replace '^cpe:2\.3:a:', '') -replace '[^A-Za-z0-9_.-]', '_')
+    $maxAge = if ($Force) { 0 } else { 24 }
+    $records = Get-DATCachedSecurityData -Name $cacheName -MaxAgeHours $maxAge -Fetch {
+        $all = [System.Collections.Generic.List[object]]::new()
+        $start = 0
+        $headers = @{}
+        if (-not [string]::IsNullOrEmpty($ApiKey)) { $headers['apiKey'] = $ApiKey }
+        $spacing = if ($headers.Count -gt 0) { 700 } else { 6500 }
+        do {
+            $elapsed = ((Get-Date) - $script:DATNvdLastRequest).TotalMilliseconds
+            $wait = if ($elapsed -ge $spacing) { 0 } else { [int]($spacing - $elapsed) }
+            if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+            $uri = "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=$([uri]::EscapeDataString($Product.Cpe))&resultsPerPage=2000&startIndex=$start"
+            $page = Invoke-DATSecurityWebRequest -Uri $uri -Headers $headers
+            $script:DATNvdLastRequest = Get-Date
+            foreach ($a in @(ConvertFrom-DATNvdCve -Vulnerabilities $page.vulnerabilities -Product $Product)) { $all.Add($a) }
+            $start += [int]$page.resultsPerPage
+        } while ([int]$page.resultsPerPage -gt 0 -and $start -lt [int]$page.totalResults)
+        $all.ToArray()
+    }
+    return @($records | Where-Object { $null -ne $_ })
+}
+
+function Find-DATCveMatches {
+    <#
+    .SYNOPSIS
+        Matches advisories against a driver inventory or a BIOS version and returns one finding per
+        advisory and affected component version.
+    .DESCRIPTION
+        A version inside an advisory range is affected. A version that cannot be compared (or
+        converted) is reported with Low confidence, which never warns or holds. KEV marks a finding when
+        the advisory says so or one of its CVEs is in the KEV set.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param (
+        [object[]]$Inventory = @(),
+        [object[]]$Advisories = @(),
+        $KevSet,
+        [AllowEmptyString()][string]$BiosOEM = '',
+        [AllowEmptyString()][string]$BiosModel = '',
+        [AllowEmptyString()][string]$BiosVersion = ''
+    )
+
+    $findings = [ordered]@{}
+    foreach ($adv in @($Advisories)) {
+        if ($null -eq $adv) { continue }
+        $targets = @()
+        if ("$($adv.Kind)" -eq 'BIOS') {
+            if ([string]::IsNullOrEmpty($BiosOEM) -or "$($adv.Oem)" -ne $BiosOEM) { continue }
+            $models = @($adv.Models | Where-Object { $_ })
+            if ($models.Count -gt 0 -and -not @($models | Where-Object { "$_" -eq $BiosModel }).Count) { continue }
+            $targets = @([pscustomobject]@{ Component = "$BiosOEM $BiosModel BIOS"; Inf = ''; Version = $BiosVersion; Count = 1 })
+        } else {
+            if (@($Inventory).Count -eq 0 -or $null -eq $adv.Match) { continue }
+            $matched = @($Inventory | Where-Object { Test-DATAdvisoryComponentMatch -Item $_ -Match $adv.Match })
+            if ($matched.Count -eq 0) { continue }
+            # One target per distinct version of the component
+            $targets = @($matched | Group-Object -Property Version | ForEach-Object {
+                $first = $_.Group[0]
+                $name = if ($adv.Product) { [string]$adv.Product } else { "$($first.Provider) $($first.Class)".Trim() }
+                [pscustomobject]@{ Component = $name; Inf = $first.Inf; Version = [string]$first.Version; Count = $_.Count }
+            })
+        }
+
+        foreach ($t in $targets) {
+            $checked = if ("$($adv.Kind)" -eq 'BIOS') { $t.Version } else { ConvertTo-DATProductVersion -Version $t.Version -Transform ([string]$adv.Transform) }
+            $affected = $false
+            $unknown = [string]::IsNullOrEmpty($checked)
+            if (-not $unknown) {
+                $ranges = @($adv.Ranges | Where-Object { $_ })
+                if ($ranges.Count -eq 0 -and $adv.FixedVersion) { $ranges = @([pscustomobject]@{ EndExcluding = [string]$adv.FixedVersion }) }
+                foreach ($r in $ranges) {
+                    $inRange = Test-DATVersionInRange -Version $checked -Range $r
+                    if ($null -eq $inRange) { $unknown = $true }
+                    elseif ($inRange) { $affected = $true; break }
+                }
+            }
+            if (-not $affected -and -not $unknown) { continue }
+
+            $kev = [bool]$adv.Kev
+            if (-not $kev -and $KevSet) { foreach ($c in @($adv.Cves) + @($adv.Id)) { if ($c -and $KevSet.Contains([string]$c)) { $kev = $true; break } } }
+            $score = 0.0
+            if ($adv.Score) { [void][double]::TryParse("$($adv.Score)", [ref]$score) }
+            $severity = if ($score -gt 0) { Get-DATCvssSeverity -Score $score }
+                        elseif ("$($adv.Severity)" -in @('Low', 'Medium', 'High', 'Critical')) { [string]$adv.Severity }
+                        else { 'Unknown' }
+            $confidence = if ($affected) { if ($adv.Confidence) { [string]$adv.Confidence } else { 'High' } } else { 'Low' }
+
+            $key = "$($adv.Id)|$($t.Component)|$($t.Version)"
+            if ($findings.Contains($key)) { continue }
+            $findings[$key] = [pscustomobject]@{
+                Id           = [string]$adv.Id
+                Source       = [string]$adv.Source
+                Kind         = if ($adv.Kind) { [string]$adv.Kind } else { 'Driver' }
+                Component    = $t.Component
+                Inf          = $t.Inf
+                InfCount     = $t.Count
+                Version      = $t.Version
+                FixedVersion = [string]$adv.FixedVersion
+                Score        = $score
+                CvssVersion  = [string]$adv.CvssVersion
+                ScoreSource  = [string]$adv.ScoreSource
+                Severity     = $severity
+                Kev          = $kev
+                Epss         = $adv.Epss
+                Confidence   = $confidence
+                Title        = [string]$adv.Title
+                Url          = [string]$adv.Url
+                Outcome      = ''
+            }
+        }
+    }
+    return @($findings.Values)
+}
+
+function Get-DATCveFindingOutcome {
+    <#
+    .SYNOPSIS
+        Applies the warn / hold policy to one finding: Info, Warn or Hold.
+    .DESCRIPTION
+        Low confidence is always Info. A KEV-listed finding is held when that setting is on. At or above
+        the hold severity, a High-confidence finding is held and a Medium-confidence one warns. At or
+        above the warn severity it warns. Anything else is Info.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)]$Finding,
+        [Parameter(Mandatory)]$Settings
+    )
+    if ("$($Finding.Confidence)" -eq 'Low') { return 'Info' }
+    if ($Finding.Kev -and $Settings.CveHoldOnKev) { return 'Hold' }
+    $rank = $script:DATSeverityRank["$($Finding.Severity)"]
+    if ($null -eq $rank) { $rank = 0 }
+    $holdRank = $script:DATSeverityRank["$($Settings.CveHoldSeverity)"]
+    $warnRank = $script:DATSeverityRank["$($Settings.CveWarnSeverity)"]
+    if ($rank -gt 0 -and $rank -ge $holdRank) {
+        if ("$($Finding.Confidence)" -eq 'High') { return 'Hold' }
+        return 'Warn'
+    }
+    if ($rank -gt 0 -and $rank -ge $warnRank) { return 'Warn' }
+    return 'Info'
+}
+
+function Invoke-DATCveCheck {
+    <#
+    .SYNOPSIS
+        Checks an extracted driver package (Path) or a BIOS version against known vulnerabilities and
+        returns the findings and the outcome: Clean, Info, Warn or Hold.
+    .DESCRIPTION
+        Advisories come from the DAT advisory feed when it is published (OEM bulletins, and NVD through
+        the maintained mapping table). Without the feed, drivers are checked directly against NVD for
+        the products in the local mapping table. CISA KEV marks exploited CVEs. Each source can be
+        switched off in Settings.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$Path = '',
+        [AllowEmptyString()][string]$BiosOEM = '',
+        [AllowEmptyString()][string]$BiosModel = '',
+        [AllowEmptyString()][string]$BiosVersion = '',
+        $Settings = (Get-DATSecuritySettings)
+    )
+
+    $isBios = -not [string]::IsNullOrEmpty($BiosOEM)
+    $sourcesUsed = [System.Collections.Generic.List[string]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $inventory = @()
+    if (-not $isBios) { $inventory = @(Get-DATDriverInventory -Path $Path) }
+
+    $kevSet = $null
+    if ($Settings.CveSourceKev) {
+        $kevSet = Get-DATKevCatalog
+        if ($kevSet.Count -gt 0) { $sourcesUsed.Add('CISA KEV') } else { $notes.Add('CISA KEV catalog unavailable') }
+    }
+
+    $advisories = [System.Collections.Generic.List[object]]::new()
+    $feed = $null
+    if ($Settings.CveSourceOem -or $Settings.CveSourceNvd) { $feed = Get-DATCveFeedAdvisories }
+    if ($null -ne $feed) {
+        foreach ($a in @($feed)) {
+            if ($null -eq $a) { continue }
+            if ("$($a.Source)" -eq 'OEM' -and -not $Settings.CveSourceOem) { continue }
+            if ("$($a.Source)" -ne 'OEM' -and -not $Settings.CveSourceNvd) { continue }
+            $advisories.Add($a)
+        }
+        $sourcesUsed.Add('DAT advisory feed')
+    } else {
+        if ($Settings.CveSourceOem) { $notes.Add('OEM security bulletins need the DAT advisory feed, which is not available -- not checked') }
+        if ($Settings.CveSourceNvd -and -not $isBios) {
+            $apiKey = Get-DATNvdApiKey
+            foreach ($product in $script:DATCveProductMap) {
+                if (-not @($inventory | Where-Object { Test-DATAdvisoryComponentMatch -Item $_ -Match $product }).Count) { continue }
+                Set-DATRegistryValue -Name 'RunningMessage' -Value "Checking NVD for $($product.Name) vulnerabilities..." -Type String
+                foreach ($a in @(Get-DATNvdAdvisories -Product $product -ApiKey $apiKey)) { if ($a) { $advisories.Add($a) } }
+            }
+            $sourcesUsed.Add('NVD')
+        }
+    }
+
+    $findings = @(Find-DATCveMatches -Inventory $inventory -Advisories $advisories.ToArray() -KevSet $kevSet `
+        -BiosOEM $BiosOEM -BiosModel $BiosModel -BiosVersion $BiosVersion)
+    $order = @{ Clean = 0; Info = 1; Warn = 2; Hold = 3 }
+    $outcome = 'Clean'
+    foreach ($f in $findings) {
+        $f.Outcome = Get-DATCveFindingOutcome -Finding $f -Settings $Settings
+        if ($order[$f.Outcome] -gt $order[$outcome]) { $outcome = $f.Outcome }
+    }
+    $severityOrder = @{ Critical = 0; High = 1; Medium = 2; Low = 3; Unknown = 4; None = 5 }
+    $findings = @($findings | Sort-Object -Property @{ Expression = { $order[$_.Outcome] }; Descending = $true }, @{ Expression = { $severityOrder[$_.Severity] } }, Id)
+
+    return [pscustomobject]@{
+        Outcome        = $outcome
+        Findings       = $findings
+        ComponentCount = if ($isBios) { 1 } else { @($inventory).Count }
+        AdvisoryCount  = $advisories.Count
+        SourcesUsed    = $sourcesUsed.ToArray()
+        Notes          = $notes.ToArray()
+    }
+}
+
+#endregion Security -- CVE check
+
+#region Security -- build step
+
+function Initialize-DATSecurityScan {
+    <#
+    .SYNOPSIS
+        Prepares the security checks for a build: applies the build's override, clears the previous
+        build's results, logs the settings in effect, reports Defender's state and updates its security
+        intelligence when it is older than the configured age.
+    #>
+    [CmdletBinding()]
+    param ([hashtable]$Override)
+
+    $script:DATSecuritySettingsOverride = if ($Override) { ConvertTo-DATSecurityOverride -InputObject $Override } else { $null }
+    $script:DATSecurityResults = [System.Collections.Generic.List[object]]::new()
+    $script:DATSecurityStopBuild = $false
+    Publish-DATSecurityResultSummary
+
+    $s = Get-DATSecuritySettings
+    $overrideNote = if ($script:DATSecuritySettingsOverride -and $script:DATSecuritySettingsOverride.Count -gt 0) { " (build override: $(@($script:DATSecuritySettingsOverride.Keys) -join ', '))" } else { '' }
+    Write-DATLogEntry -Value "[Security] Defender scan: $(if ($s.DefenderScanEnabled) { "on, on threat: $($s.DefenderThreatAction)" } else { 'off' }); CVE check: $(if ($s.CveCheckEnabled) { "on, warn from $($s.CveWarnSeverity), hold from $($s.CveHoldSeverity), hold if KEV-listed: $($s.CveHoldOnKev)" } else { 'off' })$overrideNote" -Severity 1
+
+    if ($s.DefenderScanEnabled) {
+        $status = Get-DATDefenderStatus
+        if (-not $status.Available) {
+            Write-DATLogEntry -Value "[Warning] - Defender scanning is on but cannot run: $($status.Message). Downloads will not be scanned in this build." -Severity 2 -UpdateUI
+        } else {
+            Write-DATLogEntry -Value "[Security] $($status.Message); security intelligence $($status.SignatureVersion), $($status.SignatureAgeHours) hour(s) old" -Severity 1
+            if ($s.DefenderUpdateSignatures) { $null = Invoke-DATDefenderSignatureUpdate -MaxAgeHours $s.DefenderMaxSignatureAgeHours }
+        }
+    }
+}
+
+function Publish-DATSecurityResultSummary {
+    <#
+    .SYNOPSIS
+        Writes a compact summary of this build's security results to the registry (SecurityResults,
+        a JSON array), so the UI's Build Progress view can show each item's result while the build
+        runs in another runspace.
+    #>
+    try {
+        $rows = @(@($script:DATSecurityResults) | ForEach-Object {
+            $findings = if ($_.Cve) { @($_.Cve.Findings) } else { @() }
+            [ordered]@{
+                OEM          = [string]$_.OEM
+                Model        = [string]$_.Model
+                OS           = [string]$_.OS
+                Kind         = [string]$_.Kind
+                Outcome      = [string]$_.Outcome
+                Defender     = if ($_.Defender) { [string]$_.Defender.Status } else { 'Off' }
+                Threats      = if ($_.Defender) { [int]$_.Defender.ThreatCount } else { 0 }
+                ScanSeconds  = if ($_.Defender) { [int]$_.Defender.DurationSeconds } else { 0 }
+                Cve          = if ($_.Cve) { 'Checked' } else { 'Off' }
+                Components   = if ($_.Cve) { [int]$_.Cve.ComponentCount } else { 0 }
+                Warn         = @($findings | Where-Object { $_.Outcome -eq 'Warn' }).Count
+                Hold         = @($findings | Where-Object { $_.Outcome -eq 'Hold' }).Count
+                Info         = @($findings | Where-Object { $_.Outcome -eq 'Info' }).Count
+                Findings     = @($findings | Where-Object { $_.Outcome -in @('Warn', 'Hold') } | Select-Object -First 5 | ForEach-Object {
+                    "$($_.Outcome): $($_.Id) $($_.Severity) -- $($_.Component) $($_.Version)"
+                })
+            }
+        })
+        $json = if ($rows.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject ([object[]]$rows) -Depth 4 -Compress }
+        Set-DATRegistryValue -Name 'SecurityResults' -Value $json -Type String
+    } catch {
+        Write-DATLogEntry -Value "[Security] Could not publish the security results: $($_.Exception.Message)" -Severity 2
+    }
+}
+
+function Write-DATSecurityReport {
+    # Writes this build's security results to Logs\DATSecurityReport.json
+    try {
+        $dir = $global:LogDirectory
+        if ([string]::IsNullOrEmpty($dir)) { return }
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+        $report = [ordered]@{
+            generated  = (Get-Date).ToUniversalTime().ToString('o')
+            toolVersion = "$global:ScriptRelease"
+            results    = @($script:DATSecurityResults)
+        }
+        $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $dir 'DATSecurityReport.json') -Encoding UTF8 -Force
+    } catch {
+        Write-DATLogEntry -Value "[Security] Could not write the security report: $($_.Exception.Message)" -Severity 2
+    }
+}
+
+function Invoke-DATSecurityScanStep {
+    <#
+    .SYNOPSIS
+        Runs the security checks on one downloaded item before it is packaged and acts on the result.
+    .DESCRIPTION
+        1. Defender scan of Path (the extracted driver folder, or the BIOS download). A threat stops
+           the item: the download and the extracted files are deleted, and the method throws. When the
+           policy is StopBuild, the rest of the build is also stopped after this model.
+        2. CVE check of the drivers in Path, or of the BIOS version. The outcome (Clean, Info, Warn,
+           Hold) is returned; Start-DATModelProcessing holds the package from distribution on Hold.
+        Each result is kept for the build (Get-DATSecurityScanResults) and written to the report.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$OS = '',
+        [ValidateSet('Driver', 'BIOS')][string]$Kind = 'Driver',
+        [AllowEmptyString()][string]$BiosVersion = '',
+        [string[]]$DownloadPaths = @(),
+        [AllowEmptyString()][string]$WorkDirectory = ''
+    )
+
+    $s = Get-DATSecuritySettings
+    $result = [pscustomobject]@{
+        OEM       = $OEM
+        Model     = $Model
+        OS        = $OS
+        Kind      = $Kind
+        Version   = $BiosVersion
+        Defender  = $null
+        Cve       = $null
+        Outcome   = 'Clean'
+        Timestamp = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    if (-not $s.DefenderScanEnabled -and -not $s.CveCheckEnabled) { return $result }
+    $label = if ($Kind -eq 'BIOS') { "$OEM $Model BIOS" } else { "$OEM $Model" }
+
+    if ($s.DefenderScanEnabled) {
+        Set-DATRegistryValue -Name 'RunningMode' -Value 'DefenderScan' -Type String
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Scanning with Microsoft Defender: $label..." -Type String
+        $scan = Invoke-DATDefenderScan -Path $Path
+        $result.Defender = $scan
+        switch ($scan.Status) {
+            'Clean' { Write-DATLogEntry -Value "[Security] Defender scan of $label`: no threats found ($($scan.DurationSeconds)s)" -Severity 1 }
+            'Skipped' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label skipped: $($scan.Message)" -Severity 2 }
+            'Error' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label did not complete: $($scan.Message). The item was not scanned." -Severity 2 -UpdateUI }
+            'ThreatFound' {
+                $result.Outcome = 'Threat'
+                foreach ($t in @($scan.Threats)) {
+                    Write-DATLogEntry -Value "[Security] Defender detected $($t.Name) in $label`: $(@($t.Resources) -join '; ')" -Severity 3
+                }
+                # Stop the item: delete what was downloaded and extracted so nothing infected is packaged
+                # or left for a later run to pick up.
+                foreach ($p in @($DownloadPaths) + @($WorkDirectory, $Path)) {
+                    if (-not [string]::IsNullOrEmpty($p) -and (Test-Path -LiteralPath $p)) {
+                        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if ($s.DefenderThreatAction -eq 'StopBuild') { $script:DATSecurityStopBuild = $true }
+                $script:DATSecurityResults.Add($result)
+                Publish-DATSecurityResultSummary
+                if ($s.ReportEnabled) { Write-DATSecurityReport }
+                $stopText = if ($s.DefenderThreatAction -eq 'StopBuild') { 'The build is stopped.' } else { 'The item was stopped.' }
+                $msg = "Microsoft Defender found $($scan.ThreatCount) threat(s) in $label ($((@($scan.Threats) | ForEach-Object { $_.Name }) -join ', ')). The download was deleted. $stopText"
+                Write-DATLogEntry -Value "[Error] - $msg" -Severity 3 -UpdateUI
+                throw $msg
+            }
+        }
+    }
+
+    if ($s.CveCheckEnabled) {
+        Set-DATRegistryValue -Name 'RunningMode' -Value 'CveCheck' -Type String
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Checking for known vulnerabilities: $label..." -Type String
+        try {
+            $cve = if ($Kind -eq 'BIOS') {
+                Invoke-DATCveCheck -BiosOEM $OEM -BiosModel $Model -BiosVersion $BiosVersion -Settings $s
+            } else {
+                Invoke-DATCveCheck -Path $Path -Settings $s
+            }
+            $result.Cve = $cve
+            $result.Outcome = $cve.Outcome
+            foreach ($n in @($cve.Notes)) { Write-DATLogEntry -Value "[Security] CVE check: $n" -Severity 1 }
+            $sources = if (@($cve.SourcesUsed).Count -gt 0) { @($cve.SourcesUsed) -join ', ' } else { 'no sources' }
+            Write-DATLogEntry -Value "[Security] CVE check of $label`: $($cve.ComponentCount) component(s), $($cve.AdvisoryCount) advisory record(s) from $sources -- $(@($cve.Findings).Count) finding(s), outcome $($cve.Outcome)" -Severity 1
+            foreach ($f in @($cve.Findings)) {
+                $sev = if ($f.Outcome -eq 'Hold') { 3 } elseif ($f.Outcome -eq 'Warn') { 2 } else { 1 }
+                $scoreText = if ($f.Score -gt 0) { "CVSS $($f.CvssVersion) $($f.Score) ($($f.ScoreSource))" } else { 'no CVSS score' }
+                $kevText = if ($f.Kev) { ', KEV-listed' } else { '' }
+                Write-DATLogEntry -Value "[Security] $($f.Outcome): $($f.Id) $($f.Severity) -- $scoreText$kevText, $($f.Confidence) confidence -- $($f.Component) $($f.Version) $($f.Url)" -Severity $sev
+            }
+        } catch {
+            Write-DATLogEntry -Value "[Warning] - CVE check of $label could not complete: $($_.Exception.Message)" -Severity 2
+        }
+    }
+
+    $script:DATSecurityResults.Add($result)
+    Publish-DATSecurityResultSummary
+    if ($s.ReportEnabled) { Write-DATSecurityReport }
+    return $result
+}
+
+function Get-DATSecurityScanResults {
+    <#
+    .SYNOPSIS
+        Returns the security results recorded in this build, optionally for one OEM / model / kind.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param (
+        [AllowEmptyString()][string]$OEM = '',
+        [AllowEmptyString()][string]$Model = '',
+        [AllowEmptyString()][string]$Kind = '',
+        [int]$Skip = 0
+    )
+    $all = @($script:DATSecurityResults)
+    if ($Skip -gt 0) { $all = @($all | Select-Object -Skip $Skip) }
+    return @($all | Where-Object {
+        ([string]::IsNullOrEmpty($OEM) -or $_.OEM -eq $OEM) -and
+        ([string]::IsNullOrEmpty($Model) -or $_.Model -eq $Model) -and
+        ([string]::IsNullOrEmpty($Kind) -or $_.Kind -eq $Kind)
+    })
+}
+
+function Get-DATSecurityHoldSummary {
+    # One line naming the findings that hold an item, for logs, the failures report and Teams
+    param ([object[]]$Results = @(), [switch]$Detailed)
+    $held = @($Results | Where-Object { $_.Cve } | ForEach-Object { @($_.Cve.Findings) } | Where-Object { $_.Outcome -eq 'Hold' })
+    if ($held.Count -eq 0) { return '' }
+    $ids = @($held | ForEach-Object { $_.Id } | Sort-Object -Unique)
+    if (-not $Detailed) { return "$($ids.Count) finding(s) at or above the hold level" }
+    $parts = @($held | Group-Object -Property Id | ForEach-Object {
+        $f = $_.Group[0]
+        $kev = if ($f.Kev) { ', KEV' } else { '' }
+        "$($f.Id) ($($f.Severity)$kev, $($f.Component) $($f.Version))"
+    })
+    return ($parts -join '; ')
+}
+
+function Test-DATSecurityStopBuild {
+    # True when a Defender threat stopped the build (threat action StopBuild)
+    return [bool]$script:DATSecurityStopBuild
+}
+
+#endregion Security -- build step
+
+#endregion Security Scanning

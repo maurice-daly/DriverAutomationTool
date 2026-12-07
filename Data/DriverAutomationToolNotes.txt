@@ -3,6 +3,16 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.0
+What's New & Fixed
+
+- Build Wizard — a new Build Wizard in the sidebar sets up a build in five steps: where the packages go, which models (including just the models with updates, or everything in your inventory), how they are made, where they are distributed, and a review of what will happen to each model; everything else comes from your saved settings, and the security checks, distribution point groups and logic package can be changed for one build; Model Selection is unchanged, and a saved profile fills in the wizard.
+- Build Progress — a new Build Progress window, nearly as large as DAT, replaces the old build progress window: the current item's steps across the top, including the Defender scan and CVE check, the activity for that item grouped by step with warning and error filters, and the queue of what is next and what has finished, with each item's security result; it shows what is downloading right now, with the file count, size and speed; hide it to keep working, and Show progress opens it again.
+- Defender Scanning — every download, and everything extracted from it, is scanned with Microsoft Defender before it is packaged; when a threat is found, the item is stopped and its download deleted, or the whole build is stopped if you choose; Defender's security intelligence is updated first when it is more than 24 hours old; set it up in Common Settings, under Security; scheduled builds use the same settings, and a headless build config can override them with a Security block.
+- Vulnerability Checks — drivers and BIOS are checked against known vulnerabilities (CVEs) from NVD and CISA's Known Exploited Vulnerabilities catalog, scored by CVSS; by default a finding of Medium or above adds a warning and no package is held; you can also hold a package from a chosen level, or when a vulnerability is known to be exploited, which builds it but does not distribute or upload it and keeps it in the Held folder of the package path for review; the advisory data is downloaded when DAT starts, once the last copy is a day old, or straight away with Refresh now; Common Settings, under Security, sets the levels and sources.
+- Driver Pack Explorer — reading a driver pack no longer stops with "download aborted by user" after a build was aborted.
+- License — the Driver Automation Tool and its scripts are now licensed under the PolyForm Shield License 1.0.0; its main condition is that they are not used to provide a product that competes with them, or with any product the author provides using them; View License on the About page shows the full terms, and each script carries its copyright notice.
+
 Version 10.4.0
 What's New & Fixed
 

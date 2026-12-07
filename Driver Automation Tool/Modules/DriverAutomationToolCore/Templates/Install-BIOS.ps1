@@ -2,7 +2,8 @@
     Driver Automation Tool - BIOS Install Script
     Author: Maurice Daly
     Organization: MSEndpointMgr
-    Copyright: (c) Maurice Daly. All rights reserved.
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     OEM: {{OEM}}
     Model: {{Model}}
     OS: {{OS}}

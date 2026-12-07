@@ -87,6 +87,9 @@
     Created:     2020-10-30
     Updated:     2026-10-08
 
+    Required Notice: Copyright (c) Nickolaj Andersen and Maurice Daly. All rights reserved.
+    License:     PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
+
     Version history:
     3.0.0 - (2020-10-30) - Script created
 	3.0.1 - (2020-12-04) - Fixes to parameter sets, matching logic and removal of no longer code

@@ -148,6 +148,9 @@
     Created:     2017-03-27
     Updated:     2026-10-08
 
+    Required Notice: Copyright (c) Nickolaj Andersen and Maurice Daly. All rights reserved.
+    License:     PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
+
 	Contributors: @CodyMathis123, @JamesMcwatty @EdenNelson
     
     Version history:

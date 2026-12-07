@@ -144,6 +144,8 @@
 .NOTES
     FileName: Test-ModernDriverManagement.ps1
     Author:   Maurice Daly
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License:  PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     Requires: PowerShell 5.1 or later (Windows PowerShell or PowerShell 7). Runs in WinPE.
 
     Script location:
