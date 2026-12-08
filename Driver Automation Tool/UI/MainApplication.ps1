@@ -20571,6 +20571,36 @@ $btn_ExportConfig.Add_Click({
     }
 })
 
+function Sync-DATDellBIOSLogoActionFromImport {
+    [CmdletBinding()]
+    param (
+        [AllowNull()]
+        [string]$ConfigContent,
+        [AllowNull()]
+        [string]$ImportedAction
+    )
+
+    if ($ConfigContent -notmatch '(?im)^\s*"DellBIOSLogoAction"\s*=') { return }
+
+    $wasInvalid = $false
+    try {
+        $action = ConvertTo-DATDellBiosLogoAction -Value $ImportedAction
+    } catch {
+        if ($_.Exception.Message -notlike 'Dell BIOS logo action * is not valid*') { throw }
+        $action = 'None'
+        $wasInvalid = $true
+        Write-DATActivityLog "Invalid imported Dell BIOS logo action '$ImportedAction' was reset to None" -Level Warn
+    }
+
+    Set-DATDellBIOSLogoAction -Action $action
+    if ($wasInvalid) {
+        Set-DATRegistryValue -Name 'DellBIOSLogoAction' -Value $action -Type String
+    }
+    $txt_DellBIOSLogoHint.Text = $script:DellBIOSLogoHints[$action]
+
+    return [pscustomobject]@{ Action = $action; WasInvalid = $wasInvalid }
+}
+
 $btn_ImportConfig.Add_Click({
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Filter = "Registry Files (*.reg)|*.reg"
@@ -20588,10 +20618,20 @@ $btn_ImportConfig.Add_Click({
             if (-not (Test-Path -LiteralPath $importSrc -PathType Leaf)) {
                 throw "Import file not found: $importSrc"
             }
+            $configContent = Get-Content -LiteralPath $importSrc -Raw -ErrorAction Stop
             $regExe = Join-Path $env:SystemRoot 'System32\reg.exe'
             & $regExe import $importSrc
             if ($LASTEXITCODE -ne 0) { throw "reg.exe exited with code $LASTEXITCODE" }
-            $txt_Status.Text = "Configuration imported from $importSrc"
+            $importedLogoAction = $null
+            if ($configContent -match '(?im)^\s*"DellBIOSLogoAction"\s*=') {
+                $importedLogoAction = (Get-ItemProperty -Path $global:RegPath -Name 'DellBIOSLogoAction' -ErrorAction Stop).DellBIOSLogoAction
+            }
+            $logoActionResult = Sync-DATDellBIOSLogoActionFromImport -ConfigContent $configContent -ImportedAction $importedLogoAction
+            if ($null -ne $logoActionResult -and $logoActionResult.WasInvalid) {
+                $txt_Status.Text = "Configuration imported from $importSrc; invalid Dell BIOS logo action was reset to None"
+            } else {
+                $txt_Status.Text = "Configuration imported from $importSrc"
+            }
         } catch {
             $txt_Status.Text = "Import failed: $($_.Exception.Message)"
         }
