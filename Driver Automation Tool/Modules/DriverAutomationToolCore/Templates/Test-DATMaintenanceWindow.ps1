@@ -55,6 +55,10 @@
 .EXAMPLE
     if ((.\Test-DATMaintenanceWindow.ps1 -Quiet; $LASTEXITCODE) -eq 0) { Install-Update }
     Use the exit code to gate an action.
+
+.NOTES
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
 [CmdletBinding()]
 param (

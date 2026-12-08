@@ -78,6 +78,8 @@
 
 .PARAMETER OSVersionFallback
 	Use this switch to check for drivers packages that matches earlier versions of Windows than what's specified as input for TargetOSVersion.
+	It is tried only when no package matches the target version, and the package for the latest earlier version is used, the most recently created one if there are several.
+	It works with -XMLPackage too, using the packages in the XML logic file. -TargetOSVersion is optional with -XMLPackage, but this switch needs it, except with -XMLDeploymentType DriverUpdate, which reads the version from the running operating system.
 
 .PARAMETER AllowVirtualMachine
 	Allow the script to run its normal matching, download and install process on a virtual machine. Without this switch virtual machines are handled exactly as before.
@@ -86,6 +88,15 @@
 	 - A generic package for any hypervisor: Manufacturer set to 'Generic', named like 'Drivers - Generic Virtual Machine - Windows 11 x64'
 	A hypervisor specific package is preferred over a generic one. Both need a non-empty description, as every driver package does. QEMU and Proxmox virtual machines are identified as 'KVM'.
 	Driver fallback packages are not used for virtual machines; the generic virtual machine package takes that role. On a physical device the switch has no effect.
+
+.PARAMETER AllowNoDriverPackage
+	Allow the run to finish successfully without drivers when no driver package is available. Without this switch a missing package stops the task sequence, as before.
+	It applies when no package matches the device after -OSVersionFallback and -UseDriverFallback have been tried, when no driver packages are returned at all, and when the selected package cannot be downloaded, e.g. because it is not on a distribution point. A warning is logged and the install phase is skipped.
+	Failing to reach the AdminService, an unreadable XML logic file and any failure after a successful download still stop the run. Note that a wrong -Filter or site code also returns no packages, so with this switch it is logged as a warning rather than stopping the run.
+	A failed download is only reported once its retries have finished. The script sets SMSTSDownloadRetryCount to 1000 for the attempt, which at the default 15 second SMSTSDownloadRetryDelay can be several hours.
+	A virtual machine that is refused without -AllowVirtualMachine is still refused; pass both switches for a task sequence that also runs on virtual machines.
+	When the switch is not passed, the value is read from the 'MDMAllowNoDriverPackage' task sequence variable: 'True' or '1' turns it on, 'False', '0' or blank leaves it off, and any other value stops the run.
+	A run that finishes without drivers sets the 'MDMDriverPackageSkipped' task sequence variable to 'True', so a later step can react to it. It is 'False' on any other run with this option on, and is not set without it.
 
 .EXAMPLE
 	# Detect, download and apply drivers during OS deployment with ConfigMgr:
@@ -121,8 +132,14 @@
 	# Detect, download and apply drivers during OS deployment in a hierarchy (CAS and multiple primary sites), only considering driver packages created at primary site P01:
 	.\Invoke-CMApplyDriverPackage.ps1 -BareMetal -Endpoint 'CM01.domain.com' -TargetOSName 'Windows 11' -TargetOSVersion '25H2' -SiteCode 'P01'
 
+	# Detect, download and apply drivers during OS deployment, and finish without drivers instead of failing when no driver package is available for the device:
+	.\Invoke-CMApplyDriverPackage.ps1 -BareMetal -Endpoint 'CM01.domain.com' -TargetOSName 'Windows 11' -TargetOSVersion '25H2' -AllowNoDriverPackage
+
 	# Detect, download and apply drivers during OS deployment with ConfigMgr and use an XML package as the source of driver package details instead of the AdminService:
 	.\Invoke-CMApplyDriverPackage.ps1 -XMLPackage -XMLDeploymentType BareMetal -TargetOSName 'Windows 10' -TargetOSVersion '1909' -TargetOSArchitecture 'x64'
+
+	# As above, and use a driver package for an earlier version of Windows when the device has none for the target version:
+	.\Invoke-CMApplyDriverPackage.ps1 -XMLPackage -XMLDeploymentType BareMetal -TargetOSName 'Windows 11' -TargetOSVersion '25H2' -TargetOSArchitecture 'x64' -OSVersionFallback
 
 .NOTES
     FileName:    Invoke-CMApplyDriverPackage.ps1
@@ -130,6 +147,9 @@
     Contact:     @NickolajA / @MoDaly_IT
     Created:     2017-03-27
     Updated:     2026-10-08
+
+    Required Notice: Copyright (c) Nickolaj Andersen and Maurice Daly. All rights reserved.
+    License:     PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 
 	Contributors: @CodyMathis123, @JamesMcwatty @EdenNelson
     
@@ -279,6 +299,30 @@
 						 - With a site code set, the AdminService driver package and driver fallback package queries also filter on SourceSite, and the XMLPackage logic file entries are filtered on the PackageID prefix, so only packages created at that site are considered.
 						 - The site code must be three letters or digits. An invalid value read from the task sequence variable stops the run with guidance rather than silently matching nothing.
 						 - Without a site code nothing changes: packages from every site are considered, as before.
+	4.3.7 - (2026-10-17) - Made matching explicit for driver packages built for a model with no baseboard IDs (issue #979):
+						 - The Driver Automation Tool now builds a package for a model whose OEM catalog published no baseboard/SKU IDs, instead of failing, and writes 'no baseboard IDs published, matched on model name' into the description where the list would be. In SystemSKU detection mode such a package now goes straight to the computer model match, with a log line saying why, rather than reaching it only because its description happened not to match the device SKU.
+						 - The detection result is reset for each package. A package skipped for missing SystemSKU values in its description previously kept the result of the package processed before it, so it could be selected on that package's match.
+	4.3.8 - (2026-11-04) - Added an opt-in way to finish without drivers when no driver package is available (issue #988):
+						 - New -AllowNoDriverPackage switch, with the 'MDMAllowNoDriverPackage' task sequence variable used when the switch is not passed. 'True' or '1' turns it on, 'False', '0' or blank leaves it off, and any other value stops the run with guidance.
+						 - Without either, nothing changes: a missing driver package stops the task sequence.
+						 - With it, the run finishes successfully with a warning when no package matches after -OSVersionFallback and -UseDriverFallback have been tried, when no driver packages are returned at all, or when the selected package cannot be downloaded.
+						 - Failing to reach the AdminService, an unreadable XML logic file and failures after a successful download still stop the run, and a virtual machine still needs -AllowVirtualMachine.
+						 - A run that finishes without drivers sets the 'MDMDriverPackageSkipped' task sequence variable to 'True', so a later step can react to it. It is 'False' on any other run with the option on, and is not set without it.
+						 - Every failure now ends the log with 'Apply Driver Package process failed'. Errors raised in functions with no parameters left the script without reaching its catch block: the run still failed with exit code 1, but the log did not record that it had.
+	4.3.9 - (2026-11-11) - Fixed Panasonic driver packages built by the Driver Automation Tool never matching (DriverAutomationTool issue #980):
+						 - The detected manufacturer is now 'Panasonic', the Manufacturer the Driver Automation Tool sets on the packages it builds. It was 'Panasonic Corporation', so every package was filtered out before matching began. Packages whose Manufacturer is 'Panasonic Corporation' are still accepted.
+						 - A Panasonic package now matches when the board (MS_SystemInformation.BaseBoardProduct) is a model ID from its description, or that ID followed by letters only: FZ55-3 matches an FZ55-3H board. This is the pairing Panasonic publishes, and the test its own detection rules and the Driver Automation Tool's Intune scripts make. The SystemSKU check required the description to contain the board instead, and the computer model fallback compared the model name from the package name (FZ-55 (mk3)) with Win32_ComputerSystem.Model (FZ55-3), so neither could match.
+						 - Existing packages do not need to be rebuilt. Other manufacturers are matched as before.
+	4.3.10 - (2026-11-11) - Added -OSVersionFallback to the XMLPackage deployment type (DriverAutomationTool issue #998):
+						 - The switch was only accepted with the AdminService parameter sets, so a task sequence using the XML logic file could not use a driver package built for an earlier version of Windows. Passing it with -XMLPackage failed parameter binding before the script started.
+						 - It now works the same way with -XMLPackage: when no package matches the target version, the packages already read from DriverPackages.xml are matched again against earlier versions, and the package for the latest earlier version is used. Nothing more is read from the XML logic file or the AdminService.
+						 - With -XMLPackage the switch needs -TargetOSVersion, which is optional in that parameter set, except with -XMLDeploymentType DriverUpdate, which reads the version from the running operating system. Without one the run stops at the start with guidance, as there is no version to fall back from.
+						 - Without the switch nothing changes.
+	4.3.11 - (2026-11-27) - Shows the device and the selected driver package in the task sequence progress window (ModernDriverManagement issue #347):
+						 - Before the download the second line of the progress window reads, for example, 'Downloading Dell Latitude 7440 Windows 11 24H2 x64 driver pack (A05)', and before the install 'Installing ...' ('Staging ...' with -OSUpgrade). PreCache runs show only the download message.
+						 - The make and model are what the device reported. The Windows version, architecture and package version are the selected package's, so a package chosen by -OSVersionFallback shows its own Windows version, and a fallback package reads 'fallback driver pack'.
+						 - The message only appears when the task sequence shows its progress window. Failing to show it adds a line to the log and never stops the run. Debug mode logs the message instead.
+						 - New task sequence variables for later steps, such as a custom error dialog: MDMDetectedManufacturer, MDMDetectedModel and MDMDetectedSystemSKU hold what the device reported and are set before matching, so they are there when no package matches. MDMDriverPackageID, MDMDriverPackageName and MDMDriverPackageVersion hold the selected package and are set before the download.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = "BareMetal")]
 param(
@@ -415,6 +459,7 @@ param(
 	[parameter(Mandatory = $false, ParameterSetName = "OSUpgrade")]
 	[parameter(Mandatory = $false, ParameterSetName = "PreCache")]
 	[parameter(Mandatory = $false, ParameterSetName = "Debug")]
+	[parameter(Mandatory = $false, ParameterSetName = "XMLPackage")]
 	[switch]$OSVersionFallback,
 
 	[parameter(Mandatory = $false, ParameterSetName = "BareMetal", HelpMessage = "Allow the normal matching, download and install process on a virtual machine, using a package for its hypervisor or a generic virtual machine package.")]
@@ -423,7 +468,10 @@ param(
 	[parameter(Mandatory = $false, ParameterSetName = "PreCache")]
 	[parameter(Mandatory = $false, ParameterSetName = "Debug")]
 	[parameter(Mandatory = $false, ParameterSetName = "XMLPackage")]
-	[switch]$AllowVirtualMachine
+	[switch]$AllowVirtualMachine,
+
+	[parameter(Mandatory = $false, HelpMessage = "Finish successfully without drivers when no driver package is available or it cannot be downloaded, instead of failing the task sequence.")]
+	[switch]$AllowNoDriverPackage
 )
 Begin {
 	# Load Microsoft.SMS.TSEnvironment COM object
@@ -602,6 +650,10 @@ Process {
 			if ($ReturnCode -eq 0) {
 				Write-CMLogEntry -Value " - Successfully downloaded package content with PackageID: $($PackageID)" -Severity 1
 			}
+			elseif ($Script:AllowNoDriverPackageEnabled) {
+				# The caller sees the return code and treats the package as missing
+				Write-CMLogEntry -Value " - Failed to download package content with PackageID '$($PackageID)'. Return code was: $($ReturnCode)" -Severity 2
+			}
 			else {
 				Write-CMLogEntry -Value " - Failed to download package content with PackageID '$($PackageID)'. Return code was: $($ReturnCode)" -Severity 3
 				
@@ -636,7 +688,127 @@ Process {
 		Write-CMLogEntry -Value " - Setting task sequence variable OSDDownloadDestinationPath to a blank value" -Severity 1
 		$TSEnvironment.Value("OSDDownloadDestinationPath") = [System.String]::Empty
 	}
-	
+
+	function Set-TSVariableList {
+		param(
+			[parameter(Mandatory = $true, HelpMessage = "Specify the task sequence variable names and the values to set them to.")]
+			[ValidateNotNull()]
+			[System.Collections.Specialized.OrderedDictionary]$Variables
+		)
+		foreach ($Name in $Variables.Keys) {
+			Write-CMLogEntry -Value " - Setting task sequence variable $($Name) to: $($Variables[$Name])" -Severity 1
+			$TSEnvironment.Value($Name) = [string]$Variables[$Name]
+		}
+	}
+
+	function Test-TSProgressUIVisible {
+		# Microsoft's rule for when a custom action shows progress: in WinPE, back in the full operating system after
+		# setup, from boot media, in stand-alone mode, or when the deployment shows the progress window. Showing a
+		# message otherwise could open the window on a deployment set to hide it
+		if ([string]$TSEnvironment.Value("TSDisableProgressUI") -eq "True") {
+			return $false
+		}
+		foreach ($VariableName in @("_SMSTSInWinPE", "_SMSTSReturnToGINA", "_SMSTSStandAloneMode", "_SMSTSShowProgressUI")) {
+			if ([string]$TSEnvironment.Value($VariableName) -eq "True") {
+				return $true
+			}
+		}
+		return ([string]$TSEnvironment.Value("_SMSTSLaunchMode") -in @("CD", "DVD", "USB"))
+	}
+
+	function Show-TSProgressMessage {
+		param(
+			[parameter(Mandatory = $false, HelpMessage = "Specify the text for the second line of the task sequence progress window. Nothing is shown when it is blank.")]
+			[AllowNull()]
+			[AllowEmptyString()]
+			[string]$Message,
+
+			[parameter(Mandatory = $true, HelpMessage = "Specify how far through the step the run is, out of MaxStep.")]
+			[uint32]$Step,
+
+			[parameter(Mandatory = $true, HelpMessage = "Specify the number of parts the step is split into.")]
+			[uint32]$MaxStep
+		)
+		if ([string]::IsNullOrEmpty($Message)) {
+			return
+		}
+
+		# Best effort (ModernDriverManagement issue #347): the message only helps whoever is watching the deployment,
+		# so failing to show it is logged as information and never stops the run. The progress window cannot be
+		# reached in the full operating system when nobody is logged on, for example
+		try {
+			if (-not (Test-TSProgressUIVisible)) {
+				Write-CMLogEntry -Value " - Progress window is hidden for this run, so this message is not shown: $($Message)" -Severity 1
+				return
+			}
+			if ($null -eq $Script:TSProgressUI) {
+				$Script:TSProgressUI = New-Object -ComObject "Microsoft.SMS.TsProgressUI" -ErrorAction Stop
+			}
+
+			# The task sequence step number and step count keep the window's overall progress bar where it was
+			[uint32]$CurrentStep = 0
+			[uint32]$StepCount = 0
+			[uint32]::TryParse([string]$TSEnvironment.Value("_SMSTSNextInstructionPointer"), [ref]$CurrentStep) | Out-Null
+			[uint32]::TryParse([string]$TSEnvironment.Value("_SMSTSInstructionTableSize"), [ref]$StepCount) | Out-Null
+
+			$Script:TSProgressUI.ShowActionProgress([string]$TSEnvironment.Value("_SMSTSOrgName"), [string]$TSEnvironment.Value("_SMSTSPackageName"), [string]$TSEnvironment.Value("_SMSTSCustomProgressDialogMessage"), [string]$TSEnvironment.Value("_SMSTSCurrentActionName"), $CurrentStep, $StepCount, $Message, $Step, $MaxStep)
+			Write-CMLogEntry -Value " - Progress window message: $($Message)" -Severity 1
+		}
+		catch [System.Exception] {
+			Write-CMLogEntry -Value " - Unable to show the progress window message '$($Message)', continuing without it. Error message: $($_.Exception.Message)" -Severity 1
+		}
+	}
+
+	function Get-DriverPackageProgressMessage {
+		param(
+			[parameter(Mandatory = $true, HelpMessage = "Specify the phase the message is for.")]
+			[ValidateSet("Download", "Install")]
+			[string]$Phase,
+
+			[parameter(Mandatory = $false, HelpMessage = "Specify the computer details object from Get-ComputerData function.")]
+			[AllowNull()]
+			[PSCustomObject]$ComputerData,
+
+			[parameter(Mandatory = $false, HelpMessage = "Specify the selected driver package object. Nothing is returned when there is none.")]
+			[AllowNull()]
+			[PSCustomObject]$DriverPackage
+		)
+		if (($null -eq $ComputerData) -or ($null -eq $DriverPackage)) {
+			return
+		}
+
+		# An OSUpgrade run stages the drivers for setup.exe. PreCache only downloads, and an XML OSUpdate run has no
+		# install phase, so neither gets an install message
+		$Action = "Downloading"
+		if ($Phase -like "Install") {
+			switch ($Script:DeploymentMode) {
+				"OSUpgrade" { $Action = "Staging" }
+				{ $_ -in @("BareMetal", "DriverUpdate") } { $Action = "Installing" }
+				default { return }
+			}
+		}
+
+		# Reads 'Installing Dell Latitude 7440 Windows 11 24H2 x64 driver pack (A05)' (ModernDriverManagement issue #347).
+		# The make and model are what the device reported. The operating system is the selected package's, which is an
+		# earlier version than TargetOSVersion when -OSVersionFallback selected it
+		$Manufacturer = ([string]$ComputerData.Manufacturer).Trim()
+		$DeviceName = ([string]$ComputerData.Model).Trim()
+		if ((-not [string]::IsNullOrEmpty($Manufacturer)) -and ($DeviceName -ne $Manufacturer) -and (-not $DeviceName.StartsWith("$($Manufacturer) ", [System.StringComparison]::OrdinalIgnoreCase))) {
+			# HP models already start with the make ('HP EliteBook 840 G9'), Dell and Lenovo models do not
+			$DeviceName = "$($Manufacturer) $($DeviceName)".Trim()
+		}
+		$PackageKind = "driver pack"
+		if ([string]$DriverPackage.PackageName -match "Driver Fallback Package") {
+			$PackageKind = "fallback driver pack"
+		}
+		$MessageParts = @($Action, $DeviceName, $DriverPackage.OSName, $DriverPackage.OSVersion, $DriverPackage.Architecture, $PackageKind) | Where-Object { -not [string]::IsNullOrEmpty($_) }
+		$Message = $MessageParts -join " "
+		if (-not [string]::IsNullOrEmpty($DriverPackage.PackageVersion)) {
+			$Message = "$($Message) ($($DriverPackage.PackageVersion))"
+		}
+		return $Message
+	}
+
 	function New-TerminatingErrorRecord {
 		param(
 			[parameter(Mandatory = $false, HelpMessage = "Specify the exception message details.")]
@@ -706,7 +878,10 @@ Process {
 	}
 
 	function Get-DeploymentType {
-		switch ($PSCmdlet.ParameterSetName) {
+		[CmdletBinding()]
+		param ()
+
+		switch ($Script:PSCmdlet.ParameterSetName) {
 			"XMLPackage" {
 				# Set required variables for XMLPackage parameter set
 				$Script:DeploymentMode = $Script:XMLDeploymentType
@@ -727,7 +902,26 @@ Process {
 		}
 	}
 
+	function Test-OSVersionFallbackTarget {
+		[CmdletBinding()]
+		param ()
+
+		# OSVersionFallback looks for packages built for an earlier Windows version than the target, so it needs
+		# one. Every deployment type takes it from -TargetOSVersion except DriverUpdate, which reads the running
+		# operating system. The parameter is mandatory in the AdminService parameter sets but optional with
+		# XMLPackage, and with no target the version comparison would throw (DriverAutomationTool issue #998)
+		if ($OSVersionFallback.IsPresent -and ($Script:PSCmdlet.ParameterSetName -like "XMLPackage") -and ($Script:DeploymentMode -notlike "DriverUpdate") -and ([string]::IsNullOrEmpty($TargetOSVersion))) {
+			Write-CMLogEntry -Value " - OSVersionFallback needs a target operating system version to fall back from, and none was given. Add -TargetOSVersion to the command line, or use -XMLDeploymentType DriverUpdate, which reads the version from the running operating system" -Severity 3
+
+			# Throw terminating error
+			$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+		}
+	}
+
 	function Get-PackageSiteCode {
+		[CmdletBinding()]
+		param ()
+
 		# Packages are global data in a hierarchy (CAS with multiple primary sites), so the AdminService on
 		# any site returns the packages created at every site. When a site code is set, only packages created
 		# at that site are considered, so a device cannot select a package from another primary site whose
@@ -762,6 +956,40 @@ Process {
 		}
 	}
 
+	function Get-AllowNoDriverPackage {
+		[CmdletBinding()]
+		param ()
+
+		# Opt-in: a device with no driver package, or whose package cannot be downloaded, finishes without
+		# drivers instead of failing the task sequence. A task sequence variable is always a string, so the
+		# value is compared rather than tested directly: 'False' and '0' are both true in PowerShell.
+		$Script:AllowNoDriverPackageEnabled = $AllowNoDriverPackage.IsPresent
+		$AllowNoDriverPackageSource = "parameter input"
+		if ((-not $Script:AllowNoDriverPackageEnabled) -and ($Script:PSCmdLet.ParameterSetName -notlike "Debug")) {
+			$AllowNoDriverPackageSource = "TS environment variable 'MDMAllowNoDriverPackage'"
+			$AllowNoDriverPackageValue = ([string]$TSEnvironment.Value("MDMAllowNoDriverPackage")).Trim()
+			if ($AllowNoDriverPackageValue -in "True", "1") {
+				$Script:AllowNoDriverPackageEnabled = $true
+			}
+			elseif ($AllowNoDriverPackageValue -notin "False", "0", "") {
+				Write-CMLogEntry -Value " - Value '$($AllowNoDriverPackageValue)' from $($AllowNoDriverPackageSource) is not valid. Use 'True' or '1' to allow a run without a driver package, or 'False' or '0' to leave it off" -Severity 3
+
+				# Throw terminating error
+				$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+			}
+		}
+
+		if ($Script:AllowNoDriverPackageEnabled) {
+			Write-CMLogEntry -Value " - AllowNoDriverPackage enabled from $($AllowNoDriverPackageSource), the run finishes without drivers if no driver package is available or it cannot be downloaded" -Severity 1
+
+			# A later step can test this variable. It starts at False so a rerun does not inherit an earlier result
+			if ($Script:PSCmdLet.ParameterSetName -notlike "Debug") {
+				Write-CMLogEntry -Value " - Setting task sequence variable MDMDriverPackageSkipped to: False" -Severity 1
+				$TSEnvironment.Value("MDMDriverPackageSkipped") = "False"
+			}
+		}
+	}
+
 	function ConvertTo-ObfuscatedUserName {
 		param(
 			[parameter(Mandatory = $true, HelpMessage = "Specify the user name string to be obfuscated for log output.")]
@@ -785,9 +1013,12 @@ Process {
 	}
 	
 	function Test-AdminServiceData {
+		[CmdletBinding()]
+		param ()
+
 		# Validate correct value have been either set as a TS environment variable or passed as parameter input for service account user name used to authenticate against the AdminService
 		if ([string]::IsNullOrEmpty($Script:UserName)) {
-			switch ($PSCmdLet.ParameterSetName) {
+			switch ($Script:PSCmdLet.ParameterSetName) {
 				"Debug" {
 					Write-CMLogEntry -Value " - Required service account user name could not be determined from parameter input" -Severity 3
 					
@@ -910,6 +1141,9 @@ Process {
 	}
 	
 	function Get-AdminServiceEndpointType {
+		[CmdletBinding()]
+		param ()
+
 		switch ($Script:DeploymentMode) {
 			"BareMetal" {
 				$SMSInWinPE = $TSEnvironment.Value("_SMSTSInWinPE")
@@ -1043,6 +1277,9 @@ Process {
 			That is precisely what the module was doing underneath, so no app registration or task
 			sequence variable has to change.
 		#>
+		[CmdletBinding()]
+		param ()
+
 		# Reuse a cached token while more than five minutes of its lifetime remain. A driver package
 		# phase on a slow link can outlive a token, and nothing here refreshed one previously.
 		if (($null -ne $Script:AuthTokenExpiry) -and ((Get-Date) -lt $Script:AuthTokenExpiry.AddMinutes(-5))) {
@@ -1705,6 +1942,9 @@ public class DATPinnedCertificateValidation
 	}
 	
 	function Get-DriverPackages {
+		[CmdletBinding()]
+		param ()
+
 		try {
 			# Retrieve driver packages but filter out matches depending on script operational mode
 			switch ($OperationalMode) {
@@ -1746,11 +1986,18 @@ public class DATPinnedCertificateValidation
 				return $Packages
 			}
 			else {
-				Write-CMLogEntry -Value " - Retrieved a total of '0' driver packages from $($Script:PackageSource) matching operational mode: $($OperationalMode)" -Severity 3
+				$NoPackagesSeverity = if ($Script:AllowNoDriverPackageEnabled) { 2 } else { 3 }
+				Write-CMLogEntry -Value " - Retrieved a total of '0' driver packages from $($Script:PackageSource) matching operational mode: $($OperationalMode)" -Severity $NoPackagesSeverity
 				if (-not ([string]::IsNullOrEmpty($Script:PackageSiteCode))) {
-					Write-CMLogEntry -Value " - Only packages created at site '$($Script:PackageSiteCode)' were considered. Check that the site code is the site where the driver packages were created" -Severity 3
+					Write-CMLogEntry -Value " - Only packages created at site '$($Script:PackageSiteCode)' were considered. Check that the site code is the site where the driver packages were created" -Severity $NoPackagesSeverity
 				}
-				
+
+				# Reaching here means the query worked and found nothing. A failed query goes to the catch block below
+				if ($Script:AllowNoDriverPackageEnabled) {
+					Write-CMLogEntry -Value " - AllowNoDriverPackage is enabled, so the run continues. If every device reports this, check the Filter parameter and the site code" -Severity 2
+					return
+				}
+
 				# Throw terminating error				
 				$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
 			}
@@ -1823,8 +2070,13 @@ public class DATPinnedCertificateValidation
 				$ComputerDetails.SystemSKU = ((Get-WmiObject -Class "Win32_ComputerSystem" | Select-Object -ExpandProperty Model).SubString(0, 4)).Trim()
 			}
 			"*Panasonic*" {
-				$ComputerDetails.Manufacturer = "Panasonic Corporation"
+				# The Driver Automation Tool sets 'Panasonic' as the Manufacturer of the packages it builds, so that
+				# is the name used here. Confirm-DriverPackage also accepts 'Panasonic Corporation', the name this
+				# script used before, so packages renamed by hand to match it still match (DriverAutomationTool issue #980)
+				$ComputerDetails.Manufacturer = "Panasonic"
 				$ComputerDetails.Model = (Get-WmiObject -Class "Win32_ComputerSystem" | Select-Object -ExpandProperty Model).Trim()
+				# The board reports the catalog's model ID followed by a variant letter (FZ55-3 reports FZ55-3H);
+				# Confirm-SystemSKU matches the two for Panasonic
 				$ComputerDetails.SystemSKU = (Get-CIMInstance -ClassName "MS_SystemInformation" -NameSpace "root\WMI").BaseBoardProduct.Trim()
 			}
 			"*Viglen*" {
@@ -2004,6 +2256,9 @@ public class DATPinnedCertificateValidation
 	}
 
 	function Get-ComputerSystemType {
+		[CmdletBinding()]
+		param ()
+
 		$ComputerSystem = Get-WmiObject -Class "Win32_ComputerSystem"
 		$ComputerSystemType = $ComputerSystem | Select-Object -ExpandProperty "Model"
 		$Hypervisor = Get-VirtualMachineHypervisor -Manufacturer "$($ComputerSystem.Manufacturer)" -Model "$($ComputerSystemType)"
@@ -2065,6 +2320,9 @@ public class DATPinnedCertificateValidation
 	}
 	
 	function Get-OperatingSystemVersion {
+		[CmdletBinding()]
+		param ()
+
 		if (($Script:PSCmdlet.ParameterSetName -like "DriverUpdate") -or ($Script:PSCmdlet.ParameterSetName -like "OSUpgrade")) {
 			$OperatingSystemVersion = Get-WmiObject -Class "Win32_OperatingSystem" | Select-Object -ExpandProperty "Version"
 			if ($OperatingSystemVersion -like "10.0.*") {
@@ -2146,10 +2404,16 @@ public class DATPinnedCertificateValidation
 		$DriverPackagesCount = ($DriverPackages | Measure-Object).Count
 		Write-CMLogEntry -Value " - Initial count of driver packages before starting filtering process: $($DriverPackagesCount)" -Severity 1
 		
-		# Filter out driver packages that does not match with the vendor
-		Write-CMLogEntry -Value " - Filtering driver package results to detected computer manufacturer: $($ComputerData.Manufacturer)" -Severity 1
+		# Filter out driver packages that does not match with the vendor. Panasonic packages built by the Driver
+		# Automation Tool carry 'Panasonic'; 'Panasonic Corporation' is also accepted, as earlier versions of this
+		# script required it and packages renamed by hand to suit them should keep working (DriverAutomationTool issue #980)
+		$ManufacturerAliases = @()
+		if ($ComputerData.Manufacturer -eq "Panasonic") {
+			$ManufacturerAliases = @("Panasonic Corporation")
+		}
+		Write-CMLogEntry -Value " - Filtering driver package results to detected computer manufacturer: $((@($ComputerData.Manufacturer) + $ManufacturerAliases) -join ' or ')" -Severity 1
 		$DriverPackages = $DriverPackages | Where-Object {
-			$_.Manufacturer -like $ComputerData.Manufacturer
+			($_.Manufacturer -like $ComputerData.Manufacturer) -or ($_.Manufacturer -in $ManufacturerAliases)
 		}
 		$DriverPackagesCount = ($DriverPackages | Measure-Object).Count
 		Write-CMLogEntry -Value " - Count of driver packages after filter processing: $($DriverPackagesCount)" -Severity 1
@@ -2221,10 +2485,17 @@ public class DATPinnedCertificateValidation
 			}
 			Write-CMLogEntry -Value "[DriverPackage:$($DriverPackageDetails.PackageID)]: Processing driver package with $($DetectionMethodsCount) detection methods: $($DriverPackageDetails.PackageName)" -Severity 1
 			
+			# Reset per package: a package skipped below for missing SystemSKU values must not inherit the previous package's match result
+			$ComputerDetectionMethodResult = $null
 			switch ($ComputerDetectionMethod) {
 				"SystemSKU" {
 					if ([string]::IsNullOrEmpty($DriverPackageDetails.SystemSKU)) {
 						Write-CMLogEntry -Value "[DriverPackage:$($DriverPackageDetails.PackageID)]: Driver package was skipped due to missing SystemSKU values in description field" -Severity 2
+					}
+					elseif ($DriverPackageDetails.SystemSKU -match "no baseboard IDs published") {
+						# Built by the Driver Automation Tool for a model whose OEM catalog published no baseboard IDs: the description says so instead of listing any (issue #979), so match on computer model
+						Write-CMLogEntry -Value "[DriverPackage:$($DriverPackageDetails.PackageID)]: Driver package description lists no SystemSKU values (none were published for this model), matching on computer model instead" -Severity 1
+						$ComputerDetectionMethodResult = Confirm-ComputerModel -DriverPackageInput $DriverPackageDetails.Model -ComputerData $ComputerData
 					}
 					else {
 						# Attempt to match against SystemSKU
@@ -2385,10 +2656,15 @@ public class DATPinnedCertificateValidation
 					}
 				}
 				else {
-					Write-CMLogEntry -Value " - Retrieved a total of '0' fallback driver packages from AdminService matching operational mode: $($OperationalMode)" -Severity 3
-					
-					# Throw terminating error					
-					$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+					if ($Script:AllowNoDriverPackageEnabled) {
+						Write-CMLogEntry -Value " - Retrieved a total of '0' fallback driver packages from AdminService matching operational mode: $($OperationalMode)" -Severity 2
+					}
+					else {
+						Write-CMLogEntry -Value " - Retrieved a total of '0' fallback driver packages from AdminService matching operational mode: $($OperationalMode)" -Severity 3
+
+						# Throw terminating error
+						$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+					}
 				}
 			}
 			catch [System.Exception] {
@@ -2557,7 +2833,31 @@ public class DATPinnedCertificateValidation
 			Detected = $null
 			SystemSKUValue = $null
 		}
-		
+
+		# Panasonic: the catalog lists a model ID such as FZ55-3, and the board reports that ID followed by a
+		# variant letter (MS_SystemInformation.BaseBoardProduct FZ55-3H; Panasonic publishes the pairs, and every
+		# board is its ID plus 'H'). Panasonic's own detection rules and the Driver Automation Tool's Intune scripts
+		# both test whether the board contains the ID, whereas the checks below test whether the package input
+		# contains the board, so they never matched. A board matches an ID it equals, or that ID followed by
+		# letters only, so FZ55-1 cannot claim an FZ55-10 board and a bare FZ55 cannot claim every generation
+		# (DriverAutomationTool issue #980). The input is tokenised here because the split below leaves a
+		# leading comma on a single ID.
+		if (($ComputerData.Manufacturer -eq "Panasonic") -and (-not [string]::IsNullOrEmpty($ComputerData.SystemSKU))) {
+			$PanasonicModelIDs = $DriverPackageInput -split "[,;\s]+" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+			foreach ($PanasonicModelID in $PanasonicModelIDs) {
+				if ($ComputerData.SystemSKU -match ("^" + [regex]::Escape($PanasonicModelID) + "[A-Za-z]*$")) {
+					Write-CMLogEntry -Value " - Matched SystemSKU: $($ComputerData.SystemSKU) (Panasonic model ID: $($PanasonicModelID))" -Severity 1
+
+					# The device value is returned, as the single SystemSKU match does, so every package matched
+					# for this device carries the same value into Confirm-DriverPackageList
+					$SystemSKUDetectionResult.SystemSKUValue = $ComputerData.SystemSKU
+					$SystemSKUDetectionResult.Detected = $true
+
+					return $SystemSKUDetectionResult
+				}
+			}
+		}
+
 		# Attempt to determine if the driver package input matches with the computer data input and account for multiple SystemSKU's by separating them with the detected delimiter
 		if (-not ([string]::IsNullOrEmpty($SystemSKUDelimiter))) {
 			# Construct table for keeping track of matched SystemSKU items
@@ -2633,6 +2933,13 @@ public class DATPinnedCertificateValidation
 			[parameter(Mandatory = $false, HelpMessage = "Set to True to check for drivers packages that matches earlier versions of Windows than what's detected from admin service call.")]
 			[bool]$OSVersionFallback = $false
 		)
+		# Only happens with AllowNoDriverPackage, as Get-DriverPackages otherwise stops the run. The second
+		# call for OSVersionFallback lands here too, and Confirm-DriverPackage does not accept an empty list
+		if ($null -eq $DriverPackages) {
+			Write-CMLogEntry -Value " - No driver packages were retrieved, skipping driver package matching" -Severity 2
+			return
+		}
+
 		# A physical device is matched once, exactly as before
 		if ($null -eq $Script:VirtualMachine) {
 			Confirm-DriverPackage -ComputerData $ComputerData -OSImageData $OSImageDetails -DriverPackage $DriverPackages -OSVersionFallback $OSVersionFallback
@@ -2659,9 +2966,16 @@ public class DATPinnedCertificateValidation
 	}
 
 	function Confirm-VirtualMachineDriverPackage {
+		[CmdletBinding()]
+		param ()
+
 		# Last check before download: whatever path selected the package, a virtual machine only ever
 		# installs a package for its hypervisor or a generic virtual machine package
 		$SelectedPackage = @($DriverPackageList)[0]
+		if (($null -eq $SelectedPackage) -and $Script:AllowNoDriverPackageEnabled) {
+			Write-CMLogEntry -Value " - No virtual machine driver package was selected and AllowNoDriverPackage is enabled, so there is nothing to confirm" -Severity 2
+			return
+		}
 		if (($null -eq $SelectedPackage) -or ($SelectedPackage.Manufacturer -notin $Script:VirtualMachine.PackageManufacturers)) {
 			Write-CMLogEntry -Value " - Selected driver package '$($SelectedPackage.PackageName)' has manufacturer '$($SelectedPackage.Manufacturer)', which is not a virtual machine package manufacturer ($($Script:VirtualMachine.PackageManufacturers -join ', ')); script execution will be terminated" -Severity 3
 
@@ -2672,6 +2986,9 @@ public class DATPinnedCertificateValidation
 	}
 
 	function Confirm-DriverPackageList {
+		[CmdletBinding()]
+		param ()
+
 		switch ($DriverPackageList.Count) {
 			0 {
 				Write-CMLogEntry -Value " - Amount of driver packages detected by validation process: $($DriverPackageList.Count)" -Severity 2
@@ -2696,6 +3013,9 @@ public class DATPinnedCertificateValidation
 						if ($Script:UseDriverFallbackEnabled) {
 							Write-CMLogEntry -Value " - Validation process detected an empty list of matched driver packages, however the UseDriverFallback parameter was specified" -Severity 1
 						}
+						elseif ($Script:AllowNoDriverPackageEnabled) {
+							Write-CMLogEntry -Value " - Validation after fallback process detected an empty list of matched driver packages, however AllowNoDriverPackage is enabled, the run continues without drivers" -Severity 2
+						}
 						else {
 							Write-CMLogEntry -Value " - Validation after fallback process failed with empty list of matched driver packages, script execution will be terminated" -Severity 3
 							
@@ -2707,6 +3027,9 @@ public class DATPinnedCertificateValidation
 				else {
 					if ($Script:UseDriverFallbackEnabled) {
 						Write-CMLogEntry -Value " - Validation process detected an empty list of matched driver packages, however the UseDriverFallback parameter was specified" -Severity 1
+					}
+					elseif ($Script:AllowNoDriverPackageEnabled) {
+						Write-CMLogEntry -Value " - Validation process detected an empty list of matched driver packages, however AllowNoDriverPackage is enabled, the run continues without drivers" -Severity 2
 					}
 					else {
 						Write-CMLogEntry -Value " - Validation failed with empty list of matched driver packages, script execution will be terminated" -Severity 3
@@ -2760,14 +3083,23 @@ public class DATPinnedCertificateValidation
 	}
 	
 	function Confirm-FallbackDriverPackageList {
+		[CmdletBinding()]
+		param ()
+
 		if ($Script:SkipFallbackDriverPackageValidation -eq $false) {
 			switch ($DriverPackageList.Count) {
 				0 {
-					Write-CMLogEntry -Value " - Amount of fallback driver packages detected by validation process: $($DriverPackageList.Count)" -Severity 3
-					Write-CMLogEntry -Value " - Validation failed with empty list of matched fallback driver packages, script execution will be terminated" -Severity 3
-					
-					# Throw terminating error					
-					$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+					if ($Script:AllowNoDriverPackageEnabled) {
+						Write-CMLogEntry -Value " - Amount of fallback driver packages detected by validation process: $($DriverPackageList.Count)" -Severity 2
+						Write-CMLogEntry -Value " - Validation detected an empty list of matched fallback driver packages, however AllowNoDriverPackage is enabled, the run continues without drivers" -Severity 2
+					}
+					else {
+						Write-CMLogEntry -Value " - Amount of fallback driver packages detected by validation process: $($DriverPackageList.Count)" -Severity 3
+						Write-CMLogEntry -Value " - Validation failed with empty list of matched fallback driver packages, script execution will be terminated" -Severity 3
+
+						# Throw terminating error
+						$PSCmdlet.ThrowTerminatingError((New-TerminatingErrorRecord))
+					}
 				}
 				1 {
 					Write-CMLogEntry -Value " - Amount of fallback driver packages detected by validation process: $($DriverPackageList.Count)" -Severity 1
@@ -2789,6 +3121,9 @@ public class DATPinnedCertificateValidation
 	}
 	
 	function Invoke-DownloadDriverPackageContent {
+		[CmdletBinding()]
+		param ()
+
 		Write-CMLogEntry -Value " - Attempting to download content files for matched driver package: $($DriverPackageList[0].PackageName)" -Severity 1
 		
 		# Depending on current deployment type, attempt to download driver package content
@@ -2829,6 +3164,11 @@ public class DATPinnedCertificateValidation
 			
 			# Handle return value for successful download of driver package content files
 			return $DriverPackageContentLocation
+		}
+		elseif ($Script:AllowNoDriverPackageEnabled) {
+			# Returns no content location, which is how the main flow knows to skip the install phase
+			Write-CMLogEntry -Value " - Driver package content could not be downloaded, however AllowNoDriverPackage is enabled, the run continues without drivers" -Severity 2
+			return
 		}
 		else {
 			Write-CMLogEntry -Value " - Driver package content download process returned an unhandled exit code: $($DownloadInvocation)" -Severity 3
@@ -3034,7 +3374,7 @@ public class DATPinnedCertificateValidation
 	}
 	
 	Write-CMLogEntry -Value "[ApplyDriverPackage]: Apply Driver Package process initiated" -Severity 1
-	Write-CMLogEntry -Value " - Script version: 4.3.6" -Severity 1
+	Write-CMLogEntry -Value " - Script version: 4.3.11" -Severity 1
 	if ($PSCmdLet.ParameterSetName -like "Debug") {
 		Write-CMLogEntry -Value " - Apply driver package process initiated in debug mode" -Severity 1
 	}
@@ -3042,7 +3382,7 @@ public class DATPinnedCertificateValidation
 	Write-CMLogEntry -Value " - Apply driver package operational mode: $($OperationalMode)" -Severity 1
 	Write-CMLogEntry -Value " - Endpoint: '$($Endpoint)' | Filter: '$($Filter)' | DriverInstallMode: '$($DriverInstallMode)'" -Severity 1
 	Write-CMLogEntry -Value " - Target OS: '$($TargetOSName)' | Version: '$($TargetOSVersion)' | Architecture: '$($TargetOSArchitecture)'" -Severity 1
-	Write-CMLogEntry -Value " - UseDriverFallback: $($UseDriverFallback.IsPresent) | OSVersionFallback: $($OSVersionFallback.IsPresent) | AllowVirtualMachine: $($AllowVirtualMachine.IsPresent)" -Severity 1
+	Write-CMLogEntry -Value " - UseDriverFallback: $($UseDriverFallback.IsPresent) | OSVersionFallback: $($OSVersionFallback.IsPresent) | AllowVirtualMachine: $($AllowVirtualMachine.IsPresent) | AllowNoDriverPackage: $($AllowNoDriverPackage.IsPresent)" -Severity 1
 
 	# Set script error preference variable
 	$ErrorActionPreference = "Stop"
@@ -3063,8 +3403,14 @@ public class DATPinnedCertificateValidation
 		# Determine the deployment type mode for driver package installation
 		Get-DeploymentType
 
+		# Stop now if OSVersionFallback was passed without a target version to fall back from
+		Test-OSVersionFallbackTarget
+
 		# Determine the site code that driver packages must have been created at, if any
 		Get-PackageSiteCode
+
+		# Determine if the run may finish without drivers when no driver package is available
+		Get-AllowNoDriverPackage
 
 		# Determine if running on supported computer system type
 		Get-ComputerSystemType
@@ -3084,10 +3430,20 @@ public class DATPinnedCertificateValidation
 		
 		# Validate required computer details have successfully been gathered from WMI
 		Test-ComputerDetails -InputObject $ComputerData
-		
+
+		# Make what the device reported available to later steps, such as a custom error dialog, including when no
+		# driver package matches (ModernDriverManagement issue #347)
+		if ($PSCmdLet.ParameterSetName -notlike "Debug") {
+			Set-TSVariableList -Variables ([ordered]@{
+				MDMDetectedManufacturer = $ComputerData.Manufacturer
+				MDMDetectedModel = $ComputerData.Model
+				MDMDetectedSystemSKU = $ComputerData.SystemSKU
+			})
+		}
+
 		# Determine the computer detection method to be used for matching against driver packages
 		$ComputerDetectionMethod = Set-ComputerDetectionMethod
-		
+
 		Write-CMLogEntry -Value "[PrerequisiteChecker]: Completed environment prerequisite checker" -Severity 1
 		
 		if ($Script:PSCmdLet.ParameterSetName -notlike "XMLPackage") {
@@ -3160,20 +3516,57 @@ public class DATPinnedCertificateValidation
 
 		# At this point, the code below here is not allowed to be executed in debug mode, as it requires access to the Microsoft.SMS.TSEnvironment COM object
 		if ($PSCmdLet.ParameterSetName -notlike "Debug") {
-			Write-CMLogEntry -Value "[DriverPackageDownload]: Starting driver package download phase" -Severity 1
-			
-			# Attempt to download the matched driver package content files from distribution point
-			$DriverPackageContentLocation = Invoke-DownloadDriverPackageContent
-			
-			Write-CMLogEntry -Value "[DriverPackageDownload]: Completed driver package download phase" -Severity 1
-			Write-CMLogEntry -Value "[DriverPackageInstall]: Starting driver package install phase" -Severity 1
-			
-			# Depending on deployment type, take action accordingly when applying the driver package files
-			Install-DriverPackageContent -ContentLocation $DriverPackageContentLocation
-			
-			Write-CMLogEntry -Value "[DriverPackageInstall]: Completed driver package install phase" -Severity 1
+			# Without AllowNoDriverPackage every empty list path has already stopped the run. Testing it here too
+			# means an empty list that gets here some other way still fails at the download, as it always has
+			if ((@($DriverPackageList).Count -eq 0) -and $Script:AllowNoDriverPackageEnabled) {
+				Write-CMLogEntry -Value " - No driver package is available for this device and AllowNoDriverPackage is enabled, skipping the download and install phases. No drivers were installed" -Severity 2
+				Write-CMLogEntry -Value " - Setting task sequence variable MDMDriverPackageSkipped to: True" -Severity 1
+				$TSEnvironment.Value("MDMDriverPackageSkipped") = "True"
+			}
+			else {
+				# Name the selected package for later steps, and show the device and package in the progress window
+				# (ModernDriverManagement issue #347). Neither stops the run if the list is somehow empty here
+				$SelectedDriverPackage = @($DriverPackageList)[0]
+				if ($null -ne $SelectedDriverPackage) {
+					Set-TSVariableList -Variables ([ordered]@{
+						MDMDriverPackageID = $SelectedDriverPackage.PackageID
+						MDMDriverPackageName = $SelectedDriverPackage.PackageName
+						MDMDriverPackageVersion = $SelectedDriverPackage.PackageVersion
+					})
+				}
+				Show-TSProgressMessage -Message (Get-DriverPackageProgressMessage -Phase "Download" -ComputerData $ComputerData -DriverPackage $SelectedDriverPackage) -Step 0 -MaxStep 2
+
+				Write-CMLogEntry -Value "[DriverPackageDownload]: Starting driver package download phase" -Severity 1
+
+				# Attempt to download the matched driver package content files from distribution point
+				$DriverPackageContentLocation = Invoke-DownloadDriverPackageContent
+
+				Write-CMLogEntry -Value "[DriverPackageDownload]: Completed driver package download phase" -Severity 1
+
+				if ([string]::IsNullOrEmpty($DriverPackageContentLocation) -and $Script:AllowNoDriverPackageEnabled) {
+					Write-CMLogEntry -Value " - Driver package content is not available and AllowNoDriverPackage is enabled, skipping the install phase. No drivers were installed" -Severity 2
+					Write-CMLogEntry -Value " - Setting task sequence variable MDMDriverPackageSkipped to: True" -Severity 1
+					$TSEnvironment.Value("MDMDriverPackageSkipped") = "True"
+				}
+				else {
+					# Shown again for the install, as the download may have replaced the message with its own progress
+					Show-TSProgressMessage -Message (Get-DriverPackageProgressMessage -Phase "Install" -ComputerData $ComputerData -DriverPackage $SelectedDriverPackage) -Step 1 -MaxStep 2
+
+					Write-CMLogEntry -Value "[DriverPackageInstall]: Starting driver package install phase" -Severity 1
+
+					# Depending on deployment type, take action accordingly when applying the driver package files
+					Install-DriverPackageContent -ContentLocation $DriverPackageContentLocation
+
+					Write-CMLogEntry -Value "[DriverPackageInstall]: Completed driver package install phase" -Severity 1
+				}
+			}
 		}
 		else {
+			# Debug mode has no task sequence, so it logs the progress window message a real run would show
+			$DebugProgressMessage = Get-DriverPackageProgressMessage -Phase "Download" -ComputerData $ComputerData -DriverPackage (@($DriverPackageList)[0])
+			if (-not [string]::IsNullOrEmpty($DebugProgressMessage)) {
+				Write-CMLogEntry -Value " - Progress window message a task sequence run would show: $($DebugProgressMessage)" -Severity 1
+			}
 			Write-CMLogEntry -Value " - Script has successfully completed debug mode" -Severity 1
 		}
 	}

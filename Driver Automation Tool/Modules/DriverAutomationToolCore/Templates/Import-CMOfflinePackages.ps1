@@ -39,6 +39,10 @@
 
 .EXAMPLE
     .\Import-CMOfflinePackages.ps1 -SiteServer CM01 -SiteCode PS1 -PackageSourceRoot \\CM01\Sources\DAT
+
+.NOTES
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
 [CmdletBinding()]
 param (

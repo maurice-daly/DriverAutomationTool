@@ -1,6 +1,9 @@
 <#
     Theme definitions for Driver Automation Tool v10.0
     Provides Dark and Light themes with rounded, modern aesthetics
+
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
 
 $script:Themes = @{
@@ -107,6 +110,12 @@ $script:Themes = @{
         # Accent colour tuned for readable text on dark card backgrounds (the base
         # AccentColor is too dim as text on dark surfaces -- use the lighter blue).
         AccentTextColor        = "#6DB3F2"
+        # Strong accent fill for white text (4.9:1) -- the Build Wizard's current step marker
+        AccentFillStrong       = "#0A6FD6"
+        # Faint accent tint behind a selected option card
+        AccentSubtle           = "#1F0B84F1"
+        # Secondary text (help lines, answers under a step) on card surfaces
+        TextSecondary          = "#94A3B8"
 
         # Modal / Pipeline
         PipelinePending        = "#4B5563"
@@ -217,6 +226,12 @@ $script:Themes = @{
         # Accent colour tuned for readable text on light card backgrounds (the lighter
         # accent blue is too faint on white -- keep the darker accent for text).
         AccentTextColor        = "#0078D4"
+        # Strong accent fill for white text -- the Build Wizard's current step marker
+        AccentFillStrong       = "#0067C0"
+        # Faint accent tint behind a selected option card
+        AccentSubtle           = "#140078D4"
+        # Secondary text (help lines, answers under a step) on card surfaces
+        TextSecondary          = "#475569"
 
         # Modal / Pipeline
         PipelinePending        = "#C8D1DC"

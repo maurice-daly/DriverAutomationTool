@@ -2,6 +2,9 @@
     Driver Automation Tool v2.0 - Main Application
     Modern WPF UI with rounded design
     Author: Maurice Daly
+
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
 
 param (
@@ -28,10 +31,10 @@ Add-Type -AssemblyName System.Windows.Forms
 # ModelItem implements INotifyPropertyChanged so that WPF bindings update automatically
 # when Selected changes -- no manual visual-tree walking required.
 $_existingType = ([System.Management.Automation.PSTypeName]'ModelItem').Type
-$_needsCompile = (-not $_existingType) -or (-not $_existingType.GetProperty('BIOSVersion')) -or (-not $_existingType.GetProperty('DriverStatus')) -or (-not $_existingType.GetProperty('SearchText'))
+$_needsCompile = (-not $_existingType) -or (-not $_existingType.GetProperty('BIOSVersion')) -or (-not $_existingType.GetProperty('DriverStatus')) -or (-not $_existingType.GetProperty('SearchText')) -or (-not $_existingType.GetProperty('Source'))
 if ($_needsCompile) {
     if ($_existingType) {
-        Write-Warning "ModelItem type is stale (missing BIOSVersion, DriverStatus or SearchText). Recompiling with a new name is not possible in the same AppDomain. Affected columns may be empty, and model search falls back to a slower per-field match, until a fresh PowerShell process is used."
+        Write-Warning "ModelItem type is stale (missing BIOSVersion, DriverStatus, SearchText or Source). Recompiling with a new name is not possible in the same AppDomain. Affected columns may be empty, model search falls back to a slower per-field match, and models with no SCCM driver pack are built with the global build type, until a fresh PowerShell process is used."
     }
     try {
     Add-Type -ReferencedAssemblies @('System.ComponentModel', 'System.ObjectModel', 'System.Runtime') -TypeDefinition @'
@@ -90,6 +93,9 @@ public class ModelItem : INotifyPropertyChanged {
     public string BIOSVersion { get; set; }
     public bool   BIOSOnly   { get; set; }
     public string DownloadURL { get; set; }
+    // DAT API catalog Source. HPReference / LenovoReference mark a model with no SCCM driver pack,
+    // which is built in Latest Drivers mode whatever the build type.
+    public string Source     { get; set; }
     private bool _isKnownModel;
     public bool IsKnownModel {
         get { return _isKnownModel; }
@@ -374,6 +380,86 @@ function Set-DATDialogCard {
     if (-not [double]::IsNaN($Dialog.Height)) { $Dialog.Height += 2 * $reach }
 }
 
+# Asks whether what is about to be typed belongs on GitHub instead. Feedback and testimonials reach
+# only the developer, so a bug or feature request sent that way cannot be tracked or followed.
+function New-DATGitHubIssuePrompt {
+    param ([Parameter(Mandatory)]$Theme)
+
+    $brush = { param ($Key) [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.ColorConverter]::ConvertFromString($Theme[$Key])) }
+    $issuesAddress = 'github.com/maurice-daly/DriverAutomationTool/issues'
+
+    $heading = [System.Windows.Controls.TextBlock]::new()
+    $heading.Text = 'Is this a bug report or a feature request?'
+    $heading.FontSize = 12
+    $heading.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $heading.TextWrapping = 'Wrap'
+    $heading.Foreground = & $brush 'WindowForeground'
+
+    $detail = [System.Windows.Controls.TextBlock]::new()
+    $detail.Text = 'These are better raised as a GitHub issue, where they can be tracked and you can follow the progress.'
+    $detail.FontSize = 11.5
+    $detail.TextWrapping = 'Wrap'
+    $detail.Foreground = & $brush 'InputPlaceholder'
+    $detail.Margin = [System.Windows.Thickness]::new(0, 2, 0, 6)
+
+    # The GitHub mark, drawn in the theme's text colour so it reads on dark and light cards
+    $logo = [System.Windows.Shapes.Path]::new()
+    $logo.Data = [System.Windows.Media.Geometry]::Parse('M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z')
+    $logo.Stretch = 'Uniform'
+    $logo.Width = 14
+    $logo.Height = 14
+    $logo.Fill = & $brush 'WindowForeground'
+    $logo.VerticalAlignment = 'Center'
+    $logo.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+
+    $linkText = [System.Windows.Controls.TextBlock]::new()
+    $linkText.Text = $issuesAddress
+    $linkText.FontSize = 12
+    $linkText.TextDecorations = [System.Windows.TextDecorations]::Underline
+    $linkText.Foreground = & $brush 'AccentTextColor'
+    $linkText.VerticalAlignment = 'Center'
+
+    $linkContent = [System.Windows.Controls.StackPanel]::new()
+    $linkContent.Orientation = 'Horizontal'
+    $linkContent.Children.Add($logo) | Out-Null
+    $linkContent.Children.Add($linkText) | Out-Null
+
+    $link = [System.Windows.Controls.Button]::new()
+    $link.Template = [System.Windows.Markup.XamlReader]::Parse(@"
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button">
+    <Border Background="Transparent"><ContentPresenter/></Border>
+</ControlTemplate>
+"@)
+    $link.Content = $linkContent
+    $link.HorizontalAlignment = 'Left'
+    $link.Cursor = [System.Windows.Input.Cursors]::Hand
+    $link.ToolTip = 'Open in your browser'
+    $link.Tag = "https://$issuesAddress"
+    $link.Add_Click({
+        # The dialog stays open so nothing typed is lost, but a Topmost one would cover the browser
+        $dialog = [System.Windows.Window]::GetWindow($this)
+        if ($null -ne $dialog) { $dialog.Topmost = $false }
+        try {
+            Start-Process $this.Tag -ErrorAction Stop
+        } catch {
+            Write-DATActivityLog "Could not open $($this.Tag): $($_.Exception.Message)" -Level Warn
+        }
+    })
+
+    $content = [System.Windows.Controls.StackPanel]::new()
+    $content.Children.Add($heading) | Out-Null
+    $content.Children.Add($detail) | Out-Null
+    $content.Children.Add($link) | Out-Null
+
+    $card = [System.Windows.Controls.Border]::new()
+    $card.Background = & $brush 'InputBackground'
+    $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
+    $card.Padding = [System.Windows.Thickness]::new(12, 10, 12, 10)
+    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 14)
+    $card.Child = $content
+    $card
+}
+
 # Enable dragging on title bar
 $TitleBar.Add_MouseLeftButtonDown({
     $Window.DragMove()
@@ -433,6 +519,7 @@ $btn_ThemeToggle.Add_Click({
         New-ItemProperty -Path $global:RegPath -Name 'Theme' -Value $script:CurrentTheme -PropertyType String -Force | Out-Null
         # Update the build progress modal if it's open
         Update-DATBuildModalTheme
+        Update-DATBuildProgressWindowTheme
         # Recolour log rows already loaded in the log viewer
         Update-DATLogTheme
     } catch {
@@ -525,6 +612,7 @@ $btn_FeedbackDown.Add_Click({
     $titleText.HorizontalAlignment = 'Center'
     $titleText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
     $panel.Children.Add($titleText) | Out-Null
+    $panel.Children.Add((New-DATGitHubIssuePrompt -Theme $theme)) | Out-Null
 
     # Subtitle
     $subtitleText = [System.Windows.Controls.TextBlock]::new()
@@ -1070,148 +1158,6 @@ if (-not $script:DATThemedScrollBarsHandlerRegistered) {
     } catch {
         Write-DATLogMessage -Message "Failed to register themed scrollbar class handler: $($_.Exception.Message)" -Severity 2 -Category 'UI'
     }
-}
-
-function Show-DATConfirmDialog {
-    param (
-        [string]$Title = "Confirm",
-        [string]$Message,
-        [string]$Icon = [char]0xE7BA,
-        [string]$ConfirmLabel = "Yes, Delete"
-    )
-
-    $script:dialogResult = $false
-    $theme = Get-DATTheme -ThemeName $script:CurrentTheme
-    $bgColor = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
-
-    $dlg = [System.Windows.Window]::new()
-    $dlg.WindowStyle = 'None'
-    $dlg.AllowsTransparency = $true
-    $dlg.Background = [System.Windows.Media.Brushes]::Transparent
-    $dlg.WindowStartupLocation = 'CenterOwner'
-    $dlg.Owner = $Window
-    $dlg.Width = 440
-    $dlg.SizeToContent = 'Height'
-    $dlg.Topmost = $false
-    $dlg.ResizeMode = 'NoResize'
-    $dlg.ShowInTaskbar = $false
-
-    $border = [System.Windows.Controls.Border]::new()
-    $border.Background = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.Color]::FromArgb(245, $bgColor.R, $bgColor.G, $bgColor.B))
-    $border.CornerRadius = [System.Windows.CornerRadius]::new(16)
-    $border.Padding = [System.Windows.Thickness]::new(28, 24, 28, 24)
-    $border.BorderBrush = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBorder']))
-    $border.BorderThickness = [System.Windows.Thickness]::new(1)
-    $shadow = [System.Windows.Media.Effects.DropShadowEffect]::new()
-    $shadow.BlurRadius = 30; $shadow.ShadowDepth = 0; $shadow.Opacity = 0.5
-    $shadow.Color = [System.Windows.Media.Colors]::Black
-    $border.Effect = $shadow
-
-    $panel = [System.Windows.Controls.StackPanel]::new()
-
-    # Warning icon
-    $iconText = [System.Windows.Controls.TextBlock]::new()
-    $iconText.Text = $Icon
-    $iconText.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
-    $iconText.FontSize = 28
-    $iconText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['StatusWarning']))
-    $iconText.HorizontalAlignment = 'Center'
-    $iconText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
-    $panel.Children.Add($iconText) | Out-Null
-
-    # Title
-    $titleText = [System.Windows.Controls.TextBlock]::new()
-    $titleText.Text = $Title
-    $titleText.FontSize = 16
-    $titleText.FontWeight = [System.Windows.FontWeights]::Bold
-    $titleText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['WindowForeground']))
-    $titleText.HorizontalAlignment = 'Center'
-    $titleText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
-    $panel.Children.Add($titleText) | Out-Null
-
-    # Message
-    $msgText = [System.Windows.Controls.TextBlock]::new()
-    $msgText.Text = $Message
-    $msgText.FontSize = 13
-    $msgText.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $msgText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['InputPlaceholder']))
-    $msgText.HorizontalAlignment = 'Center'
-    $msgText.TextAlignment = [System.Windows.TextAlignment]::Center
-    $msgText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 24)
-    $panel.Children.Add($msgText) | Out-Null
-
-    # Button row
-    $btnGrid = [System.Windows.Controls.Grid]::new()
-    $col1 = [System.Windows.Controls.ColumnDefinition]::new(); $col1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-    $col2 = [System.Windows.Controls.ColumnDefinition]::new(); $col2.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-    $btnGrid.ColumnDefinitions.Add($col1)
-    $btnGrid.ColumnDefinitions.Add($col2)
-
-    # Yes button (danger style)
-    $btnYes = [System.Windows.Controls.Button]::new()
-    $btnYes.Height = 36
-    $btnYes.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
-    $btnYes.Cursor = [System.Windows.Input.Cursors]::Hand
-    $yesTemplate = [System.Windows.Markup.XamlReader]::Parse(@"
-<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
-    <Border x:Name="bd" Background="$($theme['ButtonDanger'])" CornerRadius="8" Padding="16,8">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-    </Border>
-    <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True">
-            <Setter TargetName="bd" Property="Background" Value="$($theme['ButtonDangerHover'])"/>
-        </Trigger>
-    </ControlTemplate.Triggers>
-</ControlTemplate>
-"@)
-    $btnYes.Template = $yesTemplate
-    $btnYes.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['ButtonPrimaryForeground']))
-    $btnYes.FontSize = 13
-    $btnYes.FontWeight = [System.Windows.FontWeights]::SemiBold
-    $btnYes.Content = $ConfirmLabel
-    [System.Windows.Controls.Grid]::SetColumn($btnYes, 0)
-    $btnYes.Add_Click({ $script:dialogResult = $true; $dlg.Close() })
-    $btnGrid.Children.Add($btnYes) | Out-Null
-
-    # No button (secondary style)
-    $btnNo = [System.Windows.Controls.Button]::new()
-    $btnNo.Height = 36
-    $btnNo.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
-    $btnNo.Cursor = [System.Windows.Input.Cursors]::Hand
-    $noTemplate = [System.Windows.Markup.XamlReader]::Parse(@"
-<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
-    <Border x:Name="bd" Background="$($theme['ButtonSecondary'])" CornerRadius="8" Padding="16,8">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-    </Border>
-    <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True">
-            <Setter TargetName="bd" Property="Background" Value="$($theme['ButtonSecondaryHover'])"/>
-        </Trigger>
-    </ControlTemplate.Triggers>
-</ControlTemplate>
-"@)
-    $btnNo.Template = $noTemplate
-    $btnNo.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString($theme['ButtonSecondaryForeground']))
-    $btnNo.FontSize = 13
-    $btnNo.FontWeight = [System.Windows.FontWeights]::SemiBold
-    $btnNo.Content = "Cancel"
-    [System.Windows.Controls.Grid]::SetColumn($btnNo, 1)
-    $btnNo.Add_Click({ $script:dialogResult = $false; $dlg.Close() })
-    $btnGrid.Children.Add($btnNo) | Out-Null
-
-    $panel.Children.Add($btnGrid) | Out-Null
-    $border.Child = $panel
-    Set-DATDialogCard -Dialog $dlg -Card $border
-
-    $dlg.ShowDialog() | Out-Null
-    return $script:dialogResult
 }
 
 function Show-DATInfoDialog {
@@ -2025,8 +1971,16 @@ function Show-DATConfirmDialog {
     $dlg.WindowStyle = 'None'
     $dlg.AllowsTransparency = $true
     $dlg.Background = [System.Windows.Media.Brushes]::Transparent
-    $dlg.WindowStartupLocation = 'CenterOwner'
-    $dlg.Owner = $Window
+    # Some prompts are raised while the main window is still loading -- the duplicate BIOS package
+    # scan runs during the startup site connection. WPF refuses an Owner that has never been shown
+    # ("Cannot set Owner property to a Window that has not been shown previously"), which threw
+    # before the prompt appeared, so centre on screen until the main window is visible.
+    if ($Window -and $Window.IsVisible) {
+        $dlg.WindowStartupLocation = 'CenterOwner'
+        $dlg.Owner = $Window
+    } else {
+        $dlg.WindowStartupLocation = 'CenterScreen'
+    }
     $dlg.Width = 440
     $dlg.SizeToContent = 'Height'
     $dlg.Topmost = $false
@@ -3122,6 +3076,8 @@ function Show-DATBuildSummaryDialog {
         [string]$PackageType = 'Drivers',
         [string]$Elapsed = '',
         [bool]$HadErrors = $false,
+        # Every model finished, but a Latest Drivers package was incomplete (CompletedWithWarnings)
+        [bool]$HadWarnings = $false,
         [bool]$UploadSkipped = $false
     )
 
@@ -3133,6 +3089,10 @@ function Show-DATBuildSummaryDialog {
         $iconChar = [string][char]0xE7BA
         $iconColor = $theme['StatusWarning']
         $title = "Build Completed with Errors"
+    } elseif ($HadWarnings) {
+        $iconChar = [string][char]0xE7BA
+        $iconColor = $theme['StatusWarning']
+        $title = "Build Completed with Warnings"
     } elseif ($UploadSkipped) {
         # Packages were built locally but intentionally not uploaded to Intune
         $iconChar = [string][char]0xE896   # Download / saved-to-disk glyph
@@ -3387,12 +3347,14 @@ function Show-DATBuildSummaryDialog {
         $cellText = {
             param ($Version, $Status)
             $label = switch ("$Status") {
-                'Updated'   { 'Updated' }
-                'Current'   { 'Current' }
-                'Failed'    { 'Failed' }
-                'No update' { 'No update' }
-                'N/A'       { 'N/A' }
-                default     { '' }
+                'Updated'    { 'Updated' }
+                'Current'    { 'Current' }
+                'Incomplete' { 'Kept (incomplete build)' }
+                'Partial'    { 'Updated (incomplete)' }
+                'Failed'     { 'Failed' }
+                'No update'  { 'No update' }
+                'N/A'        { 'N/A' }
+                default      { '' }
             }
             $ver = if ([string]::IsNullOrWhiteSpace("$Version")) { '' } else { "$Version" }
             if ($ver -and $label) { "$ver  --  $label" }
@@ -3403,10 +3365,12 @@ function Show-DATBuildSummaryDialog {
         $statusBrush = {
             param ($Status)
             switch ("$Status") {
-                'Updated' { $successBrush }
-                'Failed'  { $errorBrush }
-                'Current' { $dimBrush }
-                default   { $dimBrush }
+                'Updated'    { $successBrush }
+                'Incomplete' { $warnBrush }
+                'Partial'    { $warnBrush }
+                'Failed'     { $errorBrush }
+                'Current'    { $dimBrush }
+                default      { $dimBrush }
             }
         }
 
@@ -3504,6 +3468,25 @@ function Show-DATBuildSummaryDialog {
         $elapsedText.HorizontalAlignment = 'Center'
         $elapsedText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 16)
         $panel.Children.Add($elapsedText) | Out-Null
+    }
+
+    # Incomplete Latest Drivers build: say what was done with it, since the counts above cannot.
+    if ($HadWarnings) {
+        $warnNoteBorder = [System.Windows.Controls.Border]::new()
+        $warnNoteBorder.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $warnNoteBorder.Padding = [System.Windows.Thickness]::new(12, 10, 12, 10)
+        $warnNoteBorder.Margin = [System.Windows.Thickness]::new(0, 0, 0, 16)
+        $warnNoteBorder.Background = [System.Windows.Media.SolidColorBrush]::new(
+            [System.Windows.Media.ColorConverter]::ConvertFromString($theme['StatusWarningBackground']))
+        $warnNoteBorder.BorderThickness = [System.Windows.Thickness]::new(1)
+        $warnNoteBorder.BorderBrush = $warnBrush
+        $warnNoteText = [System.Windows.Controls.TextBlock]::new()
+        $warnNoteText.Text = "Some driver components staged no drivers, so a driver package was incomplete. Where a package was already deployed it was kept rather than replaced; otherwise the partial package was published. The next run retries the failed components -- View Failures lists them and why."
+        $warnNoteText.TextWrapping = 'Wrap'
+        $warnNoteText.FontSize = 12
+        $warnNoteText.Foreground = $warnBrush
+        $warnNoteBorder.Child = $warnNoteText
+        $panel.Children.Add($warnNoteBorder) | Out-Null
     }
 
     # Upload-skipped note: packages were built as .intunewin only and NOT published to Intune.
@@ -3883,17 +3866,44 @@ function Show-DATBiosNamePromptModal {
     return $script:biosPromptResult
 }
 
+function Test-DATBugNoticeApplies {
+    <#
+    .SYNOPSIS
+        Whether the 10.1.9 Intune BIOS bug notice applies to this machine.
+    .DESCRIPTION
+        The notice is for machines that ran a build before 10.1.9 (10.0.0 to 10.1.8). Every such
+        build stored EULAAccepted = True and nothing clears it, so a machine without it at startup
+        never used an affected build. FirstRunVersion, recorded on a machine's first launch,
+        keeps that answer after the EULA has been accepted. An acknowledged notice never returns.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$EulaAcceptedAtStartup,
+        [AllowNull()][AllowEmptyString()][string]$FirstRunVersion,
+        [AllowNull()]$Acknowledged
+    )
+    if ($Acknowledged -eq 1) { return $false }
+    if ($EulaAcceptedAtStartup -ne 'True') { return $false }
+    $first = $null
+    if ([version]::TryParse($FirstRunVersion, [ref]$first) -and $first -ge [version]'10.1.9') { return $false }
+    return $true
+}
+
 function Show-DATBugNoticeModal {
     <#
     .SYNOPSIS
         Shows a one-time informational modal advising of Intune BIOS update bugs
-        that were corrected in build 10.1.9. Displayed only once per machine,
-        gated by the BugNoticeAcknowledged1019 registry value.
+        that were corrected in build 10.1.9, on machines that ran an earlier build
+        (Test-DATBugNoticeApplies). Displayed only once per machine, gated by the
+        BugNoticeAcknowledged1019 registry value.
     #>
+    param ([AllowNull()][AllowEmptyString()][string]$EulaAcceptedAtStartup)
 
-    # One-time gate -- do not show again once acknowledged
+    # Only machines upgraded from an affected build, and only until acknowledged
     $ackValue = (Get-ItemProperty -Path $global:RegPath -Name 'BugNoticeAcknowledged1019' -ErrorAction SilentlyContinue).BugNoticeAcknowledged1019
-    if ($ackValue -eq 1) { return }
+    $firstRun = (Get-ItemProperty -Path $global:RegPath -Name 'FirstRunVersion' -ErrorAction SilentlyContinue).FirstRunVersion
+    if (-not (Test-DATBugNoticeApplies -EulaAcceptedAtStartup $EulaAcceptedAtStartup -FirstRunVersion $firstRun -Acknowledged $ackValue)) { return }
 
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
     $bgColor  = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
@@ -4523,6 +4533,7 @@ function Show-DATTestimonialModal {
     $title.FontWeight = [System.Windows.FontWeights]::Bold
     $panel.Children.Add($title) | Out-Null
     $panel.Children.Add((& $newText 'If the Driver Automation Tool has helped you, a few words about it helps others decide whether it is right for them. You choose whether your testimonial may be published.' 12.5 'WindowForeground' 16)) | Out-Null
+    $panel.Children.Add((New-DATGitHubIssuePrompt -Theme $theme)) | Out-Null
 
     $textBoxTemplate = [System.Windows.Markup.XamlReader]::Parse(@"
 <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -4625,7 +4636,8 @@ function Show-DATTestimonialModal {
 
     $state.Error = & $newText '' 12 'StatusError' 12
     $state.Error.Visibility = 'Collapsed'
-    $panel.Children.Add($state.Error) | Out-Null
+    $footer = [System.Windows.Controls.StackPanel]::new()
+    $footer.Children.Add($state.Error) | Out-Null
 
     $primaryTemplate = [System.Windows.Markup.XamlReader]::Parse(@"
 <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
@@ -4725,7 +4737,7 @@ function Show-DATTestimonialModal {
         $state.Buttons = @($state.SubmitButton, $cancel)
     }
     $buttonRow.Children[$buttonRow.Children.Count - 1].Margin = [System.Windows.Thickness]::new(0)
-    $panel.Children.Add($buttonRow) | Out-Null
+    $footer.Children.Add($buttonRow) | Out-Null
 
     # Submit is enabled once the required fields have text; full validation runs on submit
     $state.Limit = $limits.Testimonial
@@ -4740,7 +4752,23 @@ function Show-DATTestimonialModal {
         if ($s.Error.Visibility -eq 'Visible' -and -not $s.Sending) { $s.Error.Visibility = 'Collapsed' }
     }
 
-    $border.Child = $panel
+    # The form is taller than a small or scaled screen, which would leave Submit out of reach, so the
+    # fields scroll there and the error text and buttons stay in view.
+    $dlg.MaxHeight = [System.Windows.SystemParameters]::WorkArea.Height
+    $scroller = [System.Windows.Controls.ScrollViewer]::new()
+    $scroller.VerticalScrollBarVisibility = 'Auto'
+    $scroller.Focusable = $false
+    $scroller.Content = $panel
+    $formLayout = [System.Windows.Controls.Grid]::new()
+    $formLayout.RowDefinitions.Add([System.Windows.Controls.RowDefinition]::new())
+    $footerRow = [System.Windows.Controls.RowDefinition]::new()
+    $footerRow.Height = [System.Windows.GridLength]::Auto
+    $formLayout.RowDefinitions.Add($footerRow)
+    [System.Windows.Controls.Grid]::SetRow($footer, 1)
+    $formLayout.Children.Add($scroller) | Out-Null
+    $formLayout.Children.Add($footer) | Out-Null
+
+    $border.Child = $formLayout
     Set-DATDialogCard -Dialog $dlg -Card $border
     $dlg.Add_ContentRendered({ $this.Tag.NameBox.Focus() | Out-Null })
     $dlg.ShowDialog() | Out-Null
@@ -5189,23 +5217,25 @@ function Show-DATCustomDriverDialog {
     $icon.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
     $panel.Children.Add($icon) | Out-Null
 
-    $title = [System.Windows.Controls.TextBlock]::new()
-    $title.Text = if (-not [string]::IsNullOrEmpty($Title)) { $Title } else { "Add Custom Drivers -- $ModelName" }
-    $title.FontSize = 16
-    $title.FontWeight = [System.Windows.FontWeights]::Bold
-    $title.Foreground = [System.Windows.Media.SolidColorBrush]::new($fgColor)
-    $title.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
-    $title.TextWrapping = 'Wrap'
-    $panel.Children.Add($title) | Out-Null
+    # Not $title / $note: variable names ignore case, so those are the [string] parameters and
+    # the TextBlock would be stored as plain text, stopping the dialog opening (#992).
+    $titleText = [System.Windows.Controls.TextBlock]::new()
+    $titleText.Text = if (-not [string]::IsNullOrEmpty($Title)) { $Title } else { "Add Custom Drivers -- $ModelName" }
+    $titleText.FontSize = 16
+    $titleText.FontWeight = [System.Windows.FontWeights]::Bold
+    $titleText.Foreground = [System.Windows.Media.SolidColorBrush]::new($fgColor)
+    $titleText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+    $titleText.TextWrapping = 'Wrap'
+    $panel.Children.Add($titleText) | Out-Null
 
     # Note
-    $note = [System.Windows.Controls.TextBlock]::new()
-    $note.Text = $Note
-    $note.FontSize = 12
-    $note.TextWrapping = 'Wrap'
-    $note.Foreground = [System.Windows.Media.SolidColorBrush]::new($dimColor)
-    $note.Margin = [System.Windows.Thickness]::new(0, 0, 0, 16)
-    $panel.Children.Add($note) | Out-Null
+    $noteText = [System.Windows.Controls.TextBlock]::new()
+    $noteText.Text = $Note
+    $noteText.FontSize = 12
+    $noteText.TextWrapping = 'Wrap'
+    $noteText.Foreground = [System.Windows.Media.SolidColorBrush]::new($dimColor)
+    $noteText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 16)
+    $panel.Children.Add($noteText) | Out-Null
 
     # Path label
     $pathLabel = [System.Windows.Controls.TextBlock]::new()
@@ -7207,7 +7237,7 @@ function Invoke-DATBuildDiskSpaceGuard {
     #>
     $reg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
     # Nothing left to pause once the build has finished or been aborted
-    if ([string]$reg.RunningState -in @('Completed', 'CompletedWithErrors', 'Aborted')) { return }
+    if ([string]$reg.RunningState -in @('Completed', 'CompletedWithWarnings', 'CompletedWithErrors', 'Aborted')) { return }
     $reason = [string]$reg.BuildPauseReason
     $low = @(Get-DATLowDiskSpace -Target (Get-DATBuildDiskTargets) -ThresholdGB $script:BuildLowDiskThresholdGB)
 
@@ -8476,6 +8506,9 @@ function Update-DATBuildModalFromRegistry {
         'Download*'          { 'Download'; break }
         'Extracting'         { 'Extract'; break }
         'Extract*'           { 'Extract'; break }
+        # The Defender scan and CVE check run on the extracted content, before packaging
+        'DefenderScan'       { 'Extract'; break }
+        'CveCheck'           { 'Extract'; break }
         'Packaging'          { 'Package'; break }
         'WIM*'               { 'Package'; break }
         'Package*'           { 'Package'; break }
@@ -8610,9 +8643,10 @@ function Close-DATBuildProgressModal {
 
 #region Navigation
 
-$allViews = @('view_ModelSelection', 'view_Packages', 'view_ConfigMgr', 'view_Distribution', 'view_XmlLogic', 'view_IntuneSettings', 'view_IntuneOptions', 'view_ToastNotifications', 'view_IntunePackageMgmt', 'view_BIOSSecurity', 'view_MaintenanceWindow', 'view_CommonSettings', 'view_CustomDriverPack', 'view_Log', 'view_ModernMgmt', 'view_About')
+$allViews = @('view_ModelSelection', 'view_BuildWizard', 'view_Packages', 'view_ConfigMgr', 'view_Distribution', 'view_XmlLogic', 'view_IntuneSettings', 'view_IntuneOptions', 'view_ToastNotifications', 'view_IntunePackageMgmt', 'view_BIOSSecurity', 'view_MaintenanceWindow', 'view_CommonSettings', 'view_CustomDriverPack', 'view_DriverPackExplorer', 'view_Log', 'view_ModernMgmt', 'view_About')
 $navMap = @{
     'nav_ModelSelection'       = 'view_ModelSelection'
+    'nav_BuildWizard'          = 'view_BuildWizard'
     'nav_Packages'             = 'view_Packages'
     'nav_ConfigMgr'            = 'view_ConfigMgr'
     'nav_ConfigMgrEnvironment' = 'view_ConfigMgr'
@@ -8627,12 +8661,13 @@ $navMap = @{
     'nav_MaintenanceWindow'    = 'view_MaintenanceWindow'
     'nav_CommonSettings'       = 'view_CommonSettings'
     'nav_CustomDriverPack'     = 'view_CustomDriverPack'
+    'nav_DriverPackExplorer'   = 'view_DriverPackExplorer'
     'nav_Log'                  = 'view_Log'
     'nav_ModernMgmt'           = 'view_ModernMgmt'
     'nav_About'                = 'view_About'
 }
 
-$allNavButtons = @('nav_ModelSelection', 'nav_ConfigMgr', 'nav_IntuneSettings', 'nav_ToastNotifications', 'nav_CommonSettings', 'nav_CustomDriverPack', 'nav_Log', 'nav_ModernMgmt', 'nav_About')
+$allNavButtons = @('nav_ModelSelection', 'nav_BuildWizard', 'nav_ConfigMgr', 'nav_IntuneSettings', 'nav_ToastNotifications', 'nav_CommonSettings', 'nav_CustomDriverPack', 'nav_DriverPackExplorer', 'nav_Log', 'nav_ModernMgmt', 'nav_About')
 $subNavButtons = @('nav_Packages', 'nav_Distribution', 'nav_ConfigMgrEnvironment', 'nav_LogicPackage', 'nav_IntuneAuth', 'nav_IntuneOptions', 'nav_IntunePackageMgmt', 'nav_BIOSSecurity', 'nav_MaintenanceWindow')
 $configMgrSubPanel = $Window.FindName('panel_ConfigMgrSub')
 $intuneSubPanel = $Window.FindName('panel_IntuneSub')
@@ -8644,8 +8679,10 @@ function Set-DATActiveView {
     try {
         $popupOEM = $Window.FindName('popup_OEM')
         $popupOS  = $Window.FindName('popup_OS')
+        $popupDPXModel = $Window.FindName('popup_DPXModel')
         if ($null -ne $popupOEM) { $popupOEM.IsOpen = $false }
         if ($null -ne $popupOS)  { $popupOS.IsOpen  = $false }
+        if ($null -ne $popupDPXModel) { $popupDPXModel.IsOpen = $false }
     } catch {}
 
     # Hide all views
@@ -8683,6 +8720,9 @@ function Set-DATActiveView {
     }
     elseif ($ViewName -eq 'view_XmlLogic') {
         try { Invoke-DATRefreshXmlLogicPackageStatus } catch { }
+    }
+    elseif ($ViewName -eq 'view_BuildWizard') {
+        try { Initialize-DATBuildWizard } catch { Write-DATActivityLog "Build Wizard could not open: $($_.Exception.Message)" -Level Error }
     }
 
     # Update main nav button styles
@@ -9189,15 +9229,23 @@ $popup_OS.Add_Closed({
     }
 })
 
-# Check for HP CMSL module availability
-$script:HPCMSLAvailable = $null -ne (Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue)
+# Check for HP CMSL module availability. Resolved the way builds load it, so a copy in the user's
+# profile -- which the elevated tool refuses to load (S32) -- does not count as installed.
+$startupHpcmsl = Get-DATHPCMSLModule
+$script:HPCMSLAvailable = $null -ne $startupHpcmsl.Module
 if (-not $script:HPCMSLAvailable) {
     $script:OEMCheckboxes['HP'].IsEnabled = $false
     $script:OEMCheckboxes['HP'].IsChecked = $false
     $script:OEMCheckboxes['HP'].Content = 'HP (CMSL not installed)'
-    $script:OEMCheckboxes['HP'].ToolTip = 'Install the HPCMSL module to enable HP support: Install-Module HPCMSL'
-    Write-DATActivityLog "HP CMSL module not found. HP device support is disabled. Install with: Install-Module HPCMSL" -Level Warn
-    Write-DATLogEntry -Value "[Warning] - HP CMSL module (HPCMSL) not found. HP OEM selection disabled. Install with: Install-Module HPCMSL" -Severity 2
+    if (@($startupHpcmsl.Excluded).Count -gt 0) {
+        $script:OEMCheckboxes['HP'].ToolTip = 'HPCMSL is installed only for your user account, which this elevated tool does not load. Install it for all users from the HP CMSL card in Common Settings.'
+        Write-DATActivityLog "HP CMSL is installed only in your user profile, which an elevated tool does not load. Install it for all users from the HP CMSL card in Common Settings." -Level Warn
+        Write-DATLogEntry -Value "[Warning] - HP CMSL found only at $(@($startupHpcmsl.Excluded)[0].ModuleBase), which standard users can change ($(@($startupHpcmsl.Excluded)[0].Exposure)). Not loaded while elevated; HP OEM selection disabled until it is installed for all users." -Severity 2
+    } else {
+        $script:OEMCheckboxes['HP'].ToolTip = 'Install the HPCMSL module to enable HP support: Install-Module HPCMSL'
+        Write-DATActivityLog "HP CMSL module not found. HP device support is disabled. Install with: Install-Module HPCMSL" -Level Warn
+        Write-DATLogEntry -Value "[Warning] - HP CMSL module (HPCMSL) not found. HP OEM selection disabled. Install with: Install-Module HPCMSL" -Severity 2
+    }
 }
 
 $script:ModelData = [System.Collections.ObjectModel.ObservableCollection[ModelItem]]::new()
@@ -9267,6 +9315,17 @@ function Sort-DATModelsSelectedFirst {
     $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('Model', [System.ComponentModel.ListSortDirection]::Ascending))
 }
 
+# Package Details "DRIVER SOURCE" text for a model. Only a model its OEM publishes no SCCM driver
+# pack for has one (DAT API catalog Source HPReference or LenovoReference); a pack row gets none, so
+# its details read as they always have.
+function Get-DATCatalogSourceLabel ([string]$Source) {
+    switch ($Source) {
+        'HPReference'     { return 'Built from SoftPaqs (no HP driver pack)' }
+        'LenovoReference' { return "Built from Lenovo's driver list (no SCCM pack)" }
+    }
+    return ''
+}
+
 # Model detail panel: show package details when a row is selected
 $grid_Models.Add_SelectionChanged({
     param($s, $e)
@@ -9282,6 +9341,15 @@ $grid_Models.Add_SelectionChanged({
     $txt_ModelDetail_OS.Text         = $item.OS
     $txt_ModelDetail_Build.Text      = $item.Build
     $txt_ModelDetail_Baseboards.Text = if ($item.Baseboards) { $item.Baseboards } else { '--' }
+
+    # Driver source: shown only for a model with no SCCM driver pack
+    $sourceLabel = Get-DATCatalogSourceLabel -Source "$(try { $item.Source } catch { '' })"
+    $sourceVisibility = if ($sourceLabel) { 'Visible' } else { 'Collapsed' }
+    if ($null -ne $lbl_ModelDetail_Source) { $lbl_ModelDetail_Source.Visibility = $sourceVisibility }
+    if ($null -ne $txt_ModelDetail_Source) {
+        $txt_ModelDetail_Source.Text = $sourceLabel
+        $txt_ModelDetail_Source.Visibility = $sourceVisibility
+    }
 
     # Known Model indicator -- check Intune and ConfigMgr known device lists
     $isKnown = $false
@@ -9356,10 +9424,39 @@ $ctx_AddCustomDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name 
 $ctx_ClearCustomDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ClearCustomDrivers' }
 $ctx_ForcePackageUpdate = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ForcePackageUpdate' }
 $ctx_SelectModelsWithUpdates = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_SelectModelsWithUpdates' }
+$ctx_ModelExploreDrivers = $grid_Models.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_ModelExploreDrivers' }
 
 if ($null -ne $ctx_SelectModelsWithUpdates) {
     $ctx_SelectModelsWithUpdates.Add_Click({ Select-DATModelsWithUpdates })
 }
+
+function Get-DATModelExplorerOS {
+    # The full OS name ("Windows 11 25H2") for a Model Selection row. A row for one build names it.
+    # A Dell row covers every build ("All"), so it takes the first OS chosen on the page for that
+    # Windows version.
+    param ($Item, [AllowEmptyCollection()][string[]]$SelectedOS = @())
+
+    $os = "$($Item.OS)".Trim()
+    $build = "$($Item.Build)".Trim()
+    if ($os -and $build -and $build -ne 'All') { return "$os $build" }
+    $sameVersion = @($SelectedOS | Where-Object { $os -and "$_".StartsWith("$os ", [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($sameVersion.Count -gt 0) { return "$($sameVersion[0])" }
+    if ($os) { return $os }
+    if (@($SelectedOS).Count -gt 0) { return "$(@($SelectedOS)[0])" }
+    return ''
+}
+
+$ctx_ModelExploreDrivers.Add_Click({
+    $selectedItem = $grid_Models.SelectedItem
+    if ($null -eq $selectedItem) { return }
+    Clear-DATWhatsNewFeature -Id 'model-explore-drivers-10.3.9'
+    $architecture = if ("$($selectedItem.Architecture)") { "$($selectedItem.Architecture)" }
+                    elseif ($null -ne $cmb_Architecture.SelectedItem) { "$($cmb_Architecture.SelectedItem.Content)" }
+                    else { 'x64' }
+    Open-DATDriverPackExplorerModel -OEM "$($selectedItem.OEM)" -Model "$($selectedItem.Model)" `
+        -OS (Get-DATModelExplorerOS -Item $selectedItem -SelectedOS ([string[]]@($script:SelectedOSValues))) `
+        -Architecture $architecture -Baseboards "$($selectedItem.Baseboards)"
+})
 
 $ctx_AddCustomDrivers.Add_Click({
     $selectedItem = $grid_Models.SelectedItem
@@ -9434,6 +9531,25 @@ $grid_Models.ContextMenu.Add_Opened({
         $ctx_ForcePackageUpdate.Header = "Force Existing Package Update (queued)"
     } else {
         $ctx_ForcePackageUpdate.Header = "Force Existing Package Update"
+    }
+
+    # Driver Pack Explorer reads driver packs, so a BIOS-only model, or a manufacturer the
+    # explorer does not list, has nothing to open
+    $isBIOSOnlyModel = ($null -ne $selectedItem) -and $(try { [bool]$selectedItem.BIOSOnly } catch { $false })
+    # A model with no SCCM driver pack (catalog Source HPReference / LenovoReference) is built from the
+    # OEM's driver list, and the explorer does not list it
+    $isNoPackModel = ($null -ne $selectedItem) -and ("$(try { $selectedItem.Source } catch { '' })" -in @('HPReference', 'LenovoReference'))
+    $explorerListsOEM = ($null -ne $selectedItem) -and
+        (@($script:cmb_DPXOEM.Items | Where-Object { "$($_.Content)" -ieq "$($selectedItem.OEM)" }).Count -gt 0)
+    $ctx_ModelExploreDrivers.IsEnabled = $explorerListsOEM -and -not $isBIOSOnlyModel -and -not $isNoPackModel
+    $ctx_ModelExploreDrivers.Header = if ($isBIOSOnlyModel) {
+        'Explore Drivers in Driver Pack (BIOS-only model)'
+    } elseif ($isNoPackModel) {
+        'Explore Drivers in Driver Pack (no driver pack for this model)'
+    } elseif ($null -ne $selectedItem -and -not $explorerListsOEM) {
+        "Explore Drivers in Driver Pack (not available for $($selectedItem.OEM))"
+    } else {
+        'Explore Drivers in Driver Pack'
     }
 
     # Set DAT logo on the context menu header
@@ -9628,6 +9744,10 @@ $btn_RefreshModels.Add_Click({
                             # Dell Latest Drivers (DCU) builds are date-stamped; SCCM pack mode shows the
                             # enterprise catalog version. Mirrors the HP SoftPaq convention. (#931)
                             $displayVersion = (Get-Date -Format 'ddMMyyyy')
+                        } elseif ($Entry.Source -eq 'LenovoReference') {
+                            # No SCCM pack and no catalog version: always built from Lenovo's driver
+                            # list, so date-stamped as Latest Drivers builds are, whatever the build type
+                            $displayVersion = (Get-Date -Format 'ddMMyyyy')
                         } elseif ($Entry.Manufacturer -in @('Acer', 'Panasonic')) {
                             # Acer uses current date as version (matches OEM XML method)
                             $displayVersion = (Get-Date -Format 'ddMMyyyy')
@@ -9646,6 +9766,9 @@ $btn_RefreshModels.Add_Click({
                             DriverPackVersion = $hpPackVersion
                             Architecture = $RowArchitecture
                             DownloadURL = if ($Entry.DownloadURL) { $Entry.DownloadURL } else { '' }
+                            # HPReference / LenovoReference: no SCCM driver pack, so the build routes
+                            # the model to Latest Drivers (Invoke-DATOEMDownloadModule -CatalogSource)
+                            Source     = if ($Entry.Source) { [string]$Entry.Source } else { '' }
                         }
                     }
 
@@ -9675,7 +9798,9 @@ $btn_RefreshModels.Add_Click({
                         $entryOS = "$($entry.SupportedOS)".Trim()
                         # Empty SupportedOS without a download is an incomplete placeholder entry
                         if ([string]::IsNullOrEmpty($entryOS) -and [string]::IsNullOrEmpty($entry.DownloadURL)) { continue }
-                        $entryMajor = if ($entryOS -match '(?i)win(?:dows)?\s*(1[01])') { $Matches[1] } else { '' }
+                        # Every Windows version the entry names: Fujitsu lists some packs for both
+                        # ('Windows 11; Windows 10'), and taking only the first hid them for Windows 10
+                        $entryMajors = @([regex]::Matches($entryOS, '(?i)win(?:dows)?\s*(1[01])') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
                         $entryBuild = ''
                         if ($entryOS -match '(?i)\b(\d{2}H\d)\b') {
                             $entryBuild = $Matches[1].ToUpper()
@@ -9697,21 +9822,40 @@ $btn_RefreshModels.Add_Click({
                             }
                             # An empty SupportedOS gives no Windows version: take it from the file name too
                             # (w11 / win11 / Win11), or leave the entry unmatched rather than guess.
-                            if ($entryBuild -and -not $entryMajor -and $entryFile -match '(?i)(?<![a-z0-9])w(?:in(?:dows)?)?_?(1[01])(?!\d)') { $entryMajor = $Matches[1] }
+                            if ($entryBuild -and $entryMajors.Count -eq 0 -and $entryFile -match '(?i)(?<![a-z0-9])w(?:in(?:dows)?)?_?(1[01])(?!\d)') { $entryMajors = @($Matches[1]) }
+                        }
+
+                        # Lenovo reference rows (ThinkCentre neo models catalogv2.xml leaves out, #994)
+                        # say 'win11 *' because Lenovo's per-machine-type list covers Windows 11 as a
+                        # whole: each package in it names the builds it applies to, and the Latest
+                        # Drivers build keeps only those for the build it is making. So, unlike a
+                        # generic pack, the row is listed for every selected Windows 11 build, as a row
+                        # for that build. A selected OS with no build gets the generic row below.
+                        # Windows 11 26H1 (build 28000) ships only on new Arm64 devices, so an x64 row
+                        # (every neo model today) is not listed for it.
+                        if ($entry.Source -eq 'LenovoReference') {
+                            foreach ($SingleOS in $OSList) {
+                                $refOSParts = $SingleOS.Split(" ")
+                                if ($refOSParts.Count -lt 3 -or $entryMajors -notcontains $refOSParts[1]) { continue }
+                                if ($refOSParts[2] -eq '26H1' -and $entryArchNorm -ne 'Arm64') { continue }
+                                $OEMSupportedModels += New-DATCatalogModelRow -Entry $entry -RowOS "$($refOSParts[0]) $($refOSParts[1])" -RowBuild $refOSParts[2] -RowArchitecture $entryArchNorm
+                            }
                         }
 
                         # Dell packs are build-agnostic by design: one row with Build 'All' (packaged as
                         # plain "Windows 11", so the generated scripts apply to every build).
+                        # Fujitsu publishes one pack per model for a Windows version, never per build,
+                        # so its generic entries get the same 'All' row for any selected build;
+                        # without this no Fujitsu model was listed for any Windows 11 build.
                         # Every other OEM is listed only for a build the catalog names. A generic entry
                         # ('Windows 11', 'win11 *', or empty) is not evidence of support for a specific
                         # build -- listing it for one showed e.g. 44 models for 26H2 from a catalog with
                         # no 26H2 entries -- so it appears only when the selected OS carries no build.
                         if ([string]::IsNullOrEmpty($entryBuild) -or $entry.Manufacturer -eq 'Dell') {
-                            $eligibleOS = if ($entry.Manufacturer -eq 'Dell') { @($OSList) } else { @($OSList | Where-Object { ($_ -split '\s+').Count -lt 3 }) }
+                            $eligibleOS = if ($entry.Manufacturer -in @('Dell', 'Fujitsu')) { @($OSList) } else { @($OSList | Where-Object { ($_ -split '\s+').Count -lt 3 }) }
                             $selectedMajors = @($eligibleOS | ForEach-Object { ($_ -split '\s+')[1] } | Select-Object -Unique)
                             $rowMajors = if ([string]::IsNullOrEmpty($entryOS)) { $selectedMajors }
-                                         elseif ($entryMajor -and ($selectedMajors -contains $entryMajor)) { @($entryMajor) }
-                                         else { @() }
+                                         else { @($entryMajors | Where-Object { $selectedMajors -contains $_ }) }
                             foreach ($rowMajor in $rowMajors) {
                                 $OEMSupportedModels += New-DATCatalogModelRow -Entry $entry -RowOS "Windows $rowMajor" -RowBuild 'All' -RowArchitecture $entryArchNorm
                             }
@@ -9726,7 +9870,7 @@ $btn_RefreshModels.Add_Click({
 
                             # Build-specific entry (generic ones were handled above): it must be for this
                             # Windows version and, when a build is selected, exactly that build.
-                            if (($entryMajor -eq $winNum) -and ((-not $WindowsBuild) -or ($entryBuild -eq $WindowsBuild))) {
+                            if (($entryMajors -contains $winNum) -and ((-not $WindowsBuild) -or ($entryBuild -eq $WindowsBuild))) {
                                 $OEMSupportedModels += New-DATCatalogModelRow -Entry $entry -RowOS $WindowsVersion -RowBuild $WindowsBuild -RowArchitecture $entryArchNorm
                             }
                         }
@@ -10729,6 +10873,7 @@ $btn_RefreshModels.Add_Click({
                             try { $modelItem.BIOSOnly = if ($model.BIOSOnly) { $true } else { $false } } catch { }
                             try { $modelItem.DownloadURL = if ($model.DownloadURL) { $model.DownloadURL } else { '' } } catch { }
                             try { $modelItem.DriverPackVersion = if ($model.DriverPackVersion) { $model.DriverPackVersion } else { '' } } catch { }
+                            try { $modelItem.Source = if ($model.Source) { [string]$model.Source } else { '' } } catch { }
                             $script:ModelData.Add($modelItem)
                         }
                     }
@@ -12123,9 +12268,1880 @@ if ($null -ne $cmb_Profiles) {
 
 #endregion Selection Profiles
 
+#region Build Wizard
+# Five questions that set up a build (docs/BuildWizardProposal.md, section 4). The wizard is another
+# way into Model Selection's build: its answers are written into Model Selection's filters and model
+# ticks, and Start build runs btn_Build's handler. The answers that apply to one build only
+# (distribution, Intune upload, security checks) travel in $script:WizardBuildOverrides, which that
+# handler takes and clears.
+
+$script:WizSep = " $([char]0xB7) "
+$script:WizardBuildOverrides = $null
+$script:Wizard = @{
+    Step          = 1
+    Reached       = 1
+    Initialised   = $false
+    OEMBoxes      = [ordered]@{}
+    OSBoxes       = [ordered]@{}
+    ModelView     = $null
+    DPGroups      = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+    DPGroupsSeeded = $false
+    Suppress      = $false
+    PendingQuick  = ''
+    FilterTerm    = ''
+    FilterOEM     = ''
+    PollTimer     = $null
+}
+$script:WizardStepText = @(
+    @{ Title = 'Target';           Hint = 'Where the packages go';       Question = 'Where should the packages go?';           Help = 'This decides which questions come next. Only the settings for your choice are shown.' }
+    @{ Title = 'Models';           Hint = 'Which hardware to build for'; Question = 'Which models do you want to build?';      Help = 'Pick a quick option, or choose models yourself.' }
+    @{ Title = 'Packaging';        Hint = 'How the packages are made';   Question = 'How should the packages be made?';        Help = 'Builds use your saved settings. The security checks can be changed for this build only.' }
+    @{ Title = 'Distribution';     Hint = 'Where the content is sent';   Question = 'Where should the content be distributed?'; Help = '' }
+    @{ Title = 'Review and build'; Hint = 'Check, then start';           Question = 'Ready to build';                          Help = '' }
+)
+# "If something is found" choices for the CVE check: warn from / hold from
+$script:WizardCvePolicies = @(
+    @{ Label = 'Warn on Medium, never hold';               Warn = 'Medium'; Hold = 'Never' }
+    @{ Label = 'Warn on Medium, hold on High or Critical'; Warn = 'Medium'; Hold = 'High' }
+    @{ Label = 'Warn on Medium, hold on Critical only';    Warn = 'Medium'; Hold = 'Critical' }
+    @{ Label = 'Warn on Low and above, hold on High or Critical'; Warn = 'Low'; Hold = 'High' }
+)
+
+function Get-DATWizardTarget {
+    foreach ($rb in @($rb_WizTargetCM, $rb_WizTargetIntune, $rb_WizTargetCMOffline, $rb_WizTargetWim, $rb_WizTargetDownload)) {
+        if ($rb.IsChecked -eq $true) { return [string]$rb.Tag }
+    }
+    return 'Configuration Manager'
+}
+
+function Set-DATWizardTarget {
+    param ([AllowEmptyString()][string]$Platform)
+    $match = $null
+    foreach ($rb in @($rb_WizTargetCM, $rb_WizTargetIntune, $rb_WizTargetCMOffline, $rb_WizTargetWim, $rb_WizTargetDownload)) {
+        if ([string]$rb.Tag -eq $Platform) { $match = $rb }
+    }
+    if ($null -eq $match) { $match = $rb_WizTargetCM }
+    $match.IsChecked = $true
+}
+
+function Get-DATWizardArchitecture {
+    foreach ($rb in @($rb_WizArchX64, $rb_WizArchArm64, $rb_WizArchAll)) {
+        if ($rb.IsChecked -eq $true) { return [string]$rb.Tag }
+    }
+    return 'x64'
+}
+
+function Get-DATWizardOEMs {
+    return @($script:Wizard.OEMBoxes.Keys | Where-Object { $script:Wizard.OEMBoxes[$_].IsChecked -eq $true })
+}
+
+function Get-DATWizardOSes {
+    return @($script:Wizard.OSBoxes.Keys | Where-Object { $script:Wizard.OSBoxes[$_].IsChecked -eq $true })
+}
+
+function Get-DATWizardPackageType {
+    # Model Selection's package type from the three Content ticks: Drivers, BIOS or All, and Pilot
+    $drivers = $chk_WizDrivers.IsChecked -eq $true
+    $bios = $chk_WizBios.IsChecked -eq $true
+    $base = if ($drivers -and $bios) { 'All' } elseif ($bios) { 'BIOS' } elseif ($drivers) { 'Drivers' } else { '' }
+    if ($base -and $chk_WizPilot.IsChecked -eq $true) { return "$base Pilot" }
+    return $base
+}
+
+function Set-DATWizardPackageType {
+    param ([AllowEmptyString()][string]$PackageType)
+    if ([string]::IsNullOrEmpty($PackageType)) { $PackageType = 'Drivers' }
+    $chk_WizDrivers.IsChecked = ($PackageType -match '^(Drivers|All)')
+    $chk_WizBios.IsChecked = ($PackageType -match '^(BIOS|All)')
+    $chk_WizPilot.IsChecked = ($PackageType -match 'Pilot$')
+}
+
+function Get-DATWizardTargetLabel {
+    param ([string]$Platform)
+    switch ($Platform) {
+        'Configuration Manager' { if ($global:SiteCode) { "ConfigMgr $($global:SiteCode)" } else { 'ConfigMgr' } }
+        'Configuration Manager (Offline)' { 'ConfigMgr (offline)' }
+        'Intune' { 'Intune' }
+        'WIM Package Only' { 'WIM only' }
+        'Download Only' { 'Download only' }
+        default { $Platform }
+    }
+}
+
+function Test-DATModelRefreshRunning {
+    # True while Model Selection's background model refresh is loading the catalog
+    return ($btn_RefreshModels.IsEnabled -eq $false) -or ($null -ne $script:RefreshTimer -and $script:RefreshTimer.IsEnabled)
+}
+
+function Get-DATWizardKnownDeviceCount {
+    $count = 0
+    foreach ($devices in @($script:IntuneKnownDevices, $script:ConfigMgrKnownDevices)) {
+        if ($null -ne $devices) { $count += @($devices).Count }
+    }
+    return $count
+}
+
+function Get-DATWizardSelectedModels {
+    return @($script:ModelData | Where-Object { $_.Selected })
+}
+
+function Get-DATWizardSecurityOverride {
+    # The security answers that differ from the saved settings, as a build override
+    $saved = Get-DATSecuritySettings -SavedOnly
+    $override = @{}
+    $defender = $chk_WizDefender.IsChecked -eq $true
+    $cve = $chk_WizCve.IsChecked -eq $true
+    if ($defender -ne [bool]$saved.DefenderScanEnabled) { $override['DefenderScanEnabled'] = $defender }
+    if ($cve -ne [bool]$saved.CveCheckEnabled) { $override['CveCheckEnabled'] = $cve }
+    $policy = $cmb_WizCvePolicy.SelectedItem
+    if ($cve -and $null -ne $policy -and -not [string]::IsNullOrEmpty([string]$policy.Tag)) {
+        $warn, $hold = ([string]$policy.Tag) -split '\|'
+        if ($warn -ne [string]$saved.CveWarnSeverity) { $override['CveWarnSeverity'] = $warn }
+        if ($hold -ne [string]$saved.CveHoldSeverity) { $override['CveHoldSeverity'] = $hold }
+    }
+    return $override
+}
+
+function Set-DATWizardSecurityFromSaved {
+    $saved = Get-DATSecuritySettings -SavedOnly
+    $chk_WizDefender.IsChecked = [bool]$saved.DefenderScanEnabled
+    $chk_WizCve.IsChecked = [bool]$saved.CveCheckEnabled
+    $cmb_WizCvePolicy.Items.Clear()
+    $savedTag = "$($saved.CveWarnSeverity)|$($saved.CveHoldSeverity)"
+    $known = @($script:WizardCvePolicies | ForEach-Object { "$($_.Warn)|$($_.Hold)" })
+    if ($known -notcontains $savedTag) {
+        $holdText = if ($saved.CveHoldSeverity -eq 'Never') { 'never hold' } else { "hold from $($saved.CveHoldSeverity)" }
+        $item = [System.Windows.Controls.ComboBoxItem]::new()
+        $item.Content = "Saved: warn from $($saved.CveWarnSeverity), $holdText"
+        $item.Tag = $savedTag
+        [void]$cmb_WizCvePolicy.Items.Add($item)
+    }
+    foreach ($p in $script:WizardCvePolicies) {
+        $item = [System.Windows.Controls.ComboBoxItem]::new()
+        $item.Content = $p.Label
+        $item.Tag = "$($p.Warn)|$($p.Hold)"
+        [void]$cmb_WizCvePolicy.Items.Add($item)
+    }
+    foreach ($item in $cmb_WizCvePolicy.Items) {
+        if ([string]$item.Tag -eq $savedTag) { $cmb_WizCvePolicy.SelectedItem = $item; break }
+    }
+    $cmb_WizCvePolicy.IsEnabled = ($chk_WizCve.IsChecked -eq $true)
+}
+
+function Set-DATWizardDistributionFromSaved {
+    $script:Wizard.DPGroups.Clear()
+    foreach ($g in @($script:DPGroupData)) {
+        if ($null -eq $g) { continue }
+        $script:Wizard.DPGroups.Add([PSCustomObject]@{ Selected = [bool]$g.Selected; Name = [string]$g.Name })
+    }
+    $script:Wizard.DPGroupsSeeded = ($script:Wizard.DPGroups.Count -gt 0)
+    $priority = if ($null -ne $cmb_DistPriority.SelectedItem) { [string]$cmb_DistPriority.SelectedItem.Content } else { 'Normal' }
+    foreach ($item in $cmb_WizDistPriority.Items) {
+        if ([string]$item.Content -eq $priority) { $cmb_WizDistPriority.SelectedItem = $item; break }
+    }
+    $xmlLogic = (Get-ItemProperty -Path $global:RegPath -Name 'XmlLogicCreatePackage' -ErrorAction SilentlyContinue).XmlLogicCreatePackage
+    $chk_WizLogicPackage.IsChecked = ($xmlLogic -eq 1)
+    $chk_WizIntuneWinOnly.IsChecked = ($chk_CreateIntuneWinOnly.IsChecked -eq $true)
+}
+
+function Reset-DATBuildWizard {
+    # Seeds every answer from Model Selection's current filters and the saved settings
+    $script:Wizard.Suppress = $true
+    try {
+        $platform = if ($null -ne $cmb_Platform.SelectedItem) { [string]$cmb_Platform.SelectedItem.Content } else { 'Configuration Manager' }
+        Set-DATWizardTarget -Platform $platform
+        $oems = @(Get-DATSelectedOEMs)
+        foreach ($k in $script:Wizard.OEMBoxes.Keys) { $script:Wizard.OEMBoxes[$k].IsChecked = ($oems -contains $k) }
+        $oses = [string[]]@($script:SelectedOSValues)
+        foreach ($k in $script:Wizard.OSBoxes.Keys) { $script:Wizard.OSBoxes[$k].IsChecked = ($oses -contains $k) }
+        $arch = if ($null -ne $cmb_Architecture.SelectedItem) { [string]$cmb_Architecture.SelectedItem.Content } else { 'x64' }
+        switch ($arch) { 'Arm64' { $rb_WizArchArm64.IsChecked = $true } 'All' { $rb_WizArchAll.IsChecked = $true } default { $rb_WizArchX64.IsChecked = $true } }
+        $pkgType = if ($null -ne $cmb_PackageType.SelectedItem) { [string]$cmb_PackageType.SelectedItem.Content } else { 'Drivers' }
+        Set-DATWizardPackageType -PackageType $pkgType
+        $rb_WizModelsChoose.IsChecked = $true
+        $script:Wizard.PendingQuick = ''
+        $txt_WizModelSearch.Text = ''
+        Set-DATWizardSecurityFromSaved
+        Set-DATWizardDistributionFromSaved
+        $rb_WizWhenNow.IsChecked = $true
+        $chk_WizSaveProfile.IsChecked = $false
+        $txt_WizProfileName.Text = ''
+        $script:Wizard.Step = 1
+        $script:Wizard.Reached = 1
+    } finally {
+        $script:Wizard.Suppress = $false
+    }
+}
+
+function Update-DATWizardProfileList {
+    $script:Wizard.Suppress = $true
+    try {
+        $cmb_WizProfile.Items.Clear()
+        $none = [System.Windows.Controls.ComboBoxItem]::new()
+        $none.Content = 'None'
+        $none.Tag = '__none__'
+        [void]$cmb_WizProfile.Items.Add($none)
+        foreach ($p in (Get-DATProfiles | Sort-Object Name)) {
+            $item = [System.Windows.Controls.ComboBoxItem]::new()
+            $item.Content = [string]$p.Name
+            [void]$cmb_WizProfile.Items.Add($item)
+        }
+        $cmb_WizProfile.SelectedIndex = 0
+    } finally {
+        $script:Wizard.Suppress = $false
+    }
+}
+
+function Initialize-DATBuildWizard {
+    if (-not $script:Wizard.Initialised) {
+        # Manufacturer and Windows ticks mirror Model Selection's lists, including what is unavailable
+        # (HP without HPCMSL) so the reason shows here too
+        foreach ($entry in $script:OEMCheckboxes.GetEnumerator()) {
+            $cb = [System.Windows.Controls.CheckBox]::new()
+            $cb.Content = [string]$entry.Value.Content
+            $cb.Tag = [string]$entry.Key
+            $cb.Margin = [System.Windows.Thickness]::new(0, 0, 22, 8)
+            $cb.IsEnabled = $entry.Value.IsEnabled
+            if ($entry.Value.ToolTip) { $cb.ToolTip = $entry.Value.ToolTip }
+            [void]$panel_WizOEMs.Children.Add($cb)
+            $script:Wizard.OEMBoxes[[string]$entry.Key] = $cb
+        }
+        foreach ($entry in $script:OSCheckboxes.GetEnumerator()) {
+            if ($null -eq $entry.Value) { continue }
+            $cb = [System.Windows.Controls.CheckBox]::new()
+            $cb.Content = [string]$entry.Key
+            $cb.Tag = [string]$entry.Key
+            $cb.Margin = [System.Windows.Thickness]::new(0, 0, 22, 8)
+            [void]$panel_WizOS.Children.Add($cb)
+            $script:Wizard.OSBoxes[[string]$entry.Key] = $cb
+        }
+        # The wizard's own view of the model list, so its search and OEM filter leave Model
+        # Selection's grid alone
+        $script:Wizard.ModelView = [System.Windows.Data.ListCollectionView]::new($script:ModelData)
+        $script:Wizard.ModelView.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('OEM', [System.ComponentModel.ListSortDirection]::Ascending))
+        $script:Wizard.ModelView.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('Model', [System.ComponentModel.ListSortDirection]::Ascending))
+        $grid_WizModels.ItemsSource = $script:Wizard.ModelView
+        $lst_WizDPGroups.ItemsSource = $script:Wizard.DPGroups
+        $script:Wizard.Initialised = $true
+        Reset-DATBuildWizard
+    }
+    Update-DATWizardProfileList
+    Show-DATWizardStep -Step $script:Wizard.Step
+}
+
+function Get-DATWizardStepSummary {
+    param ([int]$Step)
+    $target = Get-DATWizardTarget
+    switch ($Step) {
+        1 {
+            $oses = @(Get-DATWizardOSes)
+            $osText = if ($oses.Count -eq 1) { $oses[0] } elseif ($oses.Count -gt 1) { "$($oses.Count) Windows versions" } else { 'No Windows version' }
+            $arch = Get-DATWizardArchitecture
+            $archText = if ($arch -eq 'All') { 'x64 and Arm64' } else { $arch }
+            $pkg = Get-DATWizardPackageType
+            $content = switch -Wildcard ($pkg) { 'All*' { 'Drivers and BIOS' } 'BIOS*' { 'BIOS' } 'Drivers*' { 'Drivers' } default { 'Nothing' } }
+            if ($pkg -like '*Pilot') { $content += ', pilot' }
+            return "$(Get-DATWizardTargetLabel -Platform $target)$($script:WizSep)$osText $archText$($script:WizSep)$content"
+        }
+        2 {
+            $n = @(Get-DATWizardSelectedModels).Count
+            return "$n model$(if ($n -ne 1) { 's' }) selected"
+        }
+        3 {
+            $checks = @()
+            if ($chk_WizDefender.IsChecked -eq $true) { $checks += 'Defender' }
+            if ($chk_WizCve.IsChecked -eq $true) { $checks += 'CVE' }
+            $checkText = if ($checks.Count -eq 2) { 'Defender and CVE checks on' } elseif ($checks.Count -eq 1) { "$($checks[0]) check on" } else { 'Security checks off' }
+            return "Saved settings$($script:WizSep)$checkText"
+        }
+        4 {
+            switch ($target) {
+                'Configuration Manager' {
+                    $groups = @($script:Wizard.DPGroups | Where-Object { $_.Selected }).Count
+                    $groupText = if ($script:Wizard.DPGroups.Count -eq 0) { 'Saved distribution points' } else { "$groups DP group$(if ($groups -ne 1) { 's' })" }
+                    $logicText = if ($chk_WizLogicPackage.IsChecked -eq $true) { "$($script:WizSep)logic package updated" } else { '' }
+                    return "$groupText$logicText"
+                }
+                'Intune' { if ($chk_WizIntuneWinOnly.IsChecked -eq $true) { return '.intunewin files only, no upload' } else { return 'Uploaded to Intune' } }
+                default { return 'Nothing to distribute' }
+            }
+        }
+    }
+    return ''
+}
+
+function Update-DATWizardStepList {
+    for ($i = 1; $i -le 5; $i++) {
+        $button = Get-Variable -Name "btn_WizStep$i" -Scope Script -ValueOnly
+        $mark = Get-Variable -Name "bd_WizStepMark$i" -Scope Script -ValueOnly
+        $markText = Get-Variable -Name "txt_WizStepMark$i" -Scope Script -ValueOnly
+        $title = Get-Variable -Name "txt_WizStepTitle$i" -Scope Script -ValueOnly
+        $info = Get-Variable -Name "txt_WizStepInfo$i" -Scope Script -ValueOnly
+        $text = $script:WizardStepText[$i - 1]
+        $current = ($i -eq $script:Wizard.Step)
+        $done = (-not $current) -and ($i -lt $script:Wizard.Reached -or $i -lt $script:Wizard.Step)
+
+        $button.IsEnabled = ($i -le $script:Wizard.Reached)
+        if ($current) {
+            $button.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'AccentSubtle')
+        } else {
+            $button.Background = [System.Windows.Media.Brushes]::Transparent
+        }
+        $mark.BorderThickness = [System.Windows.Thickness]::new(0)
+        if ($current) {
+            $mark.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentFillStrong')
+            $markText.Text = "$i"
+            $markText.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI')
+            $markText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'ButtonPrimaryForeground')
+        } elseif ($done) {
+            $mark.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'ButtonSecondary')
+            $markText.Text = [string][char]0xE73E
+            $markText.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+            $markText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+        } else {
+            $mark.Background = [System.Windows.Media.Brushes]::Transparent
+            $mark.BorderThickness = [System.Windows.Thickness]::new(1.5)
+            $mark.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'ScrollThumbHover')
+            $markText.Text = "$i"
+            $markText.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI')
+            $markText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+        }
+        $title.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($current -or $done) { 'WindowForeground' } else { 'TextSecondary' }))
+        $info.Text = if ($done) { Get-DATWizardStepSummary -Step $i } else { $text.Hint }
+    }
+}
+
+function Show-DATWizardStep {
+    param ([int]$Step)
+    if ($Step -lt 1) { $Step = 1 }
+    if ($Step -gt 5) { $Step = 5 }
+    $script:Wizard.Step = $Step
+    if ($Step -gt $script:Wizard.Reached) { $script:Wizard.Reached = $Step }
+    for ($i = 1; $i -le 5; $i++) {
+        (Get-Variable -Name "panel_WizStep$i" -Scope Script -ValueOnly).Visibility = if ($i -eq $Step) { 'Visible' } else { 'Collapsed' }
+    }
+    $text = $script:WizardStepText[$Step - 1]
+    $txt_WizStepCounter.Text = "Step $Step of 5"
+    $txt_WizQuestion.Text = $text.Question
+    $txt_WizHelp.Text = $text.Help
+    $txt_WizError.Visibility = 'Collapsed'
+    $btn_WizBack.Visibility = if ($Step -gt 1) { 'Visible' } else { 'Hidden' }
+    Update-DATWizardNextLabel
+
+    switch ($Step) {
+        2 { Enter-DATWizardModels }
+        3 { Update-DATWizardPackaging }
+        4 { Update-DATWizardDistribution }
+        5 { Update-DATWizardReview }
+    }
+    Update-DATWizardStepList
+    try { $sv_WizContent.ScrollToTop() } catch { }
+}
+
+function Update-DATWizardNextLabel {
+    $txt_WizNext.Text = if ($script:Wizard.Step -lt 5) { 'Next' } elseif ($rb_WizWhenSchedule.IsChecked -eq $true) { 'Schedule build' } else { 'Start build' }
+}
+
+function Show-DATWizardError {
+    param ([string]$Message)
+    $txt_WizError.Text = $Message
+    $txt_WizError.Visibility = if ([string]::IsNullOrEmpty($Message)) { 'Collapsed' } else { 'Visible' }
+    if ($Message) { try { $txt_WizError.BringIntoView() } catch { } }
+}
+
+function Test-DATWizardStep {
+    # Returns why the current step cannot move on, or an empty string
+    param ([int]$Step)
+    switch ($Step) {
+        1 {
+            $target = Get-DATWizardTarget
+            if (@(Get-DATWizardOEMs).Count -eq 0) { return 'Choose at least one manufacturer.' }
+            $oses = @(Get-DATWizardOSes)
+            if ($oses.Count -eq 0) { return 'Choose at least one Windows version.' }
+            if ([string]::IsNullOrEmpty((Get-DATWizardPackageType))) { return 'Choose driver packs, BIOS updates or both.' }
+            if ($chk_UseDATAPICatalog.IsChecked -eq $true -and
+                @($oses | Where-Object { $_ -like 'Windows 10*' }).Count -gt 0 -and
+                @($oses | Where-Object { $_ -like 'Windows 11*' }).Count -gt 0) {
+                return 'Windows 10 and Windows 11 come from different catalogs while the DAT API catalog is on. Build them separately.'
+            }
+            if ($target -eq 'Configuration Manager' -and [string]::IsNullOrEmpty($global:SiteCode)) {
+                return 'Connect to your Configuration Manager site first, in ConfigMgr Settings. Or choose Configuration Manager (offline) to build the packages here.'
+            }
+            if ($target -eq 'Intune') {
+                $auth = $null
+                try { $auth = Get-DATIntuneAuthStatus } catch { }
+                if ($null -eq $auth -or -not $auth.IsAuthenticated) { return 'Sign in to Intune first, in Intune Settings under Environment.' }
+            }
+        }
+        2 {
+            if (Test-DATModelRefreshRunning) { return 'Wait for the model list to finish loading.' }
+            if (@(Get-DATWizardSelectedModels).Count -eq 0) { return 'Select at least one model.' }
+        }
+        5 {
+            if ($chk_WizSaveProfile.IsChecked -eq $true -and [string]::IsNullOrWhiteSpace($txt_WizProfileName.Text)) {
+                return 'Enter a name for the profile, or clear Save as a profile.'
+            }
+        }
+    }
+    return ''
+}
+
+function Sync-DATWizardToModelSelection {
+    # Writes step 1's answers into Model Selection's filters, and reloads the model list when they
+    # changed what it shows
+    $oems = @(Get-DATWizardOEMs)
+    $oses = @(Get-DATWizardOSes)
+    $arch = Get-DATWizardArchitecture
+    $platform = Get-DATWizardTarget
+    $pkgType = Get-DATWizardPackageType
+    $currentArch = if ($null -ne $cmb_Architecture.SelectedItem) { [string]$cmb_Architecture.SelectedItem.Content } else { '' }
+    $currentPkg = if ($null -ne $cmb_PackageType.SelectedItem) { [string]$cmb_PackageType.SelectedItem.Content } else { '' }
+    $before = "$((@(Get-DATSelectedOEMs) | Sort-Object) -join ',')|$((@($script:SelectedOSValues) | Sort-Object) -join ',')|$currentArch|$currentPkg"
+    $after = "$(($oems | Sort-Object) -join ',')|$(($oses | Sort-Object) -join ',')|$arch|$pkgType"
+
+    $script:SuppressModelRefresh = $true
+    try {
+        foreach ($entry in $script:OEMCheckboxes.GetEnumerator()) {
+            if ($entry.Value.IsEnabled) { $entry.Value.IsChecked = ($oems -contains $entry.Key) }
+        }
+        Update-DATOEMDisplayText
+        Update-DATOEMSelectionHighlight
+        $script:SuppressOSSync = $true
+        try {
+            foreach ($entry in $script:OSCheckboxes.GetEnumerator()) {
+                if ($null -ne $entry.Value) { $entry.Value.IsChecked = ($oses -contains $entry.Key) }
+            }
+        } finally {
+            $script:SuppressOSSync = $false
+        }
+        $script:SelectedOSValues.Clear()
+        foreach ($os in $oses) { $script:SelectedOSValues.Add([string]$os) }
+        Update-DATOSDisplayText
+        Update-DATOSSelectionHighlight
+        foreach ($pair in @(
+            @{ Combo = $cmb_Architecture; Value = $arch },
+            @{ Combo = $cmb_Platform;     Value = $platform },
+            @{ Combo = $cmb_PackageType;  Value = $pkgType }
+        )) {
+            foreach ($item in $pair.Combo.Items) {
+                if ([string]$item.Content -eq $pair.Value) { $pair.Combo.SelectedItem = $item; break }
+            }
+        }
+        $script:OEMSelectionDirty = $false
+        $script:OSSelectionDirty = $false
+    } finally {
+        $script:SuppressModelRefresh = $false
+    }
+
+    if (($before -ne $after -or $script:ModelData.Count -eq 0) -and -not (Test-DATModelRefreshRunning)) {
+        if ($script:ModelData.Count -gt 0) { Save-DATModelSelections }
+        # The refresh saves the filters to the registry, as a refresh from Model Selection does
+        Invoke-DATRefreshModelsClick
+    } else {
+        Set-DATRegistryValue -Name 'Platform' -Value $platform -Type String
+    }
+}
+
+function Update-DATWizardModelFilter {
+    if ($null -eq $script:Wizard.ModelView) { return }
+    $script:Wizard.FilterTerm = ([string]$txt_WizModelSearch.Text).Trim().ToLowerInvariant()
+    $oemItem = $cmb_WizOEMFilter.SelectedItem
+    $script:Wizard.FilterOEM = if ($null -ne $oemItem -and [string]$oemItem.Tag -ne '__all__') { [string]$oemItem.Content } else { '' }
+    if ([string]::IsNullOrEmpty($script:Wizard.FilterTerm) -and [string]::IsNullOrEmpty($script:Wizard.FilterOEM)) {
+        $script:Wizard.ModelView.Filter = $null
+    } else {
+        $script:Wizard.ModelView.Filter = [System.Predicate[object]]{
+            param($item)
+            if ($script:Wizard.FilterOEM -and $item.OEM -ne $script:Wizard.FilterOEM) { return $false }
+            if ($script:Wizard.FilterTerm) {
+                $blob = ("$($item.OEM) $($item.Model) $($item.Baseboards)").ToLowerInvariant()
+                return ($blob.IndexOf($script:Wizard.FilterTerm, [System.StringComparison]::Ordinal) -ge 0)
+            }
+            return $true
+        }
+    }
+    Update-DATWizardModelCounts
+}
+
+function Update-DATWizardOEMFilterList {
+    $current = if ($null -ne $cmb_WizOEMFilter.SelectedItem) { [string]$cmb_WizOEMFilter.SelectedItem.Content } else { '' }
+    $script:Wizard.Suppress = $true
+    try {
+        $cmb_WizOEMFilter.Items.Clear()
+        $all = [System.Windows.Controls.ComboBoxItem]::new()
+        $all.Content = 'All manufacturers'
+        $all.Tag = '__all__'
+        [void]$cmb_WizOEMFilter.Items.Add($all)
+        foreach ($oem in (@($script:ModelData | ForEach-Object { $_.OEM }) | Sort-Object -Unique)) {
+            $item = [System.Windows.Controls.ComboBoxItem]::new()
+            $item.Content = [string]$oem
+            [void]$cmb_WizOEMFilter.Items.Add($item)
+        }
+        $cmb_WizOEMFilter.SelectedIndex = 0
+        foreach ($item in $cmb_WizOEMFilter.Items) {
+            if ([string]$item.Content -eq $current) { $cmb_WizOEMFilter.SelectedItem = $item; break }
+        }
+    } finally {
+        $script:Wizard.Suppress = $false
+    }
+}
+
+function Update-DATWizardModelCounts {
+    $selected = @(Get-DATWizardSelectedModels).Count
+    $total = $script:ModelData.Count
+    $shown = if ($null -ne $script:Wizard.ModelView) { $script:Wizard.ModelView.Count } else { $total }
+    $txt_WizModelCount.Text = if ($shown -ne $total) { "$selected selected$($script:WizSep)$shown of $total shown" } else { "$selected selected$($script:WizSep)$total models" }
+    $txt_WizModelsChooseDesc.Text = "$selected selected below"
+
+    $updates = @($script:ModelData | Where-Object { $_.DriverStatus -eq 'UpdateAvailable' -or $_.BIOSStatus -eq 'UpdateAvailable' }).Count
+    if ($script:DeployedVersionsFetched) {
+        $rb_WizModelsUpdates.IsEnabled = $true
+        $txt_WizModelsUpdatesDesc.Text = if ($updates -eq 1) { '1 model has a newer pack than you deployed' } else { "$updates models have newer packs than you deployed" }
+    } else {
+        $rb_WizModelsUpdates.IsEnabled = $false
+        $txt_WizModelsUpdatesDesc.Text = 'Needs your deployed versions: load known models in ConfigMgr or Intune Settings'
+    }
+    if ((Get-DATWizardKnownDeviceCount) -gt 0) {
+        $rb_WizModelsInventory.IsEnabled = $true
+        $inventory = @($script:ModelData | Where-Object { $_.IsKnownModel }).Count
+        $txt_WizModelsInventoryDesc.Text = "$inventory model$(if ($inventory -ne 1) { 's' }) from your ConfigMgr or Intune inventory"
+    } else {
+        $rb_WizModelsInventory.IsEnabled = $false
+        $txt_WizModelsInventoryDesc.Text = 'Needs your inventory: load known models in ConfigMgr or Intune Settings'
+    }
+}
+
+function Invoke-DATWizardQuickOption {
+    param ([string]$Option)
+    if (Test-DATModelRefreshRunning) { $script:Wizard.PendingQuick = $Option; return }
+    $script:Wizard.PendingQuick = ''
+    switch ($Option) {
+        'Updates' { if ($script:DeployedVersionsFetched) { Select-DATModelsWithUpdates } }
+        'Inventory' {
+            if ((Get-DATWizardKnownDeviceCount) -gt 0) {
+                $btn_SelectKnownModels.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            }
+        }
+    }
+    try { $script:Wizard.ModelView.Refresh() } catch { }
+    Update-DATWizardModelCounts
+}
+
+function Update-DATWizardModelState {
+    $loading = Test-DATModelRefreshRunning
+    $panel_WizModelLoading.Visibility = if ($loading) { 'Visible' } else { 'Collapsed' }
+    $panel_WizModelGrid.Visibility = if ($loading) { 'Collapsed' } else { 'Visible' }
+    if (-not $loading) {
+        Update-DATWizardOEMFilterList
+        Update-DATWizardModelFilter
+        if ($script:ModelData.Count -eq 0) {
+            $txt_WizModelsNote.Text = 'No models were found for these choices. Go back to change the manufacturers or Windows versions, or see the activity log for a catalog that did not load.'
+            $txt_WizModelsNote.Visibility = 'Visible'
+        } else {
+            $txt_WizModelsNote.Visibility = 'Collapsed'
+        }
+    }
+    Update-DATWizardModelCounts
+    return $loading
+}
+
+function Enter-DATWizardModels {
+    $loading = Update-DATWizardModelState
+    if ($loading) {
+        if ($null -eq $script:Wizard.PollTimer) {
+            $script:Wizard.PollTimer = [System.Windows.Threading.DispatcherTimer]::new()
+            $script:Wizard.PollTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+            $script:Wizard.PollTimer.Add_Tick({
+                if ($script:WindowClosing) { $script:Wizard.PollTimer.Stop(); return }
+                if (Test-DATModelRefreshRunning) { return }
+                $script:Wizard.PollTimer.Stop()
+                if ($script:Wizard.Step -ne 2) { return }
+                $null = Update-DATWizardModelState
+                if ($script:Wizard.PendingQuick) { Invoke-DATWizardQuickOption -Option $script:Wizard.PendingQuick }
+                Update-DATWizardStepList
+            })
+        }
+        $script:Wizard.PollTimer.Start()
+    }
+}
+
+function Add-DATWizardSummaryRow {
+    param ([string]$Label, [AllowEmptyString()][string]$Value, [switch]$Attention)
+    $grid = $grid_WizPackageSummary
+    $row = $grid.RowDefinitions.Count
+    $grid.RowDefinitions.Add([System.Windows.Controls.RowDefinition]::new())
+    $l = [System.Windows.Controls.TextBlock]::new()
+    $l.Text = $Label
+    $l.FontSize = 12
+    $l.Margin = [System.Windows.Thickness]::new(0, 3, 12, 3)
+    $l.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+    [System.Windows.Controls.Grid]::SetRow($l, $row)
+    [void]$grid.Children.Add($l)
+    $v = [System.Windows.Controls.TextBlock]::new()
+    $v.Text = if ([string]::IsNullOrEmpty($Value)) { 'Not set' } else { $Value }
+    $v.FontSize = 12
+    $v.TextWrapping = 'Wrap'
+    $v.Margin = [System.Windows.Thickness]::new(0, 3, 0, 3)
+    $v.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($Attention) { 'InfoBoxAmber' } else { 'WindowForeground' }))
+    [System.Windows.Controls.Grid]::SetRow($v, $row)
+    [System.Windows.Controls.Grid]::SetColumn($v, 1)
+    [void]$grid.Children.Add($v)
+}
+
+function Set-DATWizardReviewRows {
+    # The review is a plain themed table: a header row, then one row per model with a divider
+    param ([System.Collections.IList]$Rows)
+    $grid = $grid_WizReview
+    $grid.Children.Clear()
+    $grid.RowDefinitions.Clear()
+    $cells = [System.Collections.Generic.List[object]]::new()
+    $cells.Add(@('Model', 'What will happen', $true))
+    foreach ($r in $Rows) { $cells.Add(@([string]$r.Model, [string]$r.Plan, $false)) }
+    $i = 0
+    foreach ($c in $cells) {
+        $grid.RowDefinitions.Add([System.Windows.Controls.RowDefinition]::new())
+        $band = [System.Windows.Controls.Border]::new()
+        $band.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, $(if ($i -lt $cells.Count - 1) { 1 } else { 0 }))
+        $band.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'CardBorder')
+        if ($c[2]) { $band.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentSubtle') }
+        [System.Windows.Controls.Grid]::SetRow($band, $i)
+        [System.Windows.Controls.Grid]::SetColumnSpan($band, 2)
+        [void]$grid.Children.Add($band)
+        for ($col = 0; $col -lt 2; $col++) {
+            $t = [System.Windows.Controls.TextBlock]::new()
+            $t.Text = $c[$col]
+            $t.FontSize = 12
+            $t.TextWrapping = 'Wrap'
+            $t.VerticalAlignment = 'Center'
+            $t.Margin = [System.Windows.Thickness]::new($(if ($col -eq 0) { 14 } else { 4 }), 8, 14, 8)
+            if ($c[2]) {
+                $t.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $t.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+            } else {
+                $t.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+            }
+            [System.Windows.Controls.Grid]::SetRow($t, $i)
+            [System.Windows.Controls.Grid]::SetColumn($t, $col)
+            [void]$grid.Children.Add($t)
+        }
+        $i++
+    }
+}
+
+function Update-DATWizardPackaging {
+    $target = Get-DATWizardTarget
+    $reg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    $grid_WizPackageSummary.Children.Clear()
+    $grid_WizPackageSummary.RowDefinitions.Clear()
+    $arrow = " $([char]0x203A) "
+    $txt_WizPackageSource.Text = switch ($target) {
+        'Configuration Manager' { "From ConfigMgr Settings$($arrow)Package Options" }
+        'Configuration Manager (Offline)' { "From ConfigMgr Settings$($arrow)Package Options" }
+        'Intune' { "From Intune Settings$($arrow)Package Options" }
+        default { 'From Common Settings' }
+    }
+    $storage = if ($reg) { [string]$reg.PackageStoragePath } else { '' }
+    $temp = if ($reg) { [string]$reg.TempStoragePath } else { '' }
+    $storageMissing = [string]::IsNullOrEmpty($storage) -or -not (Test-Path -LiteralPath $storage)
+    $storageText = if ([string]::IsNullOrEmpty($storage)) { 'Not set -- set it in Common Settings before you build' } elseif ($storageMissing) { "$storage (not found)" } else { $storage }
+    if ($target -eq 'Configuration Manager') {
+        Add-DATWizardSummaryRow -Label 'Site' -Value $(if ($global:SiteCode) { "$($global:SiteCode) on $($reg.SiteServer)" } else { 'Not connected' }) -Attention:([string]::IsNullOrEmpty($global:SiteCode))
+    }
+    Add-DATWizardSummaryRow -Label 'Package storage' -Value $storageText -Attention:$storageMissing
+    Add-DATWizardSummaryRow -Label 'Temporary storage' -Value $(if ($temp) { $temp } else { Join-Path $global:ScriptDirectory 'Temp' })
+    switch ($target) {
+        'Configuration Manager' {
+            $folder = if ($chk_CustomConsoleFolder.IsChecked -eq $true -and $txt_ConsoleFolderPath.Text) { [string]$txt_ConsoleFolderPath.Text } else { 'Default' }
+            Add-DATWizardSummaryRow -Label 'Console folder' -Value $folder
+            Add-DATWizardSummaryRow -Label 'ConfigMgr Applications' -Value $(if ($chk_CreateConfigMgrApplication.IsChecked -eq $true) { 'Created, with user notifications' } else { 'Not created (packages only)' })
+            Add-DATWizardSummaryRow -Label 'Binary differential replication' -Value $(if ($chk_BinaryDiffReplication.IsChecked -eq $true) { 'On' } else { 'Off' })
+        }
+        'Intune' {
+            Add-DATWizardSummaryRow -Label 'Install prompt' -Value $(if ($chk_DisableToastPrompt.IsChecked -eq $true) { 'Off (installs silently)' } else { 'Toast notification' })
+            $mw = if ($reg) { $reg.MaintenanceWindowEnabled } else { $null }
+            Add-DATWizardSummaryRow -Label 'Maintenance window' -Value $(if ($mw -eq 1) { 'On' } else { 'Off' })
+        }
+        'WIM Package Only' {
+            $compression = if ($null -ne $cmb_DismCompression -and $null -ne $cmb_DismCompression.SelectedItem) { [string]$cmb_DismCompression.SelectedItem.Content } else { '' }
+            if ($compression) { Add-DATWizardSummaryRow -Label 'WIM compression' -Value $compression }
+        }
+        'Download Only' {
+            $extract = if ($reg) { $reg.DownloadOnlyExtractContent } else { $null }
+            Add-DATWizardSummaryRow -Label 'Extract after download' -Value $(if ($null -ne $extract -and $extract -eq 0) { 'Off (the security checks need extracted content and are skipped)' } else { 'On' }) -Attention:($null -ne $extract -and $extract -eq 0)
+        }
+    }
+    $cmb_WizCvePolicy.IsEnabled = ($chk_WizCve.IsChecked -eq $true)
+}
+
+function Update-DATWizardDistribution {
+    $target = Get-DATWizardTarget
+    $reg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    $storage = if ($reg -and $reg.PackageStoragePath) { [string]$reg.PackageStoragePath } else { 'your package storage path' }
+    $panel_WizDistCM.Visibility = 'Collapsed'
+    $panel_WizDistIntune.Visibility = 'Collapsed'
+    $txt_WizDistNone.Visibility = 'Collapsed'
+    switch ($target) {
+        'Configuration Manager' {
+            if (-not $script:Wizard.DPGroupsSeeded) { Set-DATWizardDistributionFromSaved }
+            $panel_WizDistCM.Visibility = 'Visible'
+            $txt_WizDPGroupsEmpty.Visibility = if ($script:Wizard.DPGroups.Count -eq 0) { 'Visible' } else { 'Collapsed' }
+            $txt_WizHelp.Text = 'Pick the distribution point groups. Your usual groups are already ticked.'
+        }
+        'Intune' {
+            $panel_WizDistIntune.Visibility = 'Visible'
+            $txt_WizHelp.Text = 'Intune delivers the content to devices. Choose whether to upload it now.'
+        }
+        default {
+            $txt_WizDistNone.Visibility = 'Visible'
+            $txt_WizHelp.Text = 'There is nothing to distribute for this target.'
+            $txt_WizDistNone.Text = switch ($target) {
+                'Configuration Manager (Offline)' { "The packages are built under $storage, ready to import into a site later." }
+                'WIM Package Only' { "The WIM files are saved under $storage." }
+                default { "The downloads are saved under $storage." }
+            }
+        }
+    }
+}
+
+function Update-DATWizardReview {
+    $target = Get-DATWizardTarget
+    $pkg = Get-DATWizardPackageType
+    $wantDrivers = $pkg -match '^(Drivers|All)'
+    $wantBios = $pkg -match '^(BIOS|All)'
+    $deploys = $target -in @('Configuration Manager', 'Intune')
+    $known = $deploys -and $script:DeployedVersionsFetched
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $work = 0
+    foreach ($m in (Get-DATWizardSelectedModels | Sort-Object OEM, Model)) {
+        $parts = [System.Collections.Generic.List[string]]::new()
+        $hasWork = $false
+        if ($wantDrivers -and -not $m.BIOSOnly) {
+            $version = if ($m.Version) { " $($m.Version)" } else { '' }
+            $status = if ($known) { [string]$m.DriverStatus } else { '' }
+            switch ($status) {
+                'Current' { $parts.Add('drivers already current') }
+                'UpdateAvailable' { $parts.Add("update driver package, $($m.DeployedDriverVersion) to$version"); $hasWork = $true; $work++ }
+                'NotDeployed' { $parts.Add("create driver package$version"); $hasWork = $true; $work++ }
+                default {
+                    if ($target -eq 'Download Only') { $parts.Add("download driver pack$version") } else { $parts.Add("build driver package$version") }
+                    $hasWork = $true; $work++
+                }
+            }
+        }
+        if ($wantBios) {
+            if ($m.OEM -eq 'Microsoft') {
+                $parts.Add('BIOS comes with the drivers')
+            } elseif ([string]::IsNullOrEmpty($m.BIOSVersion)) {
+                $parts.Add('no BIOS in the catalog')
+            } else {
+                $status = if ($known) { [string]$m.BIOSStatus } else { '' }
+                switch ($status) {
+                    'Current' { $parts.Add('BIOS already current') }
+                    'UpdateAvailable' { $parts.Add("update BIOS, $($m.DeployedBIOSVersion) to $($m.BIOSVersion)"); $hasWork = $true; $work++ }
+                    'NotDeployed' { $parts.Add("create BIOS package $($m.BIOSVersion)"); $hasWork = $true; $work++ }
+                    default {
+                        if ($target -eq 'Download Only') { $parts.Add("download BIOS $($m.BIOSVersion)") } else { $parts.Add("build BIOS package $($m.BIOSVersion)") }
+                        $hasWork = $true; $work++
+                    }
+                }
+            }
+        }
+        $plan = if (-not $hasWork -and $known) { 'Nothing to do, already current' } else { $parts -join $script:WizSep }
+        if ($plan.Length -gt 0) { $plan = $plan.Substring(0, 1).ToUpperInvariant() + $plan.Substring(1) }
+        $label = if ($m.Build -and $m.Build -ne 'All') { "$($m.OEM) $($m.Model) ($($m.Build))" } else { "$($m.OEM) $($m.Model)" }
+        $rows.Add([PSCustomObject]@{ Model = $label; Plan = $plan })
+    }
+    Set-DATWizardReviewRows -Rows $rows
+    $models = $rows.Count
+    $checks = @()
+    if ($chk_WizDefender.IsChecked -eq $true) { $checks += 'a Defender scan' }
+    if ($chk_WizCve.IsChecked -eq $true) { $checks += 'a CVE check' }
+    $checkText = if ($checks.Count -gt 0) { " Each download gets $($checks -join ' and ') before it is packaged." } else { ' The security checks are off for this build.' }
+    $verb = if ($target -eq 'Download Only') { 'to download' } else { 'to create or update' }
+    $txt_WizHelp.Text = "$models model$(if ($models -ne 1) { 's' }), $work package$(if ($work -ne 1) { 's' }) $verb.$checkText"
+}
+
+function Start-DATWizardBuild {
+    $target = Get-DATWizardTarget
+    if ($chk_WizSaveProfile.IsChecked -eq $true) {
+        $name = $txt_WizProfileName.Text.Trim()
+        $profiles = @(Get-DATProfiles)
+        if ($profiles | Where-Object { $_.Name -eq $name }) {
+            if (-not (Show-DATConfirmDialog -Title 'Overwrite Profile?' -Message "A profile named '$name' already exists. Overwrite it?" -ConfirmLabel 'Overwrite')) { return }
+            $profiles = @($profiles | Where-Object { $_.Name -ne $name })
+        }
+        # Model Selection holds the wizard's answers at this point, so its profile writer captures them
+        Write-DATProfileEntry -Name $name -Profiles $profiles
+    }
+
+    if ($rb_WizWhenSchedule.IsChecked -eq $true) {
+        # The schedule saves the current selection with the saved settings; it opens its own dialog
+        $btn_Schedule.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        return
+    }
+
+    $overrides = @{ Security = (Get-DATWizardSecurityOverride) }
+    if ($target -eq 'Configuration Manager') {
+        if ($script:Wizard.DPGroups.Count -gt 0) {
+            $overrides['DPGroups'] = @($script:Wizard.DPGroups | Where-Object { $_.Selected } | ForEach-Object { [string]$_.Name })
+        }
+        if ($null -ne $cmb_WizDistPriority.SelectedItem) { $overrides['DistPriority'] = [string]$cmb_WizDistPriority.SelectedItem.Content }
+        $overrides['GenerateXmlLogicPackage'] = ($chk_WizLogicPackage.IsChecked -eq $true)
+    }
+    if ($target -eq 'Intune') { $overrides['CreateIntuneWinOnly'] = ($chk_WizIntuneWinOnly.IsChecked -eq $true) }
+
+    $before = $script:BuildAsyncResult
+    $script:WizardBuildOverrides = $overrides
+    $btn_Build.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    $script:WizardBuildOverrides = $null
+    if ($null -ne $script:BuildAsyncResult -and -not [object]::ReferenceEquals($script:BuildAsyncResult, $before)) {
+        Write-DATActivityLog "Build Wizard started a build for $(@(Get-DATWizardSelectedModels).Count) model(s)" -Level Info
+        # The Build Progress window is already open over the wizard; start over for the next build
+        $script:Wizard.Step = 1
+        Show-DATWizardStep -Step 1
+    } elseif ($view_BuildWizard.Visibility -eq 'Visible') {
+        Show-DATWizardError -Message 'The build did not start. The status bar and the activity log say why.'
+    }
+}
+
+# ---- Wizard event wiring ----
+for ($wizStepIndex = 1; $wizStepIndex -le 5; $wizStepIndex++) {
+    (Get-Variable -Name "btn_WizStep$wizStepIndex" -Scope Script -ValueOnly).Add_Click({
+        $target = [int]$this.Tag
+        if ($target -le $script:Wizard.Reached -and $target -ne $script:Wizard.Step) {
+            # Going forward past a step still needs that step's answers to be complete
+            for ($s = $script:Wizard.Step; $s -lt $target; $s++) {
+                $err = Test-DATWizardStep -Step $s
+                if ($err) { Show-DATWizardError -Message $err; return }
+                if ($s -eq 1) { Sync-DATWizardToModelSelection }
+            }
+            Show-DATWizardStep -Step $target
+        }
+    })
+}
+
+$btn_WizNext.Add_Click({
+    $step = $script:Wizard.Step
+    $err = Test-DATWizardStep -Step $step
+    if ($err) { Show-DATWizardError -Message $err; return }
+    if ($step -eq 1) { Sync-DATWizardToModelSelection }
+    if ($step -eq 5) { Start-DATWizardBuild; return }
+    Show-DATWizardStep -Step ($step + 1)
+})
+
+$btn_WizBack.Add_Click({ Show-DATWizardStep -Step ($script:Wizard.Step - 1) })
+
+$btn_WizCancel.Add_Click({
+    Reset-DATBuildWizard
+    Show-DATWizardStep -Step 1
+})
+
+$btn_WizUseModelSelection.Add_Click({
+    if (@(Get-DATWizardOEMs).Count -gt 0 -and @(Get-DATWizardOSes).Count -gt 0) { Sync-DATWizardToModelSelection }
+    Set-DATActiveView -ViewName 'view_ModelSelection' -NavButtonName 'nav_ModelSelection'
+})
+
+$cmb_WizProfile.Add_SelectionChanged({
+    if ($script:Wizard.Suppress) { return }
+    $sel = $cmb_WizProfile.SelectedItem
+    if ($null -eq $sel -or [string]$sel.Tag -eq '__none__') { return }
+    $profileEntry = Get-DATProfiles | Where-Object { $_.Name -eq [string]$sel.Content } | Select-Object -First 1
+    if ($null -eq $profileEntry) { return }
+    # Applying the profile sets Model Selection's filters and reloads its models with the profile's
+    # ticks; the wizard then takes its answers from there
+    Invoke-DATApplyProfile -Profile $profileEntry
+    $selectedName = [string]$sel.Content
+    Reset-DATBuildWizard
+    $script:Wizard.Reached = 2
+    Update-DATWizardProfileList
+    $script:Wizard.Suppress = $true
+    foreach ($item in $cmb_WizProfile.Items) { if ([string]$item.Content -eq $selectedName) { $cmb_WizProfile.SelectedItem = $item } }
+    $script:Wizard.Suppress = $false
+    Show-DATWizardStep -Step 1
+})
+
+foreach ($wizQuick in @(@{ Control = $rb_WizModelsUpdates; Option = 'Updates' }, @{ Control = $rb_WizModelsInventory; Option = 'Inventory' }, @{ Control = $rb_WizModelsChoose; Option = 'Choose' })) {
+    $wizQuick.Control.Tag = $wizQuick.Option
+    $wizQuick.Control.Add_Checked({
+        if ($script:Wizard.Suppress) { return }
+        Invoke-DATWizardQuickOption -Option ([string]$this.Tag)
+        Update-DATWizardStepList
+    })
+}
+
+$script:WizardSearchTimer = [System.Windows.Threading.DispatcherTimer]::new()
+$script:WizardSearchTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+$script:WizardSearchTimer.Add_Tick({ $script:WizardSearchTimer.Stop(); Update-DATWizardModelFilter })
+$txt_WizModelSearch.Add_TextChanged({ $script:WizardSearchTimer.Stop(); $script:WizardSearchTimer.Start() })
+$cmb_WizOEMFilter.Add_SelectionChanged({ if (-not $script:Wizard.Suppress) { Update-DATWizardModelFilter } })
+
+# A tick in the wizard's grid is a tick in Model Selection's grid (same rows)
+$grid_WizModels.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [System.Windows.RoutedEventHandler]{ Update-DATWizardModelCounts; Update-DATBuildButtonState })
+$grid_WizModels.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [System.Windows.RoutedEventHandler]{ Update-DATWizardModelCounts; Update-DATBuildButtonState })
+
+$chk_WizCve.Add_Checked({ $cmb_WizCvePolicy.IsEnabled = $true })
+$chk_WizCve.Add_Unchecked({ $cmb_WizCvePolicy.IsEnabled = $false })
+$chk_WizSaveProfile.Add_Checked({ $txt_WizProfileName.IsEnabled = $true; $txt_WizProfileName.Focus() | Out-Null })
+$chk_WizSaveProfile.Add_Unchecked({ $txt_WizProfileName.IsEnabled = $false })
+# Checkbox column sorting, as on Model Selection: checked models first on the first click
+$grid_WizModels.Add_Sorting({
+    param($s, $e)
+    if ($e.Column.SortMemberPath -ne 'Selected') { return }
+    $e.Handled = $true
+    $view = $script:Wizard.ModelView
+    if ($null -eq $view) { return }
+    $newDir = if ($e.Column.SortDirection -eq [System.ComponentModel.ListSortDirection]::Descending) {
+        [System.ComponentModel.ListSortDirection]::Ascending
+    } else {
+        [System.ComponentModel.ListSortDirection]::Descending
+    }
+    $view.SortDescriptions.Clear()
+    $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('Selected', $newDir))
+    $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('OEM', [System.ComponentModel.ListSortDirection]::Ascending))
+    $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new('Model', [System.ComponentModel.ListSortDirection]::Ascending))
+    foreach ($col in $grid_WizModels.Columns) { if (-not [object]::ReferenceEquals($col, $e.Column)) { $col.SortDirection = $null } }
+    $e.Column.SortDirection = $newDir
+})
+$rb_WizWhenNow.Add_Checked({ Update-DATWizardNextLabel })
+$rb_WizWhenSchedule.Add_Checked({ Update-DATWizardNextLabel })
+
+$btn_WizOpenPackageOptions.Add_Click({
+    switch (Get-DATWizardTarget) {
+        'Configuration Manager' { Set-DATActiveView -ViewName 'view_Distribution' -NavButtonName 'nav_Distribution' }
+        'Configuration Manager (Offline)' { Set-DATActiveView -ViewName 'view_Distribution' -NavButtonName 'nav_Distribution' }
+        'Intune' { Set-DATActiveView -ViewName 'view_IntuneOptions' -NavButtonName 'nav_IntuneOptions' }
+        default { Set-DATActiveView -ViewName 'view_CommonSettings' -NavButtonName 'nav_CommonSettings' }
+    }
+})
+
+#endregion Build Wizard
+
+#region Build Progress View
+# One page for a running build (docs/BuildWizardProposal.md, section 5): the current item's steps
+# across the top, a sectioned activity log for the item (70%) and the queue (30%). It reads the
+# registry values the build already writes (CurrentJob, PackagePhase, RunningMode, RunningMessage,
+# BuildFailures, BuildSkippedCurrent, SecurityResults) and tails the CMTrace log for the activity.
+
+$script:BPV = @{
+    Active       = $false
+    Platform     = ''
+    PackageType  = ''
+    Security     = $null
+    Steps        = @()
+    StepUI       = @{}
+    Items        = [System.Collections.Generic.List[object]]::new()
+    CurrentKey   = ''
+    ViewKey      = ''
+    LogPath      = ''
+    LogOffset    = [int64]0
+    Timer        = $null
+    Render       = @{ ItemKey = ''; Filter = ''; Count = 0; Section = $null; SectionStage = ''; SectionHeader = $null; SectionStart = $null; SectionNo = 0 }
+    QueueSig     = ''
+    FinalState   = ''
+}
+$script:BPVStepNames = @{
+    Download = 'Download'; Extract = 'Extract'; Defender = 'Defender scan'; CVE = 'CVE check'
+    Package = 'Package'; Distribute = 'Import and distribute'; Upload = 'Upload to Intune'; Preparing = 'Preparing'
+}
+# Segoe MDL2 Assets glyph shown in each step's circle while it waits or runs (a finished step shows its outcome)
+$script:BPVStepIcons = @{
+    Download = [string][char]0xE896; Extract = [string][char]0xE838; Defender = [string][char]0xEA18; CVE = [string][char]0xEBE8
+    Package = [string][char]0xE7B8; Distribute = [string][char]0xE968; Upload = [string][char]0xE898
+}
+
+function Get-DATBPVStepList {
+    param ([string]$Platform)
+    $steps = @('Download', 'Extract', 'Defender', 'CVE')
+    if ($Platform -ne 'Download Only') { $steps += 'Package' }
+    if ($Platform -eq 'Configuration Manager') { $steps += 'Distribute' }
+    if ($Platform -eq 'Intune') { $steps += 'Upload' }
+    return $steps
+}
+
+function Get-DATBPVStage {
+    # Maps the build's RunningMode (and message, to tell packaging from the import) to a step
+    param ([AllowEmptyString()][string]$Mode, [AllowEmptyString()][string]$Message, [string]$Platform)
+    switch -Wildcard ($Mode) {
+        'Download Completed' { return 'Extract' }
+        'Download*' { return 'Download' }
+        'Extracting' { return 'Extract' }
+        'Extract Ready' { return 'Package' }
+        'DefenderScan' { return 'Defender' }
+        'CveCheck' { return 'CVE' }
+        'Packaging' {
+            if ($Platform -eq 'Configuration Manager' -and $Message -match 'ConfigMgr|Configuration Manager|PackageID|[Dd]istribut') { return 'Distribute' }
+            if ($Platform -eq 'Intune' -and $Message -match 'Intune|Win32|[Uu]pload') { return 'Upload' }
+            return 'Package'
+        }
+        'Intune Upload' { return 'Upload' }
+        'Uploading' { return 'Upload' }
+        'AssignmentFilter' { return 'Upload' }
+        'Deploying' { return 'Upload' }
+    }
+    return ''
+}
+
+function Get-DATBPVEffectiveSecurity {
+    $s = @{}
+    $saved = Get-DATSecuritySettings -SavedOnly
+    foreach ($p in $saved.PSObject.Properties) { $s[$p.Name] = $p.Value }
+    if ($script:BPV.Security -is [hashtable]) { foreach ($k in $script:BPV.Security.Keys) { $s[$k] = $script:BPV.Security[$k] } }
+    return $s
+}
+
+function New-DATBPVItem {
+    param ($Model, [int]$Job, [string]$Kind)
+    $os = [string]$Model.OS
+    [PSCustomObject]@{
+        Key       = "$Job|$Kind"
+        Job       = $Job
+        Kind      = $Kind
+        OEM       = [string]$Model.OEM
+        Model     = [string]$Model.Model
+        OS        = $os
+        Arch      = [string]$Model.Architecture
+        Status    = 'Queued'
+        Detail    = ''
+        Security  = $null
+        Log       = [System.Collections.Generic.List[object]]::new()
+        StepState = @{}
+        StepText  = @{}
+        StageIdx  = -1
+        Started   = $null
+        Ended     = $null
+    }
+}
+
+function Start-DATBuildProgressView {
+    param ([string]$Platform, [string]$PackageType, [hashtable]$SecurityOverride)
+    if ($null -ne $script:BPV.Timer) { $script:BPV.Timer.Stop() }
+    $script:BPV.Active = $true
+    $script:BPV.Platform = $Platform
+    $script:BPV.PackageType = $PackageType
+    $script:BPV.Security = $SecurityOverride
+    $script:BPV.Steps = @(Get-DATBPVStepList -Platform $Platform)
+    $script:BPV.Items = [System.Collections.Generic.List[object]]::new()
+    $script:BPV.CurrentKey = ''
+    $script:BPV.ViewKey = ''
+    $script:BPV.QueueSig = ''
+    $script:BPV.FinalState = ''
+    $script:BPV.Render = @{ ItemKey = ''; Filter = ''; Count = 0; Section = $null; SectionStage = ''; SectionHeader = $null; SectionStart = $null; SectionNo = 0 }
+
+    $job = 0
+    foreach ($m in @($global:SelectedModels)) {
+        $job++
+        $type = if ($m.PackageType) { [string]$m.PackageType } else { $PackageType }
+        if ($type -match '^(Drivers|All)' -and -not $m.BIOSOnly) { $script:BPV.Items.Add((New-DATBPVItem -Model $m -Job $job -Kind 'Driver')) }
+        if ($type -match '^(BIOS|All)' -and $m.OEM -ne 'Microsoft') { $script:BPV.Items.Add((New-DATBPVItem -Model $m -Job $job -Kind 'BIOS')) }
+    }
+
+    # Tail the log from where it ends now, so the activity is this build's
+    $script:BPV.LogPath = Get-DATLogFilePath
+    $script:BPV.LogOffset = [int64]0
+    try { if (Test-Path -LiteralPath $script:BPV.LogPath) { $script:BPV.LogOffset = (Get-Item -LiteralPath $script:BPV.LogPath).Length } } catch { }
+
+    # Step tracker for the current item
+    $bd_BPNow.Visibility = 'Collapsed'
+    $panel_BPSteps.Children.Clear()
+    $script:BPV.StepUI = @{}
+    $panel_BPSteps.Columns = $script:BPV.Steps.Count
+    $n = 0
+    foreach ($step in $script:BPV.Steps) {
+        $n++
+        $cell = [System.Windows.Controls.StackPanel]::new()
+        $cell.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+        $head = [System.Windows.Controls.StackPanel]::new()
+        $head.Orientation = 'Horizontal'
+        $circle = [System.Windows.Controls.Border]::new()
+        $circle.Width = 26; $circle.Height = 26
+        $circle.CornerRadius = [System.Windows.CornerRadius]::new(13)
+        $circle.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+        $glyph = [System.Windows.Controls.TextBlock]::new()
+        $glyph.HorizontalAlignment = 'Center'; $glyph.VerticalAlignment = 'Center'; $glyph.FontSize = 12
+        $circle.Child = $glyph
+        $label = [System.Windows.Controls.TextBlock]::new()
+        $label.Text = $script:BPVStepNames[$step]
+        $label.FontSize = 13; $label.FontWeight = 'SemiBold'; $label.VerticalAlignment = 'Center'
+        $label.TextTrimming = 'CharacterEllipsis'
+        [void]$head.Children.Add($circle)
+        [void]$head.Children.Add($label)
+        $result = [System.Windows.Controls.TextBlock]::new()
+        $result.FontSize = 12
+        $result.Margin = [System.Windows.Thickness]::new(34, 0, 0, 0)
+        $result.TextTrimming = 'CharacterEllipsis'
+        $result.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+        [void]$cell.Children.Add($head)
+        [void]$cell.Children.Add($result)
+        [void]$panel_BPSteps.Children.Add($cell)
+        $script:BPV.StepUI[$step] = @{ Circle = $circle; Glyph = $glyph; Label = $label; Result = $result; Number = $n; Icon = $script:BPVStepIcons[$step] }
+    }
+
+    $btn_BPCancel.IsEnabled = $true
+    if ($null -eq $script:BPV.Timer) {
+        $script:BPV.Timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $script:BPV.Timer.Interval = [TimeSpan]::FromSeconds(1)
+        $script:BPV.Timer.Add_Tick({
+            if ($script:WindowClosing) { $script:BPV.Timer.Stop(); return }
+            try { Update-DATBuildProgressView } catch { Write-DATLogEntry -Value "[Build Progress] Update failed: $($_.Exception.Message)" -Severity 2 }
+        })
+    }
+    $script:BPV.Timer.Start()
+    $btn_ShowBuildProgress.Visibility = 'Visible'
+    $btn_WizShowProgress.Visibility = 'Visible'
+    Show-DATBuildProgressWindow
+}
+
+# ---- Build Progress window ----
+# A floating window over DAT, nearly as large as it, that replaces the old 620px build modal. Its
+# content (bd_BPCard) is defined in MainWindow.xaml inside host_BuildProgress, so every named
+# element is found at startup like any other; it moves into the window the first time it opens.
+
+function Update-DATBuildProgressWindowBounds {
+    # Sizes and centres the window over DAT: the card sits 32px inside DAT's edges and clear of
+    # its title bar. The window itself is larger than the card by the shadow margin.
+    $dlg = $script:BPV.Window
+    if ($null -eq $dlg -or -not $dlg.IsVisible -or -not $Window.IsVisible) { return }
+    $shadow = $bd_BPCard.Margin.Left
+    $left = $Window.Left; $top = $Window.Top
+    try {
+        # Left/Top are the restore bounds when DAT is maximised, so ask where it really is
+        $source = [System.Windows.PresentationSource]::FromVisual($Window)
+        if ($null -ne $source) {
+            $origin = $source.CompositionTarget.TransformFromDevice.Transform($Window.PointToScreen([System.Windows.Point]::new(0, 0)))
+            $left = $origin.X; $top = $origin.Y
+        }
+    } catch { }
+    $titleBar = 40
+    $inset = 32
+    $dlg.Width = [Math]::Max(760, $Window.ActualWidth - 2 * $inset + 2 * $shadow)
+    $dlg.Height = [Math]::Max(520, $Window.ActualHeight - $titleBar - 2 * $inset + 2 * $shadow)
+    $dlg.Left = $left + ($Window.ActualWidth - $dlg.Width) / 2
+    $dlg.Top = $top + $titleBar + ($Window.ActualHeight - $titleBar - $dlg.Height) / 2
+}
+
+function Show-DATBuildProgressWindow {
+    if ($null -eq $script:BPV.Window) {
+        $dlg = [System.Windows.Window]::new()
+        $dlg.Title = 'Build Progress'
+        $dlg.WindowStyle = 'None'
+        $dlg.AllowsTransparency = $true
+        $dlg.Background = [System.Windows.Media.Brushes]::Transparent
+        $dlg.ResizeMode = 'NoResize'
+        $dlg.ShowInTaskbar = $false
+        $dlg.WindowStartupLocation = 'Manual'
+        $dlg.Owner = $Window
+        # The main window's resources hold the theme and the implicit styles (rounded checkboxes,
+        # scrollbars), which a separate window does not inherit
+        $dlg.Resources.MergedDictionaries.Add($Window.Resources)
+        $parent = [System.Windows.LogicalTreeHelper]::GetParent($bd_BPCard)
+        if ($parent -is [System.Windows.Controls.Panel]) { $parent.Children.Remove($bd_BPCard) }
+        # Sets the card's margin to the shadow's reach (BlurRadius 30), which the bounds allow for
+        Set-DATDialogCard -Dialog $dlg -Card $bd_BPCard
+        $dlg.Add_Closed({
+            # Closed by Alt+F4 or with DAT: free the card so the next build opens a new window
+            if ($null -ne $script:BPV.Window) { $script:BPV.Window.Content = $null }
+            $script:BPV.Window = $null
+            if ($btn_Abort.IsEnabled) { $btn_Abort.Visibility = 'Visible' }
+        })
+        $script:BPV.Window = $dlg
+
+        if (-not $script:BPVBoundsRegistered) {
+            $Window.Add_LocationChanged({ Update-DATBuildProgressWindowBounds })
+            $Window.Add_SizeChanged({ Update-DATBuildProgressWindowBounds })
+            $Window.Add_StateChanged({ Update-DATBuildProgressWindowBounds })
+            $script:BPVBoundsRegistered = $true
+        }
+    }
+    $dlg = $script:BPV.Window
+    # The low disk space guard writes its banner into this window
+    $script:BuildModalDiskBanner = @{ Border = $bd_BPDisk; Icon = $txt_BPDiskIcon; Title = $txt_BPDiskTitle; Body = $txt_BPDiskBody }
+    # The window has its own Pause and Cancel, so the main window's stay hidden while it is open
+    $btn_Abort.Visibility = 'Collapsed'
+    if (-not $dlg.IsVisible) { $dlg.Show() }
+    Update-DATBuildProgressWindowBounds
+    [void]$dlg.Activate()
+    Update-DATBuildProgressView
+}
+
+function Hide-DATBuildProgressWindow {
+    if ($null -ne $script:BPV.Window) { $script:BPV.Window.Hide() }
+    $btn_Abort.Visibility = 'Visible'
+    [void]$Window.Activate()
+}
+
+function Update-DATBuildProgressWindowTheme {
+    # Re-merges the main window's resources so the window picks up a theme switch
+    $dlg = $script:BPV.Window
+    if ($null -eq $dlg) { return }
+    [void]$dlg.Resources.MergedDictionaries.Remove($Window.Resources)
+    $dlg.Resources.MergedDictionaries.Add($Window.Resources)
+}
+
+function Read-DATBPVLogTail {
+    # New CMTrace entries since the last read: @{ Time; Text; Level }
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $path = $script:BPV.LogPath
+    if ([string]::IsNullOrEmpty($path) -or -not (Test-Path -LiteralPath $path)) { return $entries }
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        $length = $fs.Length
+        # The log rolls over to a new file when it grows large
+        if ($length -lt $script:BPV.LogOffset) { $script:BPV.LogOffset = [int64]0 }
+        if ($length -eq $script:BPV.LogOffset) { return $entries }
+        $count = [int][Math]::Min($length - $script:BPV.LogOffset, 4MB)
+        [void]$fs.Seek($script:BPV.LogOffset, [System.IO.SeekOrigin]::Begin)
+        $buffer = New-Object byte[] $count
+        $read = $fs.Read($buffer, 0, $count)
+        # The build writes the log with the engine's default encoding (Write-DATLogEntry)
+        $encoding = [System.Text.Encoding]::Default
+        $text = $encoding.GetString($buffer, 0, $read)
+        $pattern = '<!\[LOG\[(?<msg>.*?)\]LOG\]!><time="(?<time>[^".]*)[^"]*" date="[^"]*"[^>]*?type="(?<type>\d)"[^>]*>'
+        $found = [regex]::Matches($text, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        $lastEnd = 0
+        foreach ($m in $found) {
+            $level = switch ($m.Groups['type'].Value) { '3' { 'Error' } '2' { 'Warn' } default { 'Info' } }
+            $entries.Add([PSCustomObject]@{ Time = $m.Groups['time'].Value; Text = $m.Groups['msg'].Value.Trim(); Level = $level })
+            $lastEnd = $m.Index + $m.Length
+        }
+        # Keep a partly written last entry for the next read
+        if ($lastEnd -gt 0) { $script:BPV.LogOffset += $encoding.GetByteCount($text.Substring(0, $lastEnd)) }
+        elseif ($read -ge 4MB) { $script:BPV.LogOffset += $read }
+    } catch {
+    } finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+    }
+    return $entries
+}
+
+function Get-DATBPVListFromRegistry {
+    param ([AllowEmptyString()][string]$Json)
+    if ([string]::IsNullOrEmpty($Json)) { return @() }
+    # Assign before wrapping: PS 5.1 emits a parsed JSON array as one object
+    try { $parsed = $Json | ConvertFrom-Json -ErrorAction Stop; return @($parsed) } catch { return @() }
+}
+
+function Find-DATBPVItemMatch {
+    param ($Entry, [string]$Kind)
+    $kindMatch = if ($Entry.PackageType -eq 'BIOS' -or $Entry.Kind -eq 'BIOS') { 'BIOS' } elseif ($Kind) { $Kind } else { 'Driver' }
+    $candidates = @($script:BPV.Items | Where-Object { $_.OEM -eq $Entry.OEM -and $_.Model -eq $Entry.Model -and $_.Kind -eq $kindMatch })
+    if ($candidates.Count -gt 1 -and $Entry.OS) {
+        $byOS = @($candidates | Where-Object { $_.OS -and ($Entry.OS -like "*$($_.OS)*" -or $_.OS -like "*$($Entry.OS)*") })
+        if ($byOS.Count -gt 0) { return $byOS[0] }
+    }
+    if ($candidates.Count -gt 0) { return $candidates[0] }
+    return $null
+}
+
+function Update-DATBPVItemStates {
+    param ($Reg)
+    $currentJob = 0
+    $null = [int]::TryParse([string]$Reg.CurrentJob, [ref]$currentJob)
+    $phase = [string]$Reg.PackagePhase
+    $mode = [string]$Reg.RunningMode
+    $message = [string]$Reg.RunningMessage
+    $state = [string]$Reg.RunningState
+    $finished = $script:BuildCompletionHandled -or ($state -like 'Completed*') -or ($state -in @('Aborted', 'Error'))
+
+    # The current item: the job's BIOS item while PackagePhase says BIOS, else its driver item
+    $current = $null
+    if (-not $finished -and $currentJob -gt 0) {
+        $jobItems = @($script:BPV.Items | Where-Object { $_.Job -eq $currentJob })
+        $current = if ($phase -eq 'BIOS') { $jobItems | Where-Object { $_.Kind -eq 'BIOS' } | Select-Object -First 1 } else { $jobItems | Where-Object { $_.Kind -eq 'Driver' } | Select-Object -First 1 }
+        if ($null -eq $current -and $jobItems.Count -gt 0) { $current = $jobItems[0] }
+    }
+
+    foreach ($item in $script:BPV.Items) {
+        $before = if ($null -ne $current) { ($item.Job -lt $current.Job) -or ($item.Job -eq $current.Job -and $item.Kind -eq 'Driver' -and $current.Kind -eq 'BIOS') } else { $finished }
+        if ($null -ne $current -and [object]::ReferenceEquals($item, $current)) {
+            if ($item.Status -eq 'Queued') { $item.Status = 'Running'; $item.Started = Get-Date }
+        } elseif ($before -and $item.Status -in @('Queued', 'Running')) {
+            $item.Status = 'Done'
+            if ($null -eq $item.Ended) { $item.Ended = Get-Date }
+            if ($null -eq $item.Started) { $item.Started = $item.Ended }
+            foreach ($s in $script:BPV.Steps) { if ($item.StepState[$s] -in @($null, 'Running', 'Waiting')) { $item.StepState[$s] = 'Done' } }
+        }
+    }
+
+    # What finished items ended as: failed, skipped as current, held or stopped by a threat
+    foreach ($f in (Get-DATBPVListFromRegistry -Json ([string]$Reg.BuildFailures))) {
+        $item = Find-DATBPVItemMatch -Entry $f
+        if ($null -ne $item -and $item.Status -ne 'Running') { $item.Status = 'Failed'; $item.Detail = [string]$f.Reason; if (-not $item.Detail) { $item.Detail = [string]$f.Error } }
+    }
+    foreach ($sk in (Get-DATBPVListFromRegistry -Json ([string]$Reg.BuildSkippedCurrent))) {
+        $item = Find-DATBPVItemMatch -Entry $sk
+        if ($null -ne $item -and $item.Status -ne 'Running') { $item.Status = 'Skipped'; $item.Detail = if ($sk.Reason) { [string]$sk.Reason } else { 'Already current' } }
+    }
+    foreach ($sec in (Get-DATBPVListFromRegistry -Json ([string]$Reg.SecurityResults))) {
+        $item = Find-DATBPVItemMatch -Entry $sec -Kind ([string]$sec.Kind)
+        if ($null -eq $item) { continue }
+        $item.Security = $sec
+        if ($item.Status -ne 'Running') {
+            if ($sec.Outcome -eq 'Hold') { $item.Status = 'Held' }
+            elseif ($sec.Outcome -eq 'Threat') { $item.Status = 'Stopped' }
+        }
+    }
+
+    # Steps of the current item. A step only moves forward: the build can go back to download and
+    # extract for each driver of a Latest Drivers build.
+    $script:BPV.CurrentKey = if ($null -ne $current) { $current.Key } else { '' }
+    if ($null -ne $current) {
+        $stage = Get-DATBPVStage -Mode $mode -Message $message -Platform $script:BPV.Platform
+        $idx = [array]::IndexOf($script:BPV.Steps, $stage)
+        if ($idx -gt $current.StageIdx) { $current.StageIdx = $idx }
+        for ($i = 0; $i -lt $script:BPV.Steps.Count; $i++) {
+            $s = $script:BPV.Steps[$i]
+            $current.StepState[$s] = if ($i -lt $current.StageIdx) { 'Done' } elseif ($i -eq $current.StageIdx) { 'Running' } else { 'Waiting' }
+        }
+        if ($current.StageIdx -ge 0 -and $script:BPV.Steps[$current.StageIdx] -eq 'Download') {
+            $size = [string]$Reg.DownloadSize
+            $speed = [string]$Reg.DownloadSpeed
+            # Multi-file downloads (Latest Drivers) say "Downloading Dell drivers: 20 of 21 (1 active)"
+            $files = if ($message -match '(\d+)\s+of\s+(\d+)') { "$($Matches[1]) of $($Matches[2]) files" } else { '' }
+            $current.StepText['Download'] = (@($files, $size, $speed) | Where-Object { $_ -and $_ -ne '---' }) -join $script:WizSep
+        }
+    }
+    $script:BPV.FinalState = if ($finished) { $state } else { '' }
+    return $current
+}
+
+function Add-DATBPVLogEntries {
+    param ($Current, $Entries)
+    $target = $Current
+    if ($null -eq $target) {
+        # Before the first item starts, or after the build: attach to the item last worked on
+        $target = $script:BPV.Items | Where-Object { $_.Status -ne 'Queued' } | Select-Object -Last 1
+        if ($null -eq $target) { $target = $script:BPV.Items | Select-Object -First 1 }
+    }
+    if ($null -eq $target) { return }
+    $stage = if ($null -ne $Current -and $Current.StageIdx -ge 0) { $script:BPV.Steps[$Current.StageIdx] } elseif ($target.Log.Count -gt 0) { $target.Log[$target.Log.Count - 1].Stage } else { 'Preparing' }
+    foreach ($e in $Entries) {
+        $e | Add-Member -NotePropertyName Stage -NotePropertyValue $stage -Force
+        $target.Log.Add($e)
+        # Keep a long Latest Drivers build from growing without limit
+        if ($target.Log.Count -gt 1500) { $target.Log.RemoveAt(0) }
+    }
+}
+
+function Get-DATBPVFilter {
+    if ($rb_BPFilterWarn.IsChecked -eq $true) { return 'Warn' }
+    if ($rb_BPFilterError.IsChecked -eq $true) { return 'Error' }
+    return 'All'
+}
+
+function Test-DATBPVEntryShown {
+    param ($Entry, [string]$Filter)
+    switch ($Filter) {
+        'Warn' { return $Entry.Level -in @('Warn', 'Error') }
+        'Error' { return $Entry.Level -eq 'Error' }
+    }
+    return $true
+}
+
+function Add-DATBPVActivityLine {
+    param ($Entry)
+    $r = $script:BPV.Render
+    if ($null -eq $r.Section -or $r.SectionStage -ne $Entry.Stage) {
+        # A new section for each step, numbered in the order the steps happened
+        $r.SectionNo++
+        $section = [System.Windows.Controls.StackPanel]::new()
+        $section.Margin = [System.Windows.Thickness]::new(0, 0, 0, 14)
+        $headerGrid = [System.Windows.Controls.Grid]::new()
+        $c1 = [System.Windows.Controls.ColumnDefinition]::new(); $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $c2 = [System.Windows.Controls.ColumnDefinition]::new(); $c2.Width = [System.Windows.GridLength]::Auto
+        $headerGrid.ColumnDefinitions.Add($c1); $headerGrid.ColumnDefinitions.Add($c2)
+        $title = [System.Windows.Controls.TextBlock]::new()
+        $stageName = $script:BPVStepNames[[string]$Entry.Stage]
+        if (-not $stageName) { $stageName = [string]$Entry.Stage }
+        $title.Text = "$($r.SectionNo)$($script:WizSep)$stageName"
+        $title.FontSize = 13; $title.FontWeight = 'SemiBold'
+        $title.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+        $when = [System.Windows.Controls.TextBlock]::new()
+        $when.FontSize = 12
+        $when.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+        [System.Windows.Controls.Grid]::SetColumn($when, 1)
+        [void]$headerGrid.Children.Add($title)
+        [void]$headerGrid.Children.Add($when)
+        $headerGrid.Margin = [System.Windows.Thickness]::new(0, 0, 0, 6)
+        [void]$section.Children.Add($headerGrid)
+        [void]$panel_BPActivity.Children.Add($section)
+        $r.Section = $section
+        $r.SectionStage = [string]$Entry.Stage
+        $r.SectionHeader = $when
+        $r.SectionStart = [string]$Entry.Time
+    }
+    $line = [System.Windows.Controls.Grid]::new()
+    $l1 = [System.Windows.Controls.ColumnDefinition]::new(); $l1.Width = [System.Windows.GridLength]::new(70)
+    $l2 = [System.Windows.Controls.ColumnDefinition]::new(); $l2.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $line.ColumnDefinitions.Add($l1); $line.ColumnDefinitions.Add($l2)
+    $line.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
+    $time = [System.Windows.Controls.TextBlock]::new()
+    $time.Text = [string]$Entry.Time
+    $time.FontSize = 12
+    $time.FontFamily = [System.Windows.Media.FontFamily]::new('Consolas')
+    $time.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+    $text = [System.Windows.Controls.TextBlock]::new()
+    $text.Text = [string]$Entry.Text
+    $text.FontSize = 12
+    $text.TextWrapping = 'Wrap'
+    $colour = switch ($Entry.Level) { 'Error' { 'StatusErrorText' } 'Warn' { 'StatusWarning' } default { 'WindowForeground' } }
+    $text.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $colour)
+    [System.Windows.Controls.Grid]::SetColumn($text, 1)
+    [void]$line.Children.Add($time)
+    [void]$line.Children.Add($text)
+    [void]$r.Section.Children.Add($line)
+    $r.SectionHeader.Text = if ($r.SectionStart -and $r.SectionStart -ne [string]$Entry.Time) { "$($r.SectionStart) to $($Entry.Time)" } else { [string]$Entry.Time }
+}
+
+function Update-DATBPVActivity {
+    $key = if ($script:BPV.ViewKey) { $script:BPV.ViewKey } else { $script:BPV.CurrentKey }
+    $item = $script:BPV.Items | Where-Object { $_.Key -eq $key } | Select-Object -First 1
+    if ($null -eq $item) { $item = $script:BPV.Items | Where-Object { $_.Status -ne 'Queued' } | Select-Object -Last 1 }
+    if ($null -eq $item) {
+        $txt_BPActivityTitle.Text = 'Activity'
+        return
+    }
+    $filter = Get-DATBPVFilter
+    $r = $script:BPV.Render
+    $kindText = if ($item.Kind -eq 'BIOS') { 'BIOS' } else { 'drivers' }
+    $txt_BPActivityTitle.Text = if ($script:BPV.ViewKey) { "Activity for $($item.OEM) $($item.Model) ($kindText) -- select it again to follow the build" } else { "Activity for $($item.OEM) $($item.Model) ($kindText)" }
+    if ($r.ItemKey -ne $item.Key -or $r.Filter -ne $filter -or $r.Count -gt $item.Log.Count) {
+        $panel_BPActivity.Children.Clear()
+        $r.ItemKey = $item.Key; $r.Filter = $filter; $r.Count = 0; $r.Section = $null; $r.SectionStage = ''; $r.SectionNo = 0
+    }
+    $atEnd = $sv_BPActivity.VerticalOffset -ge ($sv_BPActivity.ScrollableHeight - 40)
+    $added = $false
+    # The empty-state note gives way to the first line shown
+    if ($null -eq $r.Section -and $panel_BPActivity.Children.Count -eq 1 -and $panel_BPActivity.Children[0] -is [System.Windows.Controls.TextBlock]) {
+        $panel_BPActivity.Children.Clear()
+    }
+    for ($i = $r.Count; $i -lt $item.Log.Count; $i++) {
+        $entry = $item.Log[$i]
+        if (Test-DATBPVEntryShown -Entry $entry -Filter $filter) { Add-DATBPVActivityLine -Entry $entry; $added = $true }
+    }
+    $r.Count = $item.Log.Count
+    if ($panel_BPActivity.Children.Count -eq 0) {
+        $empty = [System.Windows.Controls.TextBlock]::new()
+        $empty.Text = if ($filter -eq 'All') { 'Nothing logged for this item yet.' } elseif ($filter -eq 'Warn') { 'No warnings for this item.' } else { 'No errors for this item.' }
+        $empty.FontSize = 12
+        $empty.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+        [void]$panel_BPActivity.Children.Add($empty)
+        $r.Section = $null; $r.SectionStage = ''
+    } elseif ($added -and $atEnd) {
+        $sv_BPActivity.ScrollToEnd()
+    }
+}
+
+function Get-DATBPVSecurityText {
+    param ($Sec)
+    if ($null -eq $Sec) { return '' }
+    $parts = @()
+    switch ([string]$Sec.Defender) {
+        'Clean' { $parts += 'Clean' }
+        'ThreatFound' { $parts += "$($Sec.Threats) threat$(if ($Sec.Threats -ne 1) { 's' })" }
+        'Error' { $parts += 'Scan did not complete' }
+        'Skipped' { $parts += 'Scan skipped' }
+    }
+    if ([string]$Sec.Cve -eq 'Checked') {
+        if ($Sec.Hold -gt 0) { $parts += "$($Sec.Hold) held" }
+        if ($Sec.Warn -gt 0) { $parts += "$($Sec.Warn) warning$(if ($Sec.Warn -ne 1) { 's' })" }
+        if ($Sec.Hold -eq 0 -and $Sec.Warn -eq 0) { $parts += '0 CVEs' }
+    }
+    return ($parts -join $script:WizSep)
+}
+
+function New-DATBPVText {
+    param ([string]$Text, [double]$Size = 12, [string]$Resource = 'WindowForeground', [switch]$Bold)
+    $tb = [System.Windows.Controls.TextBlock]::new()
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.TextTrimming = 'CharacterEllipsis'
+    if ($Bold) { $tb.FontWeight = 'SemiBold' }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Resource)
+    return $tb
+}
+
+function New-DATBPVTag {
+    param ([string]$Text)
+    $tag = [System.Windows.Controls.Border]::new()
+    $tag.CornerRadius = [System.Windows.CornerRadius]::new(6)
+    $tag.Padding = [System.Windows.Thickness]::new(6, 0, 6, 1)
+    $tag.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
+    $tag.VerticalAlignment = 'Center'
+    $tag.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'ButtonSecondary')
+    $tag.Child = New-DATBPVText -Text $Text -Size 10 -Resource 'ButtonSecondaryForeground'
+    return $tag
+}
+
+function Update-DATBPVQueue {
+    $sig = (@($script:BPV.Items | ForEach-Object { "$($_.Key)=$($_.Status)=$($_.Detail)=$(Get-DATBPVSecurityText -Sec $_.Security)" }) -join ';') + "|$($script:BPV.ViewKey)"
+    if ($sig -eq $script:BPV.QueueSig) { return }
+    $script:BPV.QueueSig = $sig
+
+    $panel_BPQueue.Children.Clear()
+    $queued = @($script:BPV.Items | Where-Object { $_.Status -eq 'Queued' })
+    $txt_BPQueueCount.Text = "$($queued.Count) item$(if ($queued.Count -ne 1) { 's' })"
+    $first = $true
+    foreach ($item in ($queued | Select-Object -First 6)) {
+        $row = [System.Windows.Controls.StackPanel]::new()
+        $row.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
+        $head = [System.Windows.Controls.StackPanel]::new()
+        $head.Orientation = 'Horizontal'
+        [void]$head.Children.Add((New-DATBPVText -Text "$($item.OEM) $($item.Model)" -Size 13 -Bold))
+        [void]$head.Children.Add((New-DATBPVTag -Text $(if ($item.Kind -eq 'BIOS') { 'BIOS' } else { 'Driver' })))
+        if ($first) { [void]$head.Children.Add((New-DATBPVText -Text '  Next' -Size 11 -Resource 'AccentTextColor' -Bold)) }
+        $first = $false
+        [void]$row.Children.Add($head)
+        $sub = (@($item.OS, $item.Arch) | Where-Object { $_ }) -join ' '
+        if ($sub) { [void]$row.Children.Add((New-DATBPVText -Text $sub -Resource 'TextSecondary')) }
+        [void]$panel_BPQueue.Children.Add($row)
+    }
+    if ($queued.Count -gt 6) {
+        $rest = @($queued | Select-Object -Skip 6)
+        $more = New-DATBPVText -Text "+ $($rest.Count) more" -Size 12 -Bold
+        $more.ToolTip = (@($rest | ForEach-Object { "$($_.OEM) $($_.Model) ($($_.Kind))" }) -join "`n")
+        [void]$panel_BPQueue.Children.Add($more)
+    }
+    if ($queued.Count -eq 0) { [void]$panel_BPQueue.Children.Add((New-DATBPVText -Text 'Nothing waiting.' -Resource 'TextSecondary')) }
+
+    $panel_BPCompleted.Children.Clear()
+    $done = @($script:BPV.Items | Where-Object { $_.Status -notin @('Queued', 'Running') })
+    foreach ($item in $done) {
+        $button = [System.Windows.Controls.Button]::new()
+        $button.Style = $Window.FindResource('WizardStepButton')
+        $button.Tag = $item.Key
+        $button.Padding = [System.Windows.Thickness]::new(0)
+        if ($script:BPV.ViewKey -eq $item.Key) { $button.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'AccentSubtle') } else { $button.Background = [System.Windows.Media.Brushes]::Transparent }
+        $content = [System.Windows.Controls.StackPanel]::new()
+        $kindText = if ($item.Kind -eq 'BIOS') { 'BIOS' } else { 'Driver' }
+        [void]$content.Children.Add((New-DATBPVText -Text "$($item.OEM) $($item.Model)$($script:WizSep)$kindText" -Size 13 -Bold))
+        $secText = Get-DATBPVSecurityText -Sec $item.Security
+        $resultText, $resource = switch ($item.Status) {
+            'Failed' { "Failed$(if ($item.Detail) { ": $($item.Detail)" })", 'StatusErrorText' }
+            'Skipped' { "Skipped: $($item.Detail)", 'TextSecondary' }
+            'Held' { 'Held for security review', 'InfoBoxAmber' }
+            'Stopped' { 'Threat found, item stopped', 'StatusErrorText' }
+            default { 'Done', 'TextSecondary' }
+        }
+        if ($secText) { $resultText = "$resultText$($script:WizSep)$secText" }
+        $result = New-DATBPVText -Text $resultText -Resource $resource
+        $result.TextTrimming = 'None'
+        $result.TextWrapping = 'Wrap'
+        [void]$content.Children.Add($result)
+        $button.Content = $content
+        $button.ToolTip = 'Show this item''s activity'
+        $button.Add_Click({
+            $key = [string]$this.Tag
+            $script:BPV.ViewKey = if ($script:BPV.ViewKey -eq $key) { '' } else { $key }
+            $script:BPV.QueueSig = ''
+            Update-DATBuildProgressView
+        })
+        [void]$panel_BPCompleted.Children.Add($button)
+    }
+    if ($done.Count -eq 0) { [void]$panel_BPCompleted.Children.Add((New-DATBPVText -Text 'Nothing finished yet.' -Resource 'TextSecondary')) }
+
+    # The rules in force for this build
+    $panel_BPRules.Children.Clear()
+    $s = Get-DATBPVEffectiveSecurity
+    $rules = @()
+    $rules += if ($s.DefenderScanEnabled) { "Defender: scan every download; $(if ($s.DefenderThreatAction -eq 'StopBuild') { 'stop the build' } else { 'stop the item' }) if anything is found" } else { 'Defender scan: off' }
+    if ($s.CveCheckEnabled) {
+        $hold = if ($s.CveHoldSeverity -eq 'Never') { 'never hold' } else { "hold on $($s.CveHoldSeverity) and above" }
+        $kev = if ($s.CveHoldOnKev) { ', and hold anything CISA lists as exploited' } else { '' }
+        $rules += "CVE: warn on $($s.CveWarnSeverity) and above, $hold$kev"
+        $sources = @()
+        if ($s.CveSourceOem) { $sources += 'OEM bulletins' }
+        if ($s.CveSourceNvd) { $sources += 'NVD' }
+        if ($s.CveSourceKev) { $sources += 'CISA KEV' }
+        $rules += "Sources: $(if ($sources.Count -gt 0) { $sources -join ', ' } else { 'none' })"
+    } else {
+        $rules += 'CVE check: off'
+    }
+    if ($script:BPV.Security -is [hashtable] -and $script:BPV.Security.Count -gt 0) { $rules += 'Set for this build in the Build Wizard' }
+    foreach ($rule in $rules) {
+        $tb = New-DATBPVText -Text $rule -Resource 'TextSecondary'
+        $tb.TextTrimming = 'None'
+        $tb.TextWrapping = 'Wrap'
+        $tb.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
+        [void]$panel_BPRules.Children.Add($tb)
+    }
+}
+
+function Get-DATBPVStepOutcome {
+    # How a finished step went: Failed (red), Warning (amber) or Success (green). Uses the step's
+    # security result, the worst line logged while it ran, and where a failed item stopped.
+    param ($Item, [string]$Step)
+    $outcome = 'Success'
+    $sec = $Item.Security
+    if ($Step -eq 'Defender' -and $null -ne $sec) {
+        switch ([string]$sec.Defender) { 'ThreatFound' { return 'Failed' } 'Error' { $outcome = 'Warning' } }
+    }
+    if ($Step -eq 'CVE' -and $null -ne $sec -and [string]$sec.Cve -eq 'Checked') {
+        if ($sec.Hold -gt 0) { return 'Failed' }
+        if ($sec.Warn -gt 0) { $outcome = 'Warning' }
+    }
+    if ($Item.Status -in @('Failed', 'Stopped')) {
+        # The item failed in the furthest step it reached
+        $lastIdx = if ($Item.StageIdx -ge 0) { $Item.StageIdx } else { $script:BPV.Steps.Count - 1 }
+        if ($script:BPV.Steps[$lastIdx] -eq $Step) { return 'Failed' }
+    }
+    foreach ($e in $Item.Log) {
+        if ($e.Stage -ne $Step) { continue }
+        if ($e.Level -eq 'Error') { return 'Failed' }
+        if ($e.Level -eq 'Warn') { $outcome = 'Warning' }
+    }
+    return $outcome
+}
+
+function Update-DATBPVSteps {
+    param ($Item)
+    $s = Get-DATBPVEffectiveSecurity
+    foreach ($step in $script:BPV.Steps) {
+        $ui = $script:BPV.StepUI[$step]
+        if ($null -eq $ui) { continue }
+        $state = if ($null -ne $Item -and $Item.StepState[$step]) { $Item.StepState[$step] } else { 'Waiting' }
+        $off = ($step -eq 'Defender' -and -not $s.DefenderScanEnabled) -or ($step -eq 'CVE' -and -not $s.CveCheckEnabled)
+        $resultText = ''
+        if ($null -ne $Item) {
+            $sec = $Item.Security
+            if ($step -eq 'Defender' -and $null -ne $sec) {
+                $resultText = switch ([string]$sec.Defender) {
+                    'Clean' { "0 threats$($script:WizSep)$($sec.ScanSeconds)s" }
+                    'ThreatFound' { "$($sec.Threats) threat(s) found" }
+                    'Error' { 'Did not complete' }
+                    'Skipped' { 'Skipped' }
+                    default { '' }
+                }
+            } elseif ($step -eq 'CVE' -and $null -ne $sec -and [string]$sec.Cve -eq 'Checked') {
+                $resultText = "$($sec.Components) checked"
+                if ($sec.Hold -gt 0) { $resultText += "$($script:WizSep)$($sec.Hold) held" }
+                if ($sec.Warn -gt 0) { $resultText += "$($script:WizSep)$($sec.Warn) warning$(if ($sec.Warn -ne 1) { 's' })" }
+            } elseif ($Item.StepText[$step]) {
+                $resultText = $Item.StepText[$step]
+            }
+        }
+        if ($off) { $state = 'Off' }
+        # A failed item never reached the steps after the one it failed in
+        if ($state -eq 'Done' -and $Item.Status -in @('Failed', 'Stopped') -and $Item.StageIdx -ge 0 -and
+            [array]::IndexOf($script:BPV.Steps, $step) -gt $Item.StageIdx) {
+            $state = 'NotReached'
+            $resultText = ''
+        }
+        if (-not $resultText) { $resultText = switch ($state) { 'Done' { 'Done' } 'Running' { 'Running' } 'Off' { 'Off for this build' } 'NotReached' { 'Not reached' } default { 'Waiting' } } }
+        $ui.Result.Text = $resultText
+        $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(0)
+        $ui.Circle.Opacity = 1
+        $ui.Circle.ToolTip = $null
+        $ui.Glyph.FontWeight = [System.Windows.FontWeights]::Normal
+        switch ($state) {
+            'Done' {
+                # Green for a clean step, amber when it warned, red when it failed
+                $outcome = Get-DATBPVStepOutcome -Item $Item -Step $step
+                $fillKey = switch ($outcome) { 'Failed' { 'StatusError' } 'Warning' { 'StatusWarning' } default { 'StatusSuccess' } }
+                $ui.Circle.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $fillKey)
+                $ui.Glyph.Text = switch ($outcome) { 'Failed' { [string][char]0xE711 } 'Warning' { '!' } default { [string][char]0xE73E } }
+                $ui.Glyph.FontFamily = [System.Windows.Media.FontFamily]::new($(if ($outcome -eq 'Warning') { 'Segoe UI' } else { 'Segoe MDL2 Assets' }))
+                $ui.Glyph.FontWeight = $(if ($outcome -eq 'Warning') { [System.Windows.FontWeights]::Bold } else { [System.Windows.FontWeights]::Normal })
+                $ui.Glyph.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowBackground')
+                $ui.Label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+                $ui.Circle.ToolTip = switch ($outcome) { 'Failed' { 'Failed' } 'Warning' { 'Completed with warnings' } default { 'Completed' } }
+                if ($outcome -eq 'Failed' -and $resultText -eq 'Done') { $ui.Result.Text = 'Failed' }
+                elseif ($outcome -eq 'Warning' -and $resultText -eq 'Done') { $ui.Result.Text = 'Done with warnings' }
+            }
+            'Running' {
+                $ui.Circle.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'AccentFillStrong')
+                $ui.Glyph.Text = $ui.Icon
+                $ui.Glyph.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+                $ui.Glyph.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'ButtonPrimaryForeground')
+                $ui.Label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+            }
+            default {
+                $ui.Circle.Background = [System.Windows.Media.Brushes]::Transparent
+                $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(1.5)
+                $ui.Circle.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'ScrollThumbHover')
+                $ui.Glyph.Text = if ($state -eq 'Off') { [string][char]0xE738 } else { $ui.Icon }
+                $ui.Glyph.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+                $ui.Circle.ToolTip = "Step $($ui.Number) of $($script:BPV.Steps.Count)"
+                $ui.Glyph.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+                $ui.Label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
+                if ($state -eq 'Off') { $ui.Circle.Opacity = 0.6 }
+            }
+        }
+    }
+}
+
+function Update-DATBPVNow {
+    # The strip under the steps: the build's live status line (it carries the download count, e.g.
+    # "20 of 21 (1 active)"), the transfer's percent, size and speed, and the current step's icon
+    param ($Reg, $Current, [bool]$Finished)
+    $message = [string]$Reg.RunningMessage
+    if ($Finished -or [string]::IsNullOrWhiteSpace($message)) { $bd_BPNow.Visibility = 'Collapsed'; return }
+    $bd_BPNow.Visibility = 'Visible'
+    $txt_BPNowMessage.Text = $message
+    $stage = if ($null -ne $Current -and $Current.StageIdx -ge 0) { $script:BPV.Steps[$Current.StageIdx] } else { '' }
+    $txt_BPNowIcon.Text = if ($stage -and $script:BPVStepIcons[$stage]) { $script:BPVStepIcons[$stage] } else { [string][char]0xE9D9 }
+
+    $total = [long]0; $done = [long]0
+    $null = [long]::TryParse([string]$Reg.DownloadBytes, [ref]$total)
+    $null = [long]::TryParse([string]$Reg.BytesTransferred, [ref]$done)
+    $transfer = $stage -in @('Download', 'Upload') -and $total -gt 0
+    $stats = @()
+    if ($transfer) {
+        $pct = [int][Math]::Min(100, [Math]::Round(($done / $total) * 100, 0))
+        $progress_BPNow.Value = $pct
+        $progress_BPNow.Visibility = 'Visible'
+        $stats += "$pct%"
+        $size = [string]$Reg.DownloadSize
+        if ($size -and $size -ne '---') { $stats += $size }
+        $speed = [string]$Reg.DownloadSpeed
+        if ($speed -and $speed -ne '---') { $stats += $speed }
+    } else {
+        $progress_BPNow.Visibility = 'Collapsed'
+    }
+    $txt_BPNowStats.Text = $stats -join $script:WizSep
+}
+
+function Format-DATBPVDuration {
+    param ([TimeSpan]$Span)
+    if ($Span.TotalHours -ge 1) { return '{0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($Span.TotalHours), $Span.Minutes, $Span.Seconds }
+    return '{0:00}:{1:00}' -f $Span.Minutes, $Span.Seconds
+}
+
+function Update-DATBuildProgressView {
+    if ($script:BPV.Items.Count -eq 0) { return }
+    $reg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    if ($null -eq $reg) { return }
+    $current = Update-DATBPVItemStates -Reg $reg
+    $entries = Read-DATBPVLogTail
+    if ($entries.Count -gt 0) { Add-DATBPVLogEntries -Current $current -Entries $entries }
+
+    $finished = [bool]$script:BPV.FinalState
+    if ($finished -and $script:BPV.Active) {
+        $script:BPV.Active = $false
+        if ($null -ne $script:BPV.Timer -and ($null -eq $script:BuildAsyncResult -or $script:BuildAsyncResult.IsCompleted)) { $script:BPV.Timer.Stop() }
+    }
+
+    # Collect while hidden; draw only when the window is on screen
+    if ($null -eq $script:BPV.Window -or -not $script:BPV.Window.IsVisible) { return }
+
+    $items = $script:BPV.Items
+    $doneCount = @($items | Where-Object { $_.Status -notin @('Queued', 'Running') }).Count
+    $queuedCount = @($items | Where-Object { $_.Status -eq 'Queued' }).Count
+    $failedCount = @($items | Where-Object { $_.Status -in @('Failed', 'Stopped') }).Count
+    $heldCount = @($items | Where-Object { $_.Status -eq 'Held' }).Count
+    $running = if ($null -ne $current) { 1 } else { 0 }
+    $counts = "$doneCount done$($script:WizSep)$running running$($script:WizSep)$queuedCount queued"
+    if ($failedCount -gt 0) { $counts += "$($script:WizSep)$failedCount failed" }
+    if ($heldCount -gt 0) { $counts += "$($script:WizSep)$heldCount held" }
+    $txt_BPJobCounts.Text = $counts
+    $progress_BPJob.Maximum = [Math]::Max(1, $items.Count)
+    $progress_BPJob.Value = $doneCount
+    Update-DATBPVNow -Reg $reg -Current $current -Finished $finished
+
+    $now = Get-Date
+    $elapsed = if ($script:BuildStartTime) { $now - $script:BuildStartTime } else { [TimeSpan]::Zero }
+    $txt_BPElapsed.Text = Format-DATBPVDuration -Span $elapsed
+    $platformLabel = Get-DATWizardTargetLabel -Platform $script:BPV.Platform
+    if ($finished) {
+        $txt_BPTitle.Text = switch -Wildcard ($script:BPV.FinalState) {
+            'Aborted' { 'Build stopped' }
+            'Error' { 'Build failed' }
+            'CompletedWithErrors' { 'Build finished with errors' }
+            'CompletedWithWarnings' { 'Build finished with warnings' }
+            default { 'Build finished' }
+        }
+        $txt_BPSubtitle.Text = "$($items.Count) item$(if ($items.Count -ne 1) { 's' })$($script:WizSep)$platformLabel$($script:WizSep)took $(Format-DATBPVDuration -Span $elapsed)"
+        $txt_BPItem.Text = [string]$reg.RunningMessage
+        $txt_BPItemElapsed.Text = '--'
+        $txt_BPJobEstimate.Text = 'Done'
+        $btn_BPPause.IsEnabled = $false
+        $btn_BPCancel.IsEnabled = $false
+    } else {
+        $txt_BPTitle.Text = 'Build in progress'
+        if ($null -ne $current) {
+            $position = [array]::IndexOf($items.ToArray(), $current) + 1
+            $kind = if ($current.Kind -eq 'BIOS') { 'BIOS package' } else { 'driver package' }
+            $txt_BPSubtitle.Text = "Item $position of $($items.Count)$($script:WizSep)$platformLabel $kind$($script:WizSep)$((@($current.OS, $current.Arch) | Where-Object { $_ }) -join ' ')$(if ($script:BPVUpdatesOnly) { "$($script:WizSep)updates only" })"
+            $txt_BPItem.Text = "$($current.OEM) $($current.Model) $(if ($current.Kind -eq 'BIOS') { 'BIOS update' } else { 'driver pack' })"
+            $txt_BPItem.ToolTip = [string]$reg.RunningMessage
+            $txt_BPItemElapsed.Text = if ($current.Started) { Format-DATBPVDuration -Span ($now - $current.Started) } else { '--' }
+        } else {
+            $txt_BPSubtitle.Text = [string]$reg.RunningMessage
+            $txt_BPItem.Text = ''
+            $txt_BPItemElapsed.Text = '--'
+        }
+        # Whole job: the average time of the packages completed so far, times what is left. TBC until
+        # the first package completes (a failed or skipped item says nothing about how long one takes)
+        $finishedItems = @($items | Where-Object { $_.Status -in @('Done', 'Held') -and $_.Started -and $_.Ended })
+        if ($finishedItems.Count -gt 0) {
+            $avg = ($finishedItems | ForEach-Object { ($_.Ended - $_.Started).TotalSeconds } | Measure-Object -Average).Average
+            $left = [TimeSpan]::FromSeconds([Math]::Max(0, $avg * ($queuedCount + $running)))
+            $txt_BPJobEstimate.Text = if ($left.TotalMinutes -lt 1) { 'under a minute' } else { "~$([int][Math]::Ceiling($left.TotalMinutes)) min left" }
+            $txt_BPJobEstimate.ToolTip = "Based on the average of $($finishedItems.Count) completed package$(if ($finishedItems.Count -ne 1) { 's' })"
+        } else {
+            $txt_BPJobEstimate.Text = 'TBC'
+            $txt_BPJobEstimate.ToolTip = 'Estimated once the first package completes'
+        }
+        $buildRunning = ($null -ne $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted)
+        $btn_BPPause.IsEnabled = $buildRunning
+        $btn_BPCancel.IsEnabled = $buildRunning
+        # Pause and resume are the build's own toggle (Switch-DATBuildPause), so the label follows its state
+        $pauseRequested = ($reg.BuildPauseRequested -eq 1)
+        $pauseHolding = ($reg.BuildPaused -eq 1)
+        $txt_BPPause.Inlines.FirstInline.Text = if ($pauseRequested) { [string][char]0xE768 } else { [string][char]0xE769 }
+        $txt_BPPause.Inlines.LastInline.Text = if ($pauseRequested) { '  Resume' } else { '  Pause after this step' }
+        if ($pauseHolding) { $txt_BPTitle.Text = 'Build paused' } elseif ($pauseRequested) { $txt_BPTitle.Text = 'Pausing after the current step' }
+    }
+
+    # The steps follow the item whose activity is shown: one picked from Completed, else the current one
+    $stepItem = $null
+    if ($script:BPV.ViewKey) { $stepItem = $items | Where-Object { $_.Key -eq $script:BPV.ViewKey } | Select-Object -First 1 }
+    if ($null -eq $stepItem) { $stepItem = if ($null -ne $current) { $current } else { $items | Where-Object { $_.Status -ne 'Queued' } | Select-Object -Last 1 } }
+    Update-DATBPVSteps -Item $stepItem
+    Update-DATBPVQueue
+    Update-DATBPVActivity
+}
+
+$btn_BPPause.Add_Click({ Switch-DATBuildPause; Update-DATBuildProgressView })
+$btn_BPHide.Add_Click({ Hide-DATBuildProgressWindow })
+$btn_ShowBuildProgress.Add_Click({ if ($script:BPV.Items.Count -gt 0) { Show-DATBuildProgressWindow } })
+$btn_WizShowProgress.Add_Click({ if ($script:BPV.Items.Count -gt 0) { Show-DATBuildProgressWindow } })
+$btn_BPCancel.Add_Click({ $btn_Abort.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)) })
+foreach ($bpvFilter in @($rb_BPFilterAll, $rb_BPFilterWarn, $rb_BPFilterError)) {
+    $bpvFilter.Add_Checked({ if ($script:BPV.Items.Count -gt 0) { Update-DATBPVActivity } })
+}
+$btn_BPCopy.Add_Click({
+    $key = if ($script:BPV.ViewKey) { $script:BPV.ViewKey } else { $script:BPV.CurrentKey }
+    $item = $script:BPV.Items | Where-Object { $_.Key -eq $key } | Select-Object -First 1
+    if ($null -eq $item) { $item = $script:BPV.Items | Where-Object { $_.Status -ne 'Queued' } | Select-Object -Last 1 }
+    if ($null -eq $item) { return }
+    $filter = Get-DATBPVFilter
+    $lines = @($item.Log | Where-Object { Test-DATBPVEntryShown -Entry $_ -Filter $filter } | ForEach-Object { "$($_.Time) [$($script:BPVStepNames[[string]$_.Stage])] $($_.Text)" })
+    if ($lines.Count -gt 0) {
+        [System.Windows.Clipboard]::SetText("$($item.OEM) $($item.Model) ($($item.Kind))`r`n$($lines -join "`r`n")")
+        $txt_Status.Text = "Copied $($lines.Count) activity line(s)."
+    }
+})
+$btn_BPOpenLog.Add_Click({
+    $path = Get-DATLogFilePath
+    if (Test-Path -LiteralPath $path) {
+        try { Start-Process -FilePath $path } catch { Set-DATActiveView -ViewName 'view_Log' -NavButtonName 'nav_Log' }
+    } else {
+        Set-DATActiveView -ViewName 'view_Log' -NavButtonName 'nav_Log'
+    }
+})
+
+#endregion Build Progress View
+
 #region Build Process
 
 $btn_Build.Add_Click({
+    # Per-build answers from the Build Wizard (distribution, Intune upload, security checks). They
+    # apply to this click only, so they are taken and cleared before any check can return early.
+    $wizardOverrides = $script:WizardBuildOverrides
+    $script:WizardBuildOverrides = $null
+    if ($null -eq $wizardOverrides) { $wizardOverrides = @{} }
+
     # Check EULA acceptance before allowing build
     $eulaCheck = (Get-ItemProperty -Path $global:RegPath -Name "EULAAccepted" -ErrorAction SilentlyContinue).EULAAccepted
     if ($eulaCheck -ne "True") {
@@ -12134,6 +14150,12 @@ $btn_Build.Add_Click({
         $txt_EulaWarning.Visibility = 'Visible'
         $txt_Status.Text = "Please accept the EULA to continue."
         Write-DATActivityLog "Build blocked -- EULA not yet accepted" -Level Warn
+        return
+    }
+
+    # A build and a Driver Pack Explorer read share the temp build folders and running status
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, before starting a build.' | Out-Null
         return
     }
 
@@ -12315,7 +14337,9 @@ $btn_Build.Add_Click({
 
     $btn_Build.IsEnabled = $false
     $btn_Abort.IsEnabled = $true
-    $progress_Job.Visibility = 'Visible'
+    # The bottom bar shows only the Running pill during a build; the panel above and the Build
+    # Progress window carry the counts, so the job bar stays hidden (it still tracks its value)
+    $progress_Job.Visibility = 'Collapsed'
     $progress_Job.IsIndeterminate = $false
     $progress_Job.Maximum = $selectedModels.Count
     $progress_Job.Value = 0
@@ -12396,6 +14420,8 @@ $btn_Build.Add_Click({
             BIOSOnly         = $(try { [bool]$model.BIOSOnly } catch { $false })
             DownloadURL      = $(try { $model.DownloadURL } catch { '' })
             PackageType      = $perModelPkgType
+            # The build routes a model with no SCCM driver pack (HPReference / LenovoReference) to Latest Drivers
+            Source           = $(try { [string]$model.Source } catch { '' })
         }
         $global:SelectedModels.Add($modelObj) | Out-Null
     }
@@ -12445,8 +14471,9 @@ $btn_Build.Add_Click({
     $txt_BuildStatusText.Text = "Running"
     $txt_BuildStatusText.Foreground = [System.Windows.Media.Brushes]::White
     $pill_BuildStatus.Visibility = 'Visible'
+    # Kept up to date but not shown: the final status message carries the total elapsed time
     $txt_BuildElapsed.Text = "00:00:00"
-    $txt_BuildElapsed.Visibility = 'Visible'
+    $txt_BuildElapsed.Visibility = 'Collapsed'
     $script:BuildCompletionHandled = $false
     $script:BuildProgressLastJob = 0
     $script:BuildProgressLastCompletedJobs = 0
@@ -12494,8 +14521,10 @@ $btn_Build.Add_Click({
         $buildUpdatesOnly = (-not $anyNew) -and (-not $anyUnknown) -and $anyUpdate
     }
 
-    # Show build progress modal with per-model pipeline stages
-    Show-DATBuildProgressModal -Models $global:SelectedModels -Platform $selectedPlatform -PackageType $buildPackageType -UpdatesOnly $buildUpdatesOnly -ModelsSelected $global:SelectedModelCount -DownloadsRequired $downloadsRequired -TempPath $pfTempDir
+    # Every build is followed in the Build Progress window (Start-DATBuildProgressView, once the
+    # runspace is started). The low disk space guard reads the temp path recorded here.
+    $script:BuildModalTempPath = $pfTempDir
+    $script:BPVUpdatesOnly = $buildUpdatesOnly
 
     $modulePath = Join-Path $PSScriptRoot "..\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
     $resolvedModulePath = (Resolve-Path $modulePath).Path
@@ -12534,7 +14563,7 @@ $btn_Build.Add_Click({
     $script:BuildPS.Runspace = $script:BuildRunspace
     Add-DATCoreRunspaceBootstrap -PowerShell $script:BuildPS -IntuneAuthContext $intuneAuthContext -ModulePath $resolvedModulePath
     [void]$script:BuildPS.AddScript({
-        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot)
+        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $DellBIOSLogoAction, $SecurityOverride, $CustomBrandingDarkPath)
         try {
             $procParams = @{
                 ScriptDirectory = $ScriptDir
@@ -12559,8 +14588,10 @@ $btn_Build.Add_Click({
             if ($ToastTimeoutAction -ne 'RemindMeLater') { $procParams['ToastTimeoutAction'] = $ToastTimeoutAction }
             if ($MaxDeferrals -gt 0) { $procParams['MaxDeferrals'] = $MaxDeferrals }
             if ($BIOSRestartDelayMinutes -gt 0 -and $BIOSRestartDelayMinutes -ne 10) { $procParams['RestartDelaySeconds'] = $BIOSRestartDelayMinutes * 60 }
+            if ($DellBIOSLogoAction -and $DellBIOSLogoAction -ne 'None') { $procParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
             if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $procParams['DebugBuildPath'] = $DebugBuildPath }
             if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $procParams['CustomBrandingPath'] = $CustomBrandingPath }
+            if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $procParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
             if (-not [string]::IsNullOrEmpty($HPPasswordBinPath)) { $procParams['HPPasswordBinPath'] = $HPPasswordBinPath }
             if (-not [string]::IsNullOrEmpty($CustomToastTextsJson)) { $procParams['CustomToastTextsJson'] = $CustomToastTextsJson }
             if (-not [string]::IsNullOrEmpty($ToastThemeJson)) { $procParams['ToastThemeJson'] = $ToastThemeJson }
@@ -12580,6 +14611,7 @@ $btn_Build.Add_Click({
                 $procParams['TeamsWebhookUrl'] = $TeamsWebhookUrl
                 if (-not [string]::IsNullOrEmpty($TeamsCustomText)) { $procParams['TeamsCustomText'] = $TeamsCustomText }
             }
+            if ($SecurityOverride -is [hashtable] -and $SecurityOverride.Count -gt 0) { $procParams['SecurityOverride'] = $SecurityOverride }
             Start-DATModelProcessing @procParams
         } catch [System.Management.Automation.PipelineStoppedException] {
             # Abort signal received -- set registry state and exit cleanly
@@ -12603,6 +14635,9 @@ $btn_Build.Add_Click({
 
     # Read the Create IntuneWin Only state (Intune only) -- builds .intunewin without uploading
     $createIntuneWinOnly = ($selectedPlatform -eq 'Intune') -and ($chk_CreateIntuneWinOnly.IsChecked -eq $true)
+    if ($wizardOverrides.ContainsKey('CreateIntuneWinOnly')) {
+        $createIntuneWinOnly = ($selectedPlatform -eq 'Intune') -and [bool]$wizardOverrides.CreateIntuneWinOnly
+    }
 
     # Read toast behaviour settings (Intune only)
     $biosTimeoutAction = if ($cmb_BIOSTimeoutAction.SelectedIndex -eq 1) { 'InstallNow' } else { 'RemindMeLater' }
@@ -12621,6 +14656,8 @@ $btn_Build.Add_Click({
     $cmDPGroups = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.SelectedDPGroups)) { @($regConfig.SelectedDPGroups -split ';;') } else { @() }
     $cmDPs = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.SelectedDPs)) { @($regConfig.SelectedDPs -split '\|') } else { @() }
     $cmDistPriority = if ($null -ne $cmb_DistPriority -and $null -ne $cmb_DistPriority.SelectedItem) { $cmb_DistPriority.SelectedItem.Content } else { 'Normal' }
+    if ($wizardOverrides.ContainsKey('DPGroups')) { $cmDPGroups = @($wizardOverrides.DPGroups) }
+    if (-not [string]::IsNullOrEmpty([string]$wizardOverrides.DistPriority)) { $cmDistPriority = [string]$wizardOverrides.DistPriority }
 
     [void]$script:BuildPS.AddArgument($global:ScriptDirectory)
     [void]$script:BuildPS.AddArgument($global:RegPath)
@@ -12684,6 +14721,7 @@ $btn_Build.Add_Click({
     if ($selectedPlatform -eq 'Configuration Manager') {
         $xmlLogicEnabled = (Get-ItemProperty -Path $global:RegPath -Name 'XmlLogicCreatePackage' -ErrorAction SilentlyContinue).XmlLogicCreatePackage
         $generateXmlLogicPackage = ($xmlLogicEnabled -eq 1)
+        if ($wizardOverrides.ContainsKey('GenerateXmlLogicPackage')) { $generateXmlLogicPackage = [bool]$wizardOverrides.GenerateXmlLogicPackage }
     }
 
     # Critical Notification / alarm mode (Intune only) -- last positional argument
@@ -12724,6 +14762,17 @@ $btn_Build.Add_Click({
     # Install silently during Autopilot provisioning -- Intune / ConfigMgr Applications
     [void]$script:BuildPS.AddArgument([bool](Get-DATSilentDuringAutopilot))
 
+    # Dell BIOS boot logo switch (BIOS Security page) -- Intune / ConfigMgr Applications
+    [void]$script:BuildPS.AddArgument((Get-DATDellBIOSLogoAction))
+
+    # Security checks for this build only (Build Wizard step 3); none means the saved settings
+    $buildSecurityOverride = if ($wizardOverrides.Security -is [hashtable]) { $wizardOverrides.Security } else { @{} }
+    [void]$script:BuildPS.AddArgument($buildSecurityOverride)
+
+    # Toast banner for dark notification themes (Toast Notifications > Custom Branding, issue #1000).
+    # Keep this argument last (Tests\ToastBrandingDarkBanner.Tests.ps1).
+    [void]$script:BuildPS.AddArgument([string]$script:CustomBrandingDarkImagePath)
+
     # Every build starts unpaused (Start-DATModelProcessing clears these too)
     Set-DATRegistryValue -Name 'BuildPauseRequested' -Value 0 -Type DWord
     Set-DATRegistryValue -Name 'BuildPaused' -Value 0 -Type DWord
@@ -12734,6 +14783,14 @@ $btn_Build.Add_Click({
     Update-DATBuildPauseUI
 
     $script:BuildAsyncResult = $script:BuildPS.BeginInvoke()
+
+    # Follow the build on the Build Progress page (the page for wizard builds; reachable from the
+    # sidebar for Model Selection builds too)
+    try {
+        Start-DATBuildProgressView -Platform $selectedPlatform -PackageType $buildPackageType -SecurityOverride $buildSecurityOverride
+    } catch {
+        Write-DATActivityLog "Build Progress page could not start: $($_.Exception.Message)" -Level Warn
+    }
 
     # Poll registry for progress updates (mirrors original timer_JobMonitor)
     $script:BuildProgressTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -12901,7 +14958,7 @@ $btn_Build.Add_Click({
         $isRegistryComplete = $false
         if ($regValues) {
             $runState = [string]$regValues.RunningState
-            $isRegistryComplete = ($runState -eq 'Completed' -or $runState -eq 'CompletedWithErrors')
+            $isRegistryComplete = ($runState -in @('Completed', 'CompletedWithWarnings', 'CompletedWithErrors'))
             # If state is Aborted, the abort handler owns cleanup -- skip completion processing
             if ($runState -eq 'Aborted') {
                 try { $script:BuildProgressTimer.Stop() } catch {}
@@ -12963,6 +15020,9 @@ $btn_Build.Add_Click({
                          ($runningState -eq 'CompletedWithErrors') -or
                          ($fCompJobs -lt $fTotalJobs)
             $isNoMatch = ($runningState -eq 'CompletedNoMatch')
+            # Every model finished, but a Latest Drivers package was incomplete -- either the deployed
+            # package was kept, or a partial first package was published. Not a success to report.
+            $hadWarnings = (-not $hadErrors) -and ($runningState -eq 'CompletedWithWarnings')
             # "Create .intunewin only" mode -- packages are built but intentionally not uploaded.
             $createWinOnlyActive = $false
             try {
@@ -12992,6 +15052,17 @@ $btn_Build.Add_Click({
                     [System.Windows.Media.ColorConverter]::ConvertFromString(
                         (Get-DATTheme -ThemeName $script:CurrentTheme)['StatusError']))
                 $txt_Status.Tag = 'StatusError'
+            } elseif ($hadWarnings) {
+                # Amber, like No Match: the build ran to the end, but something needs attention.
+                $pill_BuildStatus.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, 'ButtonWarning')
+                $txt_BuildStatusIcon.Text = [string][char]0xE7BA  # Warning icon
+                $txt_BuildStatusIcon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'ButtonWarningForeground')
+                $txt_BuildStatusText.Text = "Warnings"
+                $txt_BuildStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'ButtonWarningForeground')
+                $txt_Status.Foreground = [System.Windows.Media.SolidColorBrush]::new(
+                    [System.Windows.Media.ColorConverter]::ConvertFromString(
+                        (Get-DATTheme -ThemeName $script:CurrentTheme)['StatusWarning']))
+                $txt_Status.Tag = 'StatusWarning'
             } else {
                 # Built-not-uploaded uses the warning button colours, whose text colour suits the amber
                 $successKey = if ($createWinOnlyActive) { 'ButtonWarning' } else { 'ButtonSuccess' }
@@ -13018,7 +15089,7 @@ $btn_Build.Add_Click({
             $btn_Abort.IsEnabled = $false
             $statusSuffix = if ($createWinOnlyActive -and -not $hadErrors -and -not $isNoMatch) { ' -- .intunewin built locally, upload to Intune skipped' } else { '' }
             $txt_Status.Text = "$finalMessage ($totalElapsed)$statusSuffix"
-            Write-DATActivityLog "$finalMessage (elapsed: $totalElapsed)$statusSuffix" -Level $(if ($hadErrors) { 'Error' } elseif ($isNoMatch -or ($createWinOnlyActive -and $statusSuffix)) { 'Warn' } else { 'Success' })
+            Write-DATActivityLog "$finalMessage (elapsed: $totalElapsed)$statusSuffix" -Level $(if ($hadErrors) { 'Error' } elseif ($isNoMatch -or $hadWarnings -or ($createWinOnlyActive -and $statusSuffix)) { 'Warn' } else { 'Success' })
 
             # Close build progress modal -- mark remaining as success if build succeeded (skip no-match)
             Close-DATBuildProgressModal -MarkAllSuccess:$(-not $hadErrors -and -not $isNoMatch)
@@ -13039,6 +15110,7 @@ $btn_Build.Add_Click({
                 Show-DATBuildSummaryDialog -TotalModels $fTotalJobs `
                     -DriverSuccess $sumDriverPkgs -BiosSuccess $sumBiosPkgs `
                     -PackageType $sumPkgType -Elapsed $totalElapsed -HadErrors $hadErrors `
+                    -HadWarnings $hadWarnings `
                     -Results $sumResults `
                     -UploadSkipped ($createWinOnlyActive -and -not $hadErrors -and -not $isNoMatch)
             } catch {
@@ -17225,6 +19297,9 @@ $cmb_PkgAction.Add_SelectionChanged({
 # saves it and redistributes the package (Add-DATCustomDriversToConfigMgrPackage). Runs in a
 # background runspace because a large WIM takes minutes to copy, mount and commit.
 $ctx_PkgAddCustomDrivers = $grid_Packages.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_PkgAddCustomDrivers' }
+# Context menu: Explore Drivers in Driver Pack -- opens Driver Pack Explorer on the package, which
+# lists its drivers without changing it (Open-DATDriverPackExplorerPackage)
+$ctx_PkgExploreDrivers = $grid_Packages.ContextMenu.Items | Where-Object { $_.Name -eq 'ctx_PkgExploreDrivers' }
 $script:PkgCustomDriverJob = $null
 
 # The menu acts on the selected package, so a right-click selects the row under the cursor.
@@ -17261,10 +19336,25 @@ $grid_Packages.ContextMenu.Add_Opened({
         'Add Custom Drivers to Driver Pack'
     }
 
+    # The explorer lists production driver packages ("Drivers - ..."), not pilot or retired ones
+    $isProductionDriverPack = ($null -ne $selectedPkg) -and ([string]$selectedPkg.Name -match '^Drivers\s+-')
+    $ctx_PkgExploreDrivers.IsEnabled = $isProductionDriverPack
+    $ctx_PkgExploreDrivers.Header = if ($null -ne $selectedPkg -and -not $isProductionDriverPack) {
+        'Explore Drivers in Driver Pack (production driver packages only)'
+    } else {
+        'Explore Drivers in Driver Pack'
+    }
+
     $headerLogo = $ctxMenu.Items[0].Template.FindName('ctx_PkgHeaderLogo', $ctxMenu.Items[0])
     if ($null -ne $headerLogo -and $null -ne $script:bitmapImage) {
         $headerLogo.Source = $script:bitmapImage
     }
+})
+
+$ctx_PkgExploreDrivers.Add_Click({
+    $selectedPkg = $grid_Packages.SelectedItem
+    if ($null -eq $selectedPkg -or [string]$selectedPkg.Name -notmatch '^Drivers\s+-') { return }
+    Open-DATDriverPackExplorerPackage -PackageID "$($selectedPkg.PackageID)" -OEM "$($selectedPkg.Manufacturer)"
 })
 
 $ctx_PkgAddCustomDrivers.Add_Click({
@@ -17381,10 +19471,11 @@ $ctx_PkgAddCustomDrivers.Add_Click({
 # sits above its own section's matches. Icon is a Segoe MDL2 Assets code point.
 $script:SettingsRailSections = [ordered]@{
     CommonSettings = [ordered]@{
-        General       = @{ Label = 'General';           Icon = 0xE9E9; Title = 'General & Appearance';      Description = 'How the tool looks and scales on your display.' }
+        General       = @{ Label = 'General';           Icon = 0xE9E9; Title = 'General & Appearance';      Description = 'How the tool looks and scales on your display, and where its desktop shortcut goes.' }
         Storage       = @{ Label = 'Storage';           Icon = 0xED25; Title = 'Storage & Housekeeping';    Description = 'Where downloads, packages and backups are kept, and how superseded content is cleaned up.' }
         Catalog       = @{ Label = 'Catalog & OEMs';    Icon = 0xE8FD; Title = 'Catalog & OEM Sources';     Description = 'Where the driver catalog comes from, and which manufacturers are offered.' }
-        Build         = @{ Label = 'Build & Packaging'; Icon = 0xE7B8; Title = 'Build & Packaging';         Description = 'How driver packages are built, downloaded and compressed, and the external tools used to do it.' }
+        Build         = @{ Label = 'Build & Packaging'; Icon = 0xE7B8; Title = 'Build & Packaging';         Description = 'How driver packages are built, downloaded and compressed, how the scripts generated for Intune and ConfigMgr are signed, and the external tools used to do it.' }
+        Security      = @{ Label = 'Security';          Icon = 0xE72E; Title = 'Security & Scanning';       Description = 'Checks run on downloaded content before it is packaged: a Microsoft Defender scan and a check for known vulnerabilities in driver and BIOS versions.' }
         Network       = @{ Label = 'Network';           Icon = 0xE774; Title = 'Network';                   Description = 'Proxy settings for catalog requests and downloads.' }
         Notifications = @{ Label = 'Notifications';     Icon = 0xEA8F; Title = 'Notifications & Telemetry'; Description = 'Teams notifications and anonymous usage telemetry.' }
         Logging       = @{ Label = 'Logging';           Icon = 0xE8A5; Title = 'Logging & Diagnostics';     Description = 'Log file size and how many log files are kept.' }
@@ -17398,7 +19489,7 @@ $script:SettingsRailSections = [ordered]@{
         App        = @{ Label = 'App Settings';    Icon = 0xE7B8; Title = 'App Settings';           Description = 'Whether packages are uploaded, and the icon and scope tags given to each Win32 app.' }
         Deployment = @{ Label = 'Deployment';      Icon = 0xE724; Title = 'Deployment & Targeting'; Description = 'Automatic assignment, target groups, IME notifications and assignment filters.' }
         Uploads    = @{ Label = 'Uploads';         Icon = 0xE898; Title = 'Uploads';                Description = 'How package content is uploaded to Intune: the AzCopy engine, chunk size and parallel uploads.' }
-        Signing    = @{ Label = 'Signing & Debug'; Icon = 0xEB95; Title = 'Signing & Debugging';    Description = 'Authenticode signing of the generated scripts, and debug output of the staged package content.' }
+        Debug      = @{ Label = 'Debug';           Icon = 0xEBE8; Title = 'Debugging';              Description = 'Debug output of the staged package content, for checking a package before it is uploaded. Code signing is in Common Settings, under Build & Packaging.' }
     }
     ToastNotifications = [ordered]@{
         Appearance  = @{ Label = 'Appearance';   Icon = 0xE790; Title = 'Appearance & Text'; Description = 'What users see: the theme, the text and the branding of each notification. The preview updates as you change them.' }
@@ -17812,15 +19903,34 @@ $txt_TemplatePermissionsWarning = $Window.FindName('txt_TemplatePermissionsWarni
 $btn_FixTemplatePermissions     = $Window.FindName('btn_FixTemplatePermissions')
 
 # One line per account, so an account holding two entries (the folder's own and the inherit-only
-# one for its contents) reads once with both rights.
+# one for its contents) reads once with both rights. Local administrators are never in the list
+# (#985); an account whose membership could not be confirmed is, and says so.
 function Format-DATTemplateExposureList {
     param([object[]]$Exposure)
     $lines = @()
     foreach ($group in @($Exposure | Group-Object -Property Identity)) {
         $rights = @($group.Group | ForEach-Object { $_.Rights } | Select-Object -Unique) -join '; '
-        $lines += "$($group.Name) ($rights)"
+        $line = "$($group.Name) ($rights)"
+        $unresolved = @($group.Group | Where-Object { "$($_.AdminCheck)" -eq 'Unresolved' } | Select-Object -First 1)
+        if ($unresolved.Count -gt 0) {
+            $line += " -- could not confirm $($group.Name) is a local administrator"
+            if (-not [string]::IsNullOrEmpty("$($unresolved[0].AdminCheckReason)")) { $line += ": $($unresolved[0].AdminCheckReason)" }
+        }
+        $lines += $line
     }
     return $lines
+}
+
+# Moving the tool under Program Files only helps when every reported entry is inherited from a
+# parent folder. An entry set on the tool folder itself goes wherever the folder goes, so then
+# the remedy is Fix Permissions or removing the entry (#985).
+function Get-DATTemplateExposureAlternative {
+    param([object[]]$Exposure)
+    $entries = @($Exposure | Where-Object { $null -ne $_ })
+    if ($entries.Count -gt 0 -and @($entries | Where-Object { -not $_.IsInherited }).Count -eq 0) {
+        return 'move the tool to a folder under Program Files'
+    }
+    return 'remove these entries from the tool folder (they are set on the folder itself, so moving the tool would not help)'
 }
 
 # Refreshes the banner and returns the current exposure. A folder whose permissions cannot be
@@ -17850,7 +19960,7 @@ function Update-DATTemplatePermissionsBanner {
         $txt_TemplatePermissionsWarning.Text = "These accounts can write to the install-script templates in '$AppRoot': $who. Builds continue because AllowUnprotectedTemplates is set, but any of them could change the install script that runs as SYSTEM on every targeted device. Fix Permissions removes their write access; they keep read access."
     } else {
         $txt_TemplatePermissionsTitle.Text = 'Tool folder can be changed by other accounts'
-        $txt_TemplatePermissionsWarning.Text = "These accounts can write to the install-script templates in '$AppRoot': $who. Intune packages and ConfigMgr applications will be refused until this is fixed, because their install scripts run as SYSTEM on every targeted device. Fix Permissions removes their write access (they keep read access), or move the tool under Program Files."
+        $txt_TemplatePermissionsWarning.Text = "These accounts can write to the install-script templates in '$AppRoot': $who. Intune packages and ConfigMgr applications will be refused until this is fixed, because their install scripts run as SYSTEM on every targeted device. Fix Permissions removes their write access (they keep read access), or $(Get-DATTemplateExposureAlternative -Exposure $exposure)."
     }
     $banner_TemplatePermissions.Visibility = 'Visible'
     return $exposure
@@ -17881,7 +19991,7 @@ function Invoke-DATFixTemplatePermissions {
             -ConfirmLabel 'Fix Permissions' -CancelLabel 'Cancel' `
             -Message ("This will change the permissions on:`n`n$AppRoot`n`n" +
                       "The folder will stop inheriting permissions from its parent (the current entries are kept), and these accounts will lose write access but keep read access:`n`n$who`n`n" +
-                      "SYSTEM, Administrators and your account keep full control. Apply now?")
+                      "SYSTEM, local administrators and your account keep full control. Apply now?")
         if (-not $confirm) { return $false }
     }
 
@@ -17909,9 +20019,11 @@ function Invoke-DATFixTemplatePermissions {
     }
     $problems = @(@($result.Errors) + @(Format-DATTemplateExposureList -Exposure @($result.Remaining) | ForEach-Object { "Still able to write: $_" }))
     Write-DATActivityLog "Fix tool folder permissions did not complete: $($problems -join ' | ')" -Level Warn
+    $stillExposed = if (@($result.Remaining).Count -gt 0) { @($result.Remaining) } else { $exposure }
+    $moveHint = if ((Get-DATTemplateExposureAlternative -Exposure $stillExposed) -like 'move *') { "`n`nor move the tool to a folder under Program Files." } else { '' }
     Show-DATInfoDialog -Title 'Permissions Not Fully Fixed' -Type Warning `
         -Message ("The tool folder permissions could not be fully corrected:`n`n" + (($problems | ForEach-Object { "  - $_" }) -join "`n") +
-                  "`n`nYou can correct them from an elevated command prompt:`n`n$manual`n`nor move the tool to a folder under Program Files.")
+                  "`n`nYou can correct them from an elevated command prompt:`n`n$manual$moveHint")
     return $false
 }
 
@@ -17930,7 +20042,7 @@ function Confirm-DATTemplatePermissionsPreflight {
     $fix = Show-DATConfirmDialog -Title 'Tool Folder Permissions' -Type Warning `
         -ConfirmLabel 'Fix Permissions' -CancelLabel "Cancel $label" `
         -Message ("This $Activity would be refused at the packaging step: other accounts can change the install-script templates in the tool folder, and those scripts run as SYSTEM on every targeted device.`n`n$who`n`n" +
-                  "Fix Permissions stops the tool folder ('$AppRoot') inheriting permissions from its parent, removes their write access (they keep read access) and then starts the $Activity. SYSTEM, Administrators and your account keep full control. Alternatively, move the tool to a folder under Program Files.")
+                  "Fix Permissions stops the tool folder ('$AppRoot') inheriting permissions from its parent, removes their write access (they keep read access) and then starts the $Activity. SYSTEM, local administrators and your account keep full control. Alternatively, $(Get-DATTemplateExposureAlternative -Exposure $exposure).")
     if (-not $fix) {
         Write-DATActivityLog "$label cancelled -- tool folder is writable by other accounts and permissions were not fixed" -Level Warn
         return $false
@@ -18497,6 +20609,46 @@ $chk_CleanTempOnExit.Add_Unchecked({
     Write-DATActivityLog "Clean temp on exit disabled" -Level Info
 })
 
+# Desktop shortcut location. The launcher reads DesktopShortcutCurrentUserOnly before the window
+# opens, so the shortcut moves -- and the one on the other desktop is removed -- at the next start.
+$chk_ShortcutCurrentUserOnly = $Window.FindName('chk_ShortcutCurrentUserOnly')
+$chk_ShortcutCurrentUserOnly.Add_Checked({
+    Set-DATRegistryValue -Name "DesktopShortcutCurrentUserOnly" -Value 1 -Type DWord
+    Write-DATActivityLog "Desktop shortcut set to your desktop only -- it moves from the Public desktop the next time the tool starts" -Level Info
+})
+$chk_ShortcutCurrentUserOnly.Add_Unchecked({
+    Set-DATRegistryValue -Name "DesktopShortcutCurrentUserOnly" -Value 0 -Type DWord
+    Write-DATActivityLog "Desktop shortcut set to the Public desktop -- it moves there the next time the tool starts" -Level Info
+})
+
+# PowerShell 7 at launch. The launcher reads LaunchInPowerShell7 before the window opens: Ask
+# (default) asks in the console, Always relaunches without asking, Never stays in Windows
+# PowerShell. A saved value the launcher cannot read counts as Ask, so it is shown as Ask here.
+$cmb_PowerShell7Launch = $Window.FindName('cmb_PowerShell7Launch')
+$txt_PowerShell7Session = $Window.FindName('txt_PowerShell7Session')
+
+function Get-DATPowerShell7LaunchSetting {
+    $item = $cmb_PowerShell7Launch.SelectedItem
+    if ($null -eq $item -or [string]::IsNullOrEmpty([string]$item.Tag)) { return 'Ask' }
+    return [string]$item.Tag
+}
+
+$savedPowerShell7Launch = [string](Get-ItemProperty -Path $global:RegPath -Name 'LaunchInPowerShell7' -ErrorAction SilentlyContinue).LaunchInPowerShell7
+foreach ($ps7LaunchItem in $cmb_PowerShell7Launch.Items) {
+    if ([string]$ps7LaunchItem.Tag -eq $savedPowerShell7Launch.Trim()) { $cmb_PowerShell7Launch.SelectedItem = $ps7LaunchItem; break }
+}
+$txt_PowerShell7Session.Text = if ($PSVersionTable.PSVersion.Major -ge 7) {
+    "This session is running in PowerShell $($PSVersionTable.PSVersion)."
+} else {
+    "This session is running in Windows PowerShell $($PSVersionTable.PSVersion)."
+}
+
+$cmb_PowerShell7Launch.Add_SelectionChanged({
+    $setting = Get-DATPowerShell7LaunchSetting
+    Set-DATRegistryValue -Name 'LaunchInPowerShell7' -Value $setting -Type String
+    Write-DATActivityLog "PowerShell 7 at launch set to $setting -- applies the next time the tool starts" -Level Info
+})
+
 # Download Only extraction behaviour toggle
 $chk_DownloadOnlyExtractContent = $Window.FindName('chk_DownloadOnlyExtractContent')
 $chk_DownloadOnlyExtractContent.Add_Checked({
@@ -18507,6 +20659,196 @@ $chk_DownloadOnlyExtractContent.Add_Unchecked({
     Set-DATRegistryValue -Name "DownloadOnlyExtractContent" -Value 0 -Type DWord
     Write-DATActivityLog "Download Only extraction disabled (download files only)" -Level Info
 })
+
+# Security & Scanning (Common Settings): the Defender scan and CVE check that run on downloaded
+# content before it is packaged (see Invoke-DATSecurityScanStep). Each control saves as soon as it
+# changes, like the rest of Common Settings. The maps below let one handler serve every control: a
+# handler finds its setting from $this.Name, as event handlers cannot capture loop variables here.
+$script:SecurityCheckSettings = @{
+    chk_SecDefenderScan   = 'DefenderScanEnabled'
+    chk_SecDefenderUpdate = 'DefenderUpdateSignatures'
+    chk_SecCveCheck       = 'CveCheckEnabled'
+    chk_SecSourceOem      = 'CveSourceOem'
+    chk_SecSourceNvd      = 'CveSourceNvd'
+    chk_SecSourceKev      = 'CveSourceKev'
+    chk_SecHoldOnKev      = 'CveHoldOnKev'
+    chk_SecReport         = 'ReportEnabled'
+    chk_SecTeamsFindings  = 'TeamsFindings'
+}
+$script:SecurityComboSettings = @{
+    cmb_SecThreatAction = 'DefenderThreatAction'
+    cmb_SecWarnSeverity = 'CveWarnSeverity'
+    cmb_SecHoldSeverity = 'CveHoldSeverity'
+}
+# Set while the page is filled from the saved settings, so filling it does not save them back
+$script:SecuritySettingsLoading = $false
+# Background refresh of the advisory data (at launch, and Refresh now)
+$script:SecurityRefresh = [hashtable]::Synchronized(@{ PS = $null; Handle = $null; Timer = $null; Force = $false; Started = $null })
+
+function Update-DATSecurityControlState {
+    # Options that only apply when their check is on follow its switch
+    $defenderOn = $chk_SecDefenderScan.IsChecked -eq $true
+    $chk_SecDefenderUpdate.IsEnabled = $defenderOn
+    $cmb_SecThreatAction.IsEnabled = $defenderOn
+    $cveOn = $chk_SecCveCheck.IsChecked -eq $true
+    foreach ($control in @($chk_SecSourceOem, $chk_SecSourceNvd, $chk_SecSourceKev, $cmb_SecWarnSeverity,
+            $cmb_SecHoldSeverity, $chk_SecHoldOnKev, $pwd_SecNvdApiKey, $btn_SecSaveNvdKey, $btn_SecClearNvdKey)) {
+        $control.IsEnabled = $cveOn
+    }
+}
+
+function Update-DATSecurityDefenderText {
+    try {
+        $status = Get-DATDefenderStatus
+        if ($status.Available) {
+            $mode = if ($status.RunningMode -eq 'Normal') { 'Active' } else { $status.RunningMode }
+            $age = if ($null -ne $status.SignatureAgeHours) { ", $($status.SignatureAgeHours) hour(s) old" } else { '' }
+            $txt_SecDefenderStatus.Text = "$mode -- security intelligence $($status.SignatureVersion)$age"
+            $txt_SecDefenderStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'WindowForeground')
+        } else {
+            $txt_SecDefenderStatus.Text = "Unavailable -- $($status.Message). Downloads are not scanned on this machine."
+            $txt_SecDefenderStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'StatusWarning')
+        }
+    } catch {
+        $txt_SecDefenderStatus.Text = "Could not read Defender's status: $($_.Exception.Message)"
+        $txt_SecDefenderStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'StatusWarning')
+    }
+}
+
+function Update-DATSecurityAdvisoryText {
+    $sources = @(Get-DATSecurityDataStatus | Where-Object { $_.LastUpdated })
+    if ($sources.Count -eq 0) {
+        $txt_SecAdvisoryStatus.Text = 'Not downloaded yet. DAT downloads it when it starts with the CVE check on, or select Refresh now.'
+        return
+    }
+    $txt_SecAdvisoryStatus.Text = (@($sources | ForEach-Object { "$($_.Source): $($_.LastUpdated.ToString('g')) ($($_.Records) records)" })) -join "`n"
+}
+
+function Update-DATSecuritySettingsPage {
+    # Fills the Security section from the saved settings
+    $script:SecuritySettingsLoading = $true
+    try {
+        $saved = Get-DATSecuritySettings -SavedOnly
+        foreach ($name in $script:SecurityCheckSettings.Keys) {
+            $control = $Window.FindName($name)
+            if ($control) { $control.IsChecked = [bool]$saved.($script:SecurityCheckSettings[$name]) }
+        }
+        foreach ($name in $script:SecurityComboSettings.Keys) {
+            $control = $Window.FindName($name)
+            if (-not $control) { continue }
+            $value = [string]$saved.($script:SecurityComboSettings[$name])
+            foreach ($item in $control.Items) {
+                if ([string]$item.Tag -eq $value) { $control.SelectedItem = $item; break }
+            }
+        }
+        $txt_SecNvdKeyStatus.Text = if ($saved.NvdApiKeySet) { 'A key is stored' } else { 'No key stored' }
+        Update-DATSecurityControlState
+        Update-DATSecurityAdvisoryText
+    } finally {
+        $script:SecuritySettingsLoading = $false
+    }
+    # Defender's status takes a moment to read, so it is filled in once the window is idle
+    $null = $Window.Dispatcher.BeginInvoke([action]{ Update-DATSecurityDefenderText }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+}
+
+function Save-DATSecurityCheckSetting {
+    param ($Control)
+    if ($script:SecuritySettingsLoading -or $null -eq $Control) { return }
+    $setting = $script:SecurityCheckSettings[$Control.Name]
+    if (-not $setting) { return }
+    $enabled = $Control.IsChecked -eq $true
+    Set-DATSecuritySettings -Settings @{ $setting = $enabled }
+    Write-DATActivityLog "Security setting $setting set to $enabled" -Level Info
+    Update-DATSecurityControlState
+}
+
+function Save-DATSecurityComboSetting {
+    param ($Control)
+    if ($script:SecuritySettingsLoading -or $null -eq $Control -or $null -eq $Control.SelectedItem) { return }
+    $setting = $script:SecurityComboSettings[$Control.Name]
+    if (-not $setting) { return }
+    $value = [string]$Control.SelectedItem.Tag
+    Set-DATSecuritySettings -Settings @{ $setting = $value }
+    Write-DATActivityLog "Security setting $setting set to $value" -Level Info
+}
+
+foreach ($securityCheckName in $script:SecurityCheckSettings.Keys) {
+    $securityCheck = $Window.FindName($securityCheckName)
+    if ($null -eq $securityCheck) { continue }
+    $securityCheck.Add_Checked({ Save-DATSecurityCheckSetting -Control $this })
+    $securityCheck.Add_Unchecked({ Save-DATSecurityCheckSetting -Control $this })
+}
+foreach ($securityComboName in $script:SecurityComboSettings.Keys) {
+    $securityCombo = $Window.FindName($securityComboName)
+    if ($null -eq $securityCombo) { continue }
+    $securityCombo.Add_SelectionChanged({ Save-DATSecurityComboSetting -Control $this })
+}
+
+$btn_SecDefenderStatus.Add_Click({ Update-DATSecurityDefenderText })
+
+$btn_SecSaveNvdKey.Add_Click({
+    $key = $pwd_SecNvdApiKey.Password
+    if ([string]::IsNullOrWhiteSpace($key)) {
+        $txt_SecNvdKeyStatus.Text = 'Enter a key to save, or select Remove to delete the stored key'
+        return
+    }
+    Set-DATSecuritySettings -NvdApiKey $key
+    $pwd_SecNvdApiKey.Clear()
+    $txt_SecNvdKeyStatus.Text = 'A key is stored'
+    Write-DATActivityLog 'NVD API key saved (encrypted)' -Level Info
+})
+
+$btn_SecClearNvdKey.Add_Click({
+    Set-DATSecuritySettings -NvdApiKey ''
+    $pwd_SecNvdApiKey.Clear()
+    $txt_SecNvdKeyStatus.Text = 'No key stored'
+    Write-DATActivityLog 'NVD API key removed' -Level Info
+})
+
+function Start-DATSecurityAdvisoryRefresh {
+    # Downloads the advisory data in the background. -Force (Refresh now) downloads every source again;
+    # without it (at launch) only data older than the 24-hour cache is downloaded.
+    param ([switch]$Force)
+    if ($null -ne $script:SecurityRefresh.PS) { return }
+    $btn_SecRefreshAdvisories.IsEnabled = $false
+    $txt_SecAdvisoryStatus.Text = if ($Force) { 'Downloading advisory data...' } else { 'Checking for new advisory data...' }
+    $script:SecurityRefresh.Force = [bool]$Force
+    $script:SecurityRefresh.Started = Get-Date
+    $refreshPS = [powershell]::Create()
+    Add-DATCoreRunspaceBootstrap -PowerShell $refreshPS
+    [void]$refreshPS.AddScript({
+        param ($ScriptDirectory, $Force)
+        $global:ScriptDirectory = $ScriptDirectory
+        Invoke-DATSecurityDataRefresh -Force:$Force
+    }).AddArgument($global:ScriptDirectory).AddArgument([bool]$Force)
+    $script:SecurityRefresh.PS = $refreshPS
+    $script:SecurityRefresh.Handle = $refreshPS.BeginInvoke()
+    $script:SecurityRefresh.Timer = [System.Windows.Threading.DispatcherTimer]::new()
+    $script:SecurityRefresh.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $script:SecurityRefresh.Timer.Add_Tick({
+        if (-not $script:SecurityRefresh.Handle.IsCompleted) { return }
+        $script:SecurityRefresh.Timer.Stop()
+        try {
+            $status = @($script:SecurityRefresh.PS.EndInvoke($script:SecurityRefresh.Handle))
+            Update-DATSecurityAdvisoryText
+            $downloaded = @($status | Where-Object { $_.LastUpdated -and $_.LastUpdated -ge $script:SecurityRefresh.Started } | ForEach-Object { $_.Source })
+            if ($downloaded.Count -gt 0) {
+                Write-DATActivityLog "Security advisory data downloaded: $($downloaded -join ', ')" -Level Info
+            } elseif ($script:SecurityRefresh.Force) {
+                Write-DATActivityLog 'No security advisory data could be downloaded -- the log has the details' -Level Warn
+            }
+        } catch {
+            $txt_SecAdvisoryStatus.Text = "Refresh failed: $($_.Exception.Message)"
+        } finally {
+            $script:SecurityRefresh.PS.Dispose()
+            $script:SecurityRefresh.PS = $null
+            $btn_SecRefreshAdvisories.IsEnabled = $true
+        }
+    })
+    $script:SecurityRefresh.Timer.Start()
+}
+
+$btn_SecRefreshAdvisories.Add_Click({ Start-DATSecurityAdvisoryRefresh -Force })
 
 # Teams Notifications save handlers
 $chk_TeamsNotifications.Add_Checked({
@@ -18690,6 +21032,49 @@ $btn_ScheduleCancel.Add_Click({
     $overlay_Schedule.Visibility = 'Collapsed'
 })
 
+function Get-DATScheduledConfigMgrSettings {
+    # The ConfigMgr block of BuildConfig.json. A scheduled build sees only what is written here and
+    # each schedule save replaces the file, so a setting left out works in an interactive build and
+    # is lost from every scheduled one. These match what the build runspace reads interactively.
+    param (
+        $RegConfig,
+        [string]$SiteCode,
+        [string]$Platform,
+        [string]$DistributionPriority = 'Normal',
+        [bool]$CustomConsoleFolder,
+        [bool]$EnableBinaryDeltaReplication
+    )
+
+    # DP groups are saved joined with ';;', or with '|' by older versions. Typed so that one entry
+    # stays an array in the JSON and none is [] rather than null.
+    [string[]]$dpGroups = @()
+    if (-not [string]::IsNullOrEmpty($RegConfig.SelectedDPGroups)) {
+        $dpGroups = if ($RegConfig.SelectedDPGroups -match ';;') { $RegConfig.SelectedDPGroups -split ';;' } else { $RegConfig.SelectedDPGroups -split '\|' }
+    }
+    [string[]]$dps = @()
+    if (-not [string]::IsNullOrEmpty($RegConfig.SelectedDPs)) { $dps = $RegConfig.SelectedDPs -split '\|' }
+
+    # -1 uses the default folders. 0 is the console root, so test for a missing value, not a false one.
+    $consoleFolderID = -1
+    if ($CustomConsoleFolder -and $null -ne $RegConfig.ConsoleFolderID) { $consoleFolderID = [int]$RegConfig.ConsoleFolderID }
+
+    # One toggle in Package Options: an interactive build refreshes the logic package and wraps it
+    # as a package when it is on. The headless runner holds those as two keys.
+    $xmlLogicPackage = ($Platform -eq 'Configuration Manager') -and ($RegConfig.XmlLogicCreatePackage -eq 1)
+
+    return @{
+        SiteServer                   = [string]$RegConfig.SiteServer
+        SiteCode                     = $SiteCode
+        DistributionPointGroups      = $dpGroups
+        DistributionPoints           = $dps
+        DistributionPriority         = $DistributionPriority
+        EnableBinaryDeltaReplication = $EnableBinaryDeltaReplication
+        ConsoleFolderID              = $consoleFolderID
+        GenerateXmlLogicPackage      = $xmlLogicPackage
+        CreateXmlLogicPackage        = $xmlLogicPackage
+    }
+}
+
 $btn_ScheduleSave.Add_Click({
     $configPath = $txt_ScheduleConfigPath.Text
     $frequency = $cmb_ScheduleFrequency.SelectedItem.Content
@@ -18764,13 +21149,11 @@ $btn_ScheduleSave.Add_Click({
     $schedDownloadOnlyExtract = ($null -eq $chk_DownloadOnlyExtractContent -or $chk_DownloadOnlyExtractContent.IsChecked -ne $false)
 
     # ConfigMgr settings
-    $schedCM = @{
-        SiteServer = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.SiteServer)) { $regConfig.SiteServer } else { '' }
-        SiteCode = if ($global:SiteCode) { $global:SiteCode } else { '' }
-        DistributionPointGroups = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.SelectedDPGroups)) { @($regConfig.SelectedDPGroups -split '\|') } else { @() }
-        DistributionPoints = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.SelectedDPs)) { @($regConfig.SelectedDPs -split '\|') } else { @() }
-        DistributionPriority = if ($null -ne $cmb_DistPriority -and $null -ne $cmb_DistPriority.SelectedItem) { $cmb_DistPriority.SelectedItem.Content } else { 'Normal' }
-    }
+    $schedDistPriority = if ($null -ne $cmb_DistPriority -and $null -ne $cmb_DistPriority.SelectedItem) { $cmb_DistPriority.SelectedItem.Content } else { 'Normal' }
+    $schedCM = Get-DATScheduledConfigMgrSettings -RegConfig $regConfig -SiteCode $global:SiteCode -Platform $schedPlatform `
+        -DistributionPriority $schedDistPriority `
+        -CustomConsoleFolder ($chk_CustomConsoleFolder.IsChecked -eq $true) `
+        -EnableBinaryDeltaReplication ($chk_BinaryDiffReplication.IsChecked -eq $true)
 
     # Intune credentials for unattended auth
     $schedIntune = @{
@@ -18805,6 +21188,7 @@ $btn_ScheduleSave.Add_Click({
             -DisableToast $schedDisableToast -DisableRestart $schedDisableRestart `
             -ToastTimeoutAction $schedTimeoutAction -MaxDeferrals $schedMaxDeferrals `
             -BIOSRestartDelayMinutes $schedBIOSRestartDelay `
+            -DellBIOSLogoAction (Get-DATDellBIOSLogoAction) `
             -TeamsWebhookUrl $schedTeamsUrl -TeamsNotificationsEnabled $schedTeamsEnabled `
             -TeamsCustomText $schedTeamsCustomText -ConfigMgr $schedCM `
             -Intune $schedIntune `
@@ -18813,6 +21197,8 @@ $btn_ScheduleSave.Add_Click({
             -DownloadOnlyExtractContent $schedDownloadOnlyExtract `
             -CreateIntuneWinOnly $schedCreateWinOnly `
             -ShowBrandingBannerAllToasts $schedBrandingAllToasts `
+            -CustomBrandingPath ([string]$script:CustomBrandingImagePath) `
+            -CustomBrandingDarkPath ([string]$script:CustomBrandingDarkImagePath) `
             -ToastThemeJson ([string](Get-DATToastThemeJson)) `
             -ShowInstallProgress ($schedToastPlatform -and (Get-DATShowInstallProgress)) `
             -SilentDuringAutopilot ([bool](Get-DATSilentDuringAutopilot)) `
@@ -19257,6 +21643,9 @@ function Update-DATHpcmslStatus {
             $txt_HpcmslStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusSuccess')
             $txt_HpcmslStatus.ToolTip = $hpcmslModule.ModuleBase
         }
+        if (@($hpcmsl.Excluded).Count -gt 0) {
+            $txt_HpcmslStatus.ToolTip = "$($txt_HpcmslStatus.ToolTip)`n`nNot loaded (standard users can change it):`n$((@($hpcmsl.Excluded) | ForEach-Object { "v$($_.Version)  $($_.ModuleBase)" }) -join "`n")"
+        }
         $btn_InstallHpcmsl.Visibility = 'Collapsed'
         $btn_CheckHpcmslUpdate.Visibility = 'Visible'
 
@@ -19271,7 +21660,15 @@ function Update-DATHpcmslStatus {
     } else {
         $txt_HpcmslStatusIcon.Text = [string][char]0xE7BA
         $txt_HpcmslStatusIcon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusWarning')
-        $txt_HpcmslStatus.Text = "Not installed"
+        if (@($hpcmsl.Excluded).Count -gt 0) {
+            # Present, but only where standard users can change it, so the elevated tool will not
+            # load it (S32). Install Module puts a copy in Program Files, which it will.
+            $txt_HpcmslStatus.Text = "Installed for your user account only -- not loaded while the tool runs elevated. Install it for all users."
+            $txt_HpcmslStatus.ToolTip = "Not loaded (standard users can change it):`n$((@($hpcmsl.Excluded) | ForEach-Object { "v$($_.Version)  $($_.ModuleBase)" }) -join "`n")`n`nLoading a module from a folder your unelevated sessions can write to would run whatever is put there as administrator."
+        } else {
+            $txt_HpcmslStatus.Text = "Not installed"
+            $txt_HpcmslStatus.ToolTip = $null
+        }
         $txt_HpcmslStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusWarning')
         $btn_InstallHpcmsl.Visibility = 'Visible'
         $btn_CheckHpcmslUpdate.Visibility = 'Collapsed'
@@ -19281,15 +21678,24 @@ function Update-DATHpcmslStatus {
 
 Update-DATHpcmslStatus
 
-# Inserted into the HPCMSL update script. Installs HPCMSL and its dependencies by downloading each
-# .nupkg from PSGallery and extracting it into the AllUsers module path, without PowerShellGet -- the
-# same fallback the Install Module button uses. The updater turns to it when Install-Module fails,
-# as PowerShellGet 2.2.5 does on some hosts with "A parameter cannot be found that matches parameter
-# name 'AcceptLicense'" even with a matching PackageManagement loaded. Single-quoted so nothing in
-# it is expanded when it is inserted.
+# Inserted into the HPCMSL install and update scripts. Installs HPCMSL and its dependencies by
+# downloading each .nupkg from PSGallery and extracting it into the AllUsers module path, without
+# PowerShellGet. Both turn to it when Install-Module fails, as PowerShellGet 2.2.5 does on some hosts
+# with "A parameter cannot be found that matches parameter name 'AcceptLicense'" even with a matching
+# PackageManagement loaded. Single-quoted so nothing in it is expanded when it is inserted.
+#
+# Nothing PowerShellGet would have checked is checked by a bare download, so this checks it (S22):
+# a dependency id or version from the .nuspec becomes a folder under Program Files, so only HP.*
+# names and plain version numbers are followed; every signable file must carry the signers
+# Import-DATHPCMSLModule accepts (the lists are repeated here because this runs in a separate
+# process, and a test keeps them in step); and nothing is copied until the package passes. Each
+# package is staged in a random folder, so nothing can be planted at a predictable temp path.
 $script:HPCMSLDirectInstallFunction = @'
 function Install-HPCMSLFromGallery {
     $allUsersPath = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'
+    $scriptPublishers = @('HP Inc*')
+    $binaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', '.NET')
+    $signedExtensions = @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $queue = [System.Collections.Queue]::new()
     $queue.Enqueue('HPCMSL')
@@ -19297,32 +21703,56 @@ function Install-HPCMSLFromGallery {
     while ($queue.Count -gt 0) {
         $pkgName = $queue.Dequeue()
         if ($done.Contains($pkgName)) { continue }
-        $nupkgPath = Join-Path $env:TEMP "DATHP_$pkgName.nupkg"
-        $extractDir = Join-Path $env:TEMP "DATHP_$pkgName"
-        Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$pkgName" -OutFile $nupkgPath -UseBasicParsing -ErrorAction Stop
-        if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($nupkgPath, $extractDir)
-        $nuspecFile = Get-ChildItem -Path $extractDir -Filter '*.nuspec' | Select-Object -First 1
-        if (-not $nuspecFile) { throw "The PSGallery package for $pkgName has no .nuspec" }
-        [xml]$nuspec = Get-Content $nuspecFile.FullName -Raw
-        $pkgVersion = [string]$nuspec.package.metadata.version
-        $deps = $nuspec.package.metadata.dependencies
-        if ($deps) {
-            foreach ($d in @($deps.dependency) + @($deps.group | ForEach-Object { $_.dependency })) {
-                if ($d -and $d.id -and -not $done.Contains($d.id)) { $queue.Enqueue($d.id) }
+        if ($pkgName -notmatch '^(HPCMSL|HP(\.[A-Za-z0-9]+)+)$') {
+            throw "Refusing to install '$pkgName' -- HPCMSL depends only on HP.* modules"
+        }
+        $extractDir = Join-Path ([System.IO.Path]::GetTempPath()) "DATHP_$([guid]::NewGuid().ToString('N'))"
+        $nupkgPath = "$extractDir.nupkg"
+        try {
+            Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/$pkgName" -OutFile $nupkgPath -UseBasicParsing -ErrorAction Stop
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($nupkgPath, $extractDir)
+            $nuspecFile = Get-ChildItem -LiteralPath $extractDir -Filter '*.nuspec' | Select-Object -First 1
+            if (-not $nuspecFile) { throw "The PSGallery package for $pkgName has no .nuspec" }
+            [xml]$nuspec = Get-Content -LiteralPath $nuspecFile.FullName -Raw
+            $pkgVersion = [string]$nuspec.package.metadata.version
+            if ($pkgVersion -notmatch '^\d+(\.\d+){1,3}$') {
+                throw "Refusing to install $pkgName -- '$pkgVersion' is not a plain version number"
             }
+            # The manifest is always signable, so a package cannot pass the check below by having nothing to check
+            if (-not (Test-Path -LiteralPath (Join-Path $extractDir "$pkgName.psd1"))) {
+                throw "Refusing to install $pkgName -- the package has no $pkgName.psd1"
+            }
+            $unsigned = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File |
+                Where-Object { $signedExtensions -contains $_.Extension.ToLowerInvariant() } |
+                ForEach-Object {
+                    $allowed = if ($_.Extension -in '.dll', '.exe') { $binaryPublishers } else { $scriptPublishers }
+                    $sig = Get-AuthenticodeSignature -LiteralPath $_.FullName
+                    $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } else { '' }
+                    $trusted = @($allowed | Where-Object { $signer -like $_ }).Count -gt 0
+                    if ($sig.Status -ne 'Valid' -or -not $trusted) { "$($_.Name) ($($sig.Status)$(if ($signer) { ", $signer" }))" }
+                })
+            if ($unsigned.Count -gt 0) {
+                throw "Refusing to install $pkgName $pkgVersion -- not signed by HP: $(($unsigned | Select-Object -First 5) -join ', ')"
+            }
+            $deps = $nuspec.package.metadata.dependencies
+            if ($deps) {
+                foreach ($d in @($deps.dependency) + @($deps.group | ForEach-Object { $_.dependency })) {
+                    if ($d -and $d.id -and -not $done.Contains($d.id)) { $queue.Enqueue($d.id) }
+                }
+            }
+            # A version already on disk may be loaded by the tool, so it is left alone rather than replaced
+            $modDest = Join-Path $allUsersPath "$pkgName\$pkgVersion"
+            if (-not (Test-Path (Join-Path $modDest "$pkgName.psd1"))) {
+                New-Item -Path $modDest -ItemType Directory -Force | Out-Null
+                Get-ChildItem -LiteralPath $extractDir | Where-Object {
+                    $_.Name -ne '_rels' -and $_.Name -ne 'package' -and $_.Name -ne '[Content_Types].xml' -and $_.Extension -ne '.nuspec'
+                } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $modDest -Recurse -Force }
+            }
+            $done[$pkgName] = $pkgVersion
+        } finally {
+            Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $nupkgPath -Force -ErrorAction SilentlyContinue
         }
-        # A version already on disk may be loaded by the tool, so it is left alone rather than replaced
-        $modDest = Join-Path $allUsersPath "$pkgName\$pkgVersion"
-        if (-not (Test-Path (Join-Path $modDest "$pkgName.psd1"))) {
-            New-Item -Path $modDest -ItemType Directory -Force | Out-Null
-            Get-ChildItem -Path $extractDir | Where-Object {
-                $_.Name -ne '_rels' -and $_.Name -ne 'package' -and $_.Name -ne '[Content_Types].xml' -and $_.Extension -ne '.nuspec'
-            } | ForEach-Object { Copy-Item -Path $_.FullName -Destination $modDest -Recurse -Force }
-        }
-        Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item $nupkgPath -Force -ErrorAction SilentlyContinue
-        $done[$pkgName] = $pkgVersion
     }
     return (($done.Keys | ForEach-Object { "$_ $($done[$_])" }) -join ', ')
 }
@@ -19362,6 +21792,8 @@ function Start-DATHpcmslUpdateCheck {
 
     $script:HPCMSLUpdateResultFile = Join-Path ([System.IO.Path]::GetTempPath()) "DATHPCMSLUpdate_$([guid]::NewGuid().ToString('N').Substring(0,8)).json"
     $currentVer = $hpInstalled.Version.ToString()
+    # Copies the tool refuses to load (S32) are not what an update is measured against
+    $ignoredBases = (@((Get-DATHPCMSLModule).Excluded) | ForEach-Object { "'$(([string]$_.ModuleBase).Replace("'", "''"))'" }) -join ', '
     # The background installer reports what it OBSERVES afterwards, not the version
     # it set out to install. Reporting $gallery.Version as NewVersion claimed an
     # upgrade that had not necessarily happened, and the next run found the same
@@ -19397,7 +21829,9 @@ try {
         exit `$rerun.ExitCode
     }
     foreach (`$name in `$required.Keys) { Import-Module -Name `$name -MinimumVersion `$required[`$name] -Force -ErrorAction Stop }
-    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
+    # PSGallery keeps its own installation policy: -Force below already answers the untrusted
+    # repository prompt, so marking the gallery Trusted for the whole machine is not needed (S22).
+    `$ignored = @($ignoredBases)
     `$gallery = Find-Module -Name HPCMSL -Repository PSGallery -ErrorAction Stop
     if (`$gallery.Version -gt [version]'$currentVer') {
         `$installWarnings = @()
@@ -19408,14 +21842,14 @@ try {
         # cause rather than only the message
         `$installError = ''
         try {
-            Install-Module -Name HPCMSL -Force -AllowClobber -SkipPublisherCheck -Scope AllUsers -ErrorAction Stop -WarningVariable +installWarnings @licenseParam
+            Install-Module -Name HPCMSL -Force -AllowClobber -Scope AllUsers -ErrorAction Stop -WarningVariable +installWarnings @licenseParam
         } catch {
             `$stack = ((`$_.ScriptStackTrace -split "``r?``n") | Select-Object -First 4) -join ' <- '
             `$installError = "`$(`$_.Exception.Message) [raised by `$(`$_.InvocationInfo.MyCommand); stack: `$stack]"
         }
         # Root order, not version order: Import-Module binds to the first PSModulePath match, so a
         # copy in an earlier root masks the one just installed (#958).
-        `$avail = @(Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue)
+        `$avail = @(Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue | Where-Object { `$ignored -notcontains `$_.ModuleBase })
         `$after = `$avail | Select-Object -First 1
         `$method = 'Install-Module'
         `$directResult = ''
@@ -19427,7 +21861,7 @@ try {
             } catch {
                 `$directResult = "direct download failed: `$(`$_.Exception.Message)"
             }
-            `$avail = @(Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue)
+            `$avail = @(Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue | Where-Object { `$ignored -notcontains `$_.ModuleBase })
             `$after = `$avail | Select-Object -First 1
         }
         `$highest = `$avail | Sort-Object Version -Descending | Select-Object -First 1
@@ -19476,8 +21910,10 @@ try {
                 Remove-Item -Path $script:HPCMSLUpdateResultFile -Force -ErrorAction SilentlyContinue
                 switch ($r.Status) {
                     'Updated' {
+                        # Unload the old version only. The UI itself calls no HPCMSL command, and a
+                        # build checks and loads its own copy (Import-DATHPCMSLModule); importing by
+                        # name here would bind to the first copy on PSModulePath, checked or not (S32).
                         Remove-Module -Name HPCMSL -Force -ErrorAction SilentlyContinue
-                        Import-Module -Name HPCMSL -Force -ErrorAction SilentlyContinue
                         Write-DATLogEntry -Value "[HP] HPCMSL upgraded in background: v$($r.OldVersion) -> v$($r.NewVersion) via $($r.Method) -- $($r.ModuleBase)" -Severity 1
                         if ($r.InstallError) {
                             # Installed by the fallback; keep PowerShellGet's failure in the log so its cause can be found
@@ -19569,6 +22005,7 @@ $btn_InstallHpcmsl.Add_Click({
 `$ProgressPreference = 'SilentlyContinue'
 `$warnings = [System.Collections.Generic.List[string]]::new()
 `$allUsersPath = Join-Path `$env:ProgramFiles 'WindowsPowerShell\Modules'
+$($script:HPCMSLDirectInstallFunction)
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -19589,12 +22026,13 @@ try {
             Register-PSRepository -Default -ErrorAction SilentlyContinue
             `$warnings.Add('PSGallery repository was re-registered')
         }
-        Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
+        # PSGallery keeps its own installation policy: -Force answers the untrusted repository
+        # prompt for this install only (S22).
 
         # HPCMSL requires licence acceptance on PowerShellGet 2.x; 1.0.0.1 has no such parameter (#962).
         `$licenseParam = @{}
         if ((Get-Command -Name Install-Module).Parameters.ContainsKey('AcceptLicense')) { `$licenseParam.AcceptLicense = `$true }
-        Install-Module -Name HPCMSL -Force -SkipPublisherCheck -AllowClobber -Scope AllUsers -ErrorAction Stop @licenseParam
+        Install-Module -Name HPCMSL -Force -AllowClobber -Scope AllUsers -ErrorAction Stop @licenseParam
         `$hpCheck = Join-Path `$allUsersPath 'HPCMSL'
         if (Test-Path `$hpCheck) {
             `$installWorked = `$true
@@ -19606,78 +22044,17 @@ try {
     }
 
     # --- Step 2: Fallback -- download .nupkg files directly from PSGallery ---
+    # Shared with the background updater; checks ids, versions and signatures before copying (S22).
     if (-not `$installWorked) {
         `$warnings.Add('Using direct download from PSGallery (bypassing PowerShellGet)')
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-        `$queue = [System.Collections.Queue]::new()
-        `$queue.Enqueue('HPCMSL')
-        `$done = @{}
-
-        while (`$queue.Count -gt 0) {
-            `$pkgName = `$queue.Dequeue()
-            if (`$done.ContainsKey(`$pkgName)) { continue }
-
-            # Download latest .nupkg from PSGallery
-            `$nupkgPath = Join-Path `$env:TEMP "`$pkgName.nupkg"
-            `$downloadUrl = "https://www.powershellgallery.com/api/v2/package/`$pkgName"
-            Invoke-WebRequest -Uri `$downloadUrl -OutFile `$nupkgPath -UseBasicParsing -ErrorAction Stop
-
-            # Extract to temp directory
-            `$extractDir = Join-Path `$env:TEMP "DATHP_`$pkgName"
-            if (Test-Path `$extractDir) { Remove-Item `$extractDir -Recurse -Force }
-            [System.IO.Compression.ZipFile]::ExtractToDirectory(`$nupkgPath, `$extractDir)
-
-            # Parse .nuspec for version and dependencies
-            `$nuspecFile = Get-ChildItem -Path `$extractDir -Filter '*.nuspec' -ErrorAction SilentlyContinue | Select-Object -First 1
-            `$pkgVersion = '0.0.0'
-            if (`$nuspecFile) {
-                [xml]`$nuspecXml = Get-Content `$nuspecFile.FullName -Raw
-                `$pkgVersion = `$nuspecXml.package.metadata.version
-                # Discover dependencies
-                `$depMeta = `$nuspecXml.package.metadata.dependencies
-                if (`$depMeta) {
-                    # Flat dependency list
-                    if (`$depMeta.dependency) {
-                        foreach (`$d in @(`$depMeta.dependency)) {
-                            if (`$d.id -and -not `$done.ContainsKey(`$d.id)) { `$queue.Enqueue(`$d.id) }
-                        }
-                    }
-                    # Grouped dependencies (by target framework)
-                    if (`$depMeta.group) {
-                        foreach (`$g in @(`$depMeta.group)) {
-                            if (`$g.dependency) {
-                                foreach (`$d in @(`$g.dependency)) {
-                                    if (`$d.id -and -not `$done.ContainsKey(`$d.id)) { `$queue.Enqueue(`$d.id) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            # Copy module files to AllUsers path (skip NuGet packaging artifacts)
-            `$modDest = Join-Path `$allUsersPath "`$pkgName\`$pkgVersion"
-            if (Test-Path `$modDest) { Remove-Item `$modDest -Recurse -Force }
-            New-Item -Path `$modDest -ItemType Directory -Force | Out-Null
-            Get-ChildItem -Path `$extractDir | ForEach-Object {
-                `$skip = `$_.Name -eq '_rels' -or `$_.Name -eq 'package' -or `$_.Name -eq '[Content_Types].xml' -or `$_.Extension -eq '.nuspec'
-                if (-not `$skip) {
-                    Copy-Item -Path `$_.FullName -Destination `$modDest -Recurse -Force
-                }
-            }
-
-            # Cleanup temp files
-            Remove-Item `$extractDir -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item `$nupkgPath -Force -ErrorAction SilentlyContinue
-            `$done[`$pkgName] = `$pkgVersion
-        }
-
-        `$warnings.Add("Direct download installed `$(`$done.Count) package(s): `$((`$done.Keys | Sort-Object) -join ', ')")
+        `$warnings.Add("Direct download installed: `$(Install-HPCMSLFromGallery)")
     }
 
     # --- Step 3: Final verification ---
+    # Only the AllUsers copy counts: a copy in the user's profile is not loaded while the tool runs
+    # elevated (S32), so finding one would report an install the tool will not use.
     `$mod = Get-Module -ListAvailable -Name HPCMSL -ErrorAction SilentlyContinue |
+        Where-Object { `$_.ModuleBase -like "`$allUsersPath\*" } |
         Sort-Object Version -Descending | Select-Object -First 1
     if (-not `$mod) {
         `$hpCheck = Join-Path `$allUsersPath 'HPCMSL'
@@ -19687,8 +22064,11 @@ try {
         throw "HPCMSL was not found after installation attempts"
     }
 
+    # Load test by path, with PSModulePath narrowed to Program Files, so neither HPCMSL nor its
+    # dependencies can resolve to a copy in the user's profile.
     try {
-        Import-Module -Name HPCMSL -Force -ErrorAction Stop
+        `$env:PSModulePath = "`$allUsersPath;`$PSHOME\Modules"
+        Import-Module -Name (Join-Path `$mod.ModuleBase 'HPCMSL.psd1') -Force -ErrorAction Stop
         Remove-Module -Name HPCMSL -Force -ErrorAction SilentlyContinue
     } catch {
         `$warnings.Add("Import test warning: `$(`$_.Exception.Message)")
@@ -20023,10 +22403,24 @@ function Get-DATLocalDeviceInfo {
             $txt_CustomBaseBoard.Text = $sku
             Write-DATActivityLog "Custom Driver Pack: WMI device info loaded -- Lenovo $model (SKU $sku)" -Level Info
         } else {
+            $model = ($cs.Model -replace '^\s+|\s+$','' -replace '\.$','')
+            # The identifier must be the one the deployment side matches this make on. Dell and
+            # Surface packages are matched on the SMBIOS system SKU -- MS_SystemInformation.SystemSku
+            # in the task sequence, Win32_ComputerSystem.SystemSKUNumber in the Intune rules -- which
+            # is the Dell SystemID (e.g. 0CC6) or Surface SKU their catalogs publish. On Dell,
+            # Win32_BaseBoard.Product is the board part number, which neither side ever matches (#979).
+            # Hyper-V VMs also report Microsoft, with a SystemSKUNumber of "None", so only Surface
+            # models take the SKU. Every other make is matched on the baseboard product.
+            $usesSystemSku = ($make -match 'Dell') -or ($make -match 'Microsoft' -and $model -like 'Surface*')
+            $identity = if ($usesSystemSku) { $cs.SystemSKUNumber } else { $bb.Product }
+            $identity = ("$identity" -replace '^\s+|\s+$','')
             $txt_CustomMake.Text = $make
-            $txt_CustomModel.Text = ($cs.Model -replace '^\s+|\s+$','' -replace '\.$','')
-            $txt_CustomBaseBoard.Text = ($bb.Product -replace '^\s+|\s+$','')
-            Write-DATActivityLog "Custom Driver Pack: WMI device info loaded -- $($cs.Manufacturer) $($cs.Model) ($($bb.Product))" -Level Info
+            $txt_CustomModel.Text = $model
+            $txt_CustomBaseBoard.Text = $identity
+            Write-DATActivityLog "Custom Driver Pack: WMI device info loaded -- $($cs.Manufacturer) $($cs.Model) ($identity)" -Level Info
+            if ([string]::IsNullOrEmpty($identity)) {
+                Write-DATActivityLog "Custom Driver Pack: this device reports no baseboard/SKU value -- the package will be matched on the model name" -Level Warn
+            }
         }
     } catch {
         Write-DATActivityLog "Custom Driver Pack: Failed to read WMI -- $($_.Exception.Message)" -Level Warn
@@ -20224,7 +22618,7 @@ $btn_CustomBuild.Add_Click({
         param($Make, $Model, $BaseBoard, $Platform, $TempStorage, $PackageStorage, $RegPath,
               $OSLabel, $Architecture, $Version, $ScriptDir, $SiteServer, $SiteCode, $DisableToast, $TotalSteps,
               $Method, $DriverFolderPath, $DPGroups, $DPs, $DistPriority, $DebugBuildPath, $CustomBrandingPath, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly,
-              $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $AdditionalDriversPath)
+              $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $AdditionalDriversPath, $CustomBrandingDarkPath)
 
         $global:ScriptDirectory = $ScriptDir
         $global:RegPath = $RegPath
@@ -20537,8 +22931,7 @@ $btn_CustomBuild.Add_Click({
             Write-DATLogEntry -Value "-- Resetting file permissions on driver folder..." -Severity 1
             try {
                 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                $takeownResult = Start-Process -FilePath "takeown.exe" -ArgumentList "/F `"$exportDir`" /R /D Y" `
-                    -NoNewWindow -Wait -PassThru -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -ErrorAction SilentlyContinue
+                [void](Invoke-DATTakeOwnership -Path $exportDir -Context 'Custom Package')
                 $icaclsResult = Start-Process -FilePath "icacls.exe" -ArgumentList "`"$exportDir`" /grant `"${currentUser}:(OI)(CI)R`" /T /Q /C" `
                     -NoNewWindow -Wait -PassThru -ErrorAction SilentlyContinue
                 if ($icaclsResult -and $icaclsResult.ExitCode -ne 0) {
@@ -20773,6 +23166,7 @@ $btn_CustomBuild.Add_Click({
                 }
                 if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $intuneCreateParams['DebugBuildPath'] = $DebugBuildPath }
                 if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $intuneCreateParams['CustomBrandingPath'] = $CustomBrandingPath }
+                if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $intuneCreateParams['CustomBrandingDarkPath'] = $CustomBrandingDarkPath }
                 if (-not [string]::IsNullOrEmpty($MaintenanceWindowsJson)) { $intuneCreateParams['MaintenanceWindowsJson'] = $MaintenanceWindowsJson }
                 if ($AlarmMode) { $intuneCreateParams['AlarmMode'] = $true }
                 if ($AlarmSound) { $intuneCreateParams['AlarmSound'] = $true }
@@ -20906,6 +23300,7 @@ $btn_CustomBuild.Add_Click({
     [void]$script:CustomBuildPS.AddArgument(($platform -eq 'Intune') -and (Get-DATShowInstallProgress))
     [void]$script:CustomBuildPS.AddArgument([bool](Get-DATSilentDuringAutopilot))
     [void]$script:CustomBuildPS.AddArgument($additionalDriversPath)
+    [void]$script:CustomBuildPS.AddArgument([string]$script:CustomBrandingDarkImagePath)
     $script:CustomBuildAsyncResult = $script:CustomBuildPS.BeginInvoke()
 
     # Poll registry for progress updates
@@ -22797,6 +25192,10 @@ $panel_ToastButtonText    = $Window.FindName('panel_ToastButtonText')
 # Load banner image
 $script:DefaultBannerPath = Join-Path (Split-Path $UIPath -Parent) 'Branding\DATLogo_Wide.png'
 $script:CustomBrandingImagePath = $null
+# Banner for notifications that use a dark theme (issue #1000). Empty: the banner image is used.
+$script:CustomBrandingDarkImagePath = $null
+# The image the inline preview shows, so a theme change only reloads it when it differs
+$script:ToastPreviewBannerShown = $null
 
 function Set-DATToastBannerImage {
     param([string]$ImagePath)
@@ -22823,93 +25222,180 @@ function Set-DATToastBannerImage {
     }
 }
 
-# Load default banner
-Set-DATToastBannerImage -ImagePath $script:DefaultBannerPath
-
-# Restore persisted custom branding path
-$savedBrandingPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue).CustomBrandingPath
-if (-not [string]::IsNullOrEmpty($savedBrandingPath) -and (Test-Path $savedBrandingPath)) {
-    $script:CustomBrandingImagePath = $savedBrandingPath
-    $txt_CustomBrandingPath = $Window.FindName('txt_CustomBrandingPath')
-    $txt_CustomBrandingPath.Text = $savedBrandingPath
-    Set-DATToastBannerImage -ImagePath $savedBrandingPath
-    # Show validation
-    $panel_BrandingValidation = $Window.FindName('panel_BrandingValidation')
-    $txt_BrandingValidationIcon = $Window.FindName('txt_BrandingValidationIcon')
-    $txt_BrandingValidationText = $Window.FindName('txt_BrandingValidationText')
-    Add-Type -AssemblyName System.Drawing
-    $img = [System.Drawing.Image]::FromFile($savedBrandingPath)
-    $w = $img.Width; $h = $img.Height; $img.Dispose()
-    $panel_BrandingValidation.Visibility = 'Visible'
-    $txt_BrandingValidationIcon.Text = [string][char]0xE73E
-    $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-    $txt_BrandingValidationText.Text = "Custom branding active -- ${w} x ${h} pixels"
-    $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-        [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
+function Get-DATToastPreviewTheme {
+    <#
+    .SYNOPSIS
+        The notification theme a toast would use on this machine for the theme selected on the page:
+        the palette's name, the palette, and whether it is dark (Resolve-DATToastTheme). System
+        resolves against the signed-in admin's own Windows app theme, as the toast would.
+    #>
+    $theme = Resolve-DATToastTheme -ToastThemeJson ([string](Get-DATToastThemeJson))
+    $name = $theme.Mode
+    if ($name -eq 'System') {
+        $appsUseLight = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -ErrorAction SilentlyContinue).AppsUseLightTheme
+        $name = if ($appsUseLight -eq 0) { 'Dark' } else { 'Light' }
+    }
+    if (-not $theme.Palettes.Contains($name)) { $name = @($theme.Palettes.Keys)[0] }
+    return [pscustomobject]@{ Name = $name; Palette = $theme.Palettes[$name]; IsDark = (@($theme.DarkPalettes) -contains $name) }
 }
 
-# Custom Branding -- Browse
+function Get-DATToastPreviewBannerPath {
+    # The banner a toast would show for the theme selected on the page: the dark theme image on a
+    # dark palette when one is set, otherwise the custom banner, otherwise the default.
+    $dark = $script:CustomBrandingDarkImagePath
+    if (-not [string]::IsNullOrEmpty($dark) -and (Test-Path -LiteralPath $dark)) {
+        $isDark = $false
+        try { $isDark = [bool](Get-DATToastPreviewTheme).IsDark } catch { }
+        if ($isDark) { return $dark }
+    }
+    $custom = $script:CustomBrandingImagePath
+    if (-not [string]::IsNullOrEmpty($custom) -and (Test-Path -LiteralPath $custom)) { return $custom }
+    return $script:DefaultBannerPath
+}
+
+function Update-DATToastPreviewBanner {
+    # Shows the banner for the selected theme in the inline preview. -Force reloads it even when
+    # the path is unchanged, for a re-imported file with new content (issue #896).
+    param([switch]$Force)
+    $path = Get-DATToastPreviewBannerPath
+    if ($Force -or $path -ne $script:ToastPreviewBannerShown) {
+        Set-DATToastBannerImage -ImagePath $path
+        $script:ToastPreviewBannerShown = $path
+    }
+}
+
+function Get-DATBrandingImageSize {
+    # Width and height of an image file; throws when it is not a readable image.
+    param([Parameter(Mandatory)][string]$Path)
+    Add-Type -AssemblyName System.Drawing
+    $img = [System.Drawing.Image]::FromFile($Path)
+    try { return [pscustomobject]@{ Width = $img.Width; Height = $img.Height } } finally { $img.Dispose() }
+}
+
+function Set-DATBrandingValidation {
+    # Shows a branding image's status under its picker in the theme's success, warning or error colour.
+    param(
+        [Parameter(Mandatory)]$Panel,
+        [Parameter(Mandatory)]$Icon,
+        [Parameter(Mandatory)]$Text,
+        [Parameter(Mandatory)][ValidateSet('Success', 'Warning', 'Error', 'Hidden')][string]$State,
+        [AllowEmptyString()][string]$Message = ''
+    )
+    if ($State -eq 'Hidden') { $Panel.Visibility = 'Collapsed'; return }
+    $glyph = switch ($State) { 'Success' { 0xE73E } 'Warning' { 0xE7BA } default { 0xEA39 } }
+    $Icon.Text = [string][char]$glyph
+    $Text.Text = $Message
+    foreach ($element in @($Icon, $Text)) {
+        $element.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "Status$State")
+    }
+    $Panel.Visibility = 'Visible'
+}
+
+function Select-DATBrandingImage {
+    # Asks for a PNG and shows its dimensions under the picker. Returns the chosen path, or $null
+    # when the dialog is cancelled or the file is not a readable image.
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)]$Panel,
+        [Parameter(Mandatory)]$Icon,
+        [Parameter(Mandatory)]$Text
+    )
+    $ofd = [Microsoft.Win32.OpenFileDialog]::new()
+    $ofd.Title = $Title
+    $ofd.Filter = "PNG Images (*.png)|*.png"
+    if ($ofd.ShowDialog() -ne $true) { return $null }
+    try {
+        $size = Get-DATBrandingImageSize -Path $ofd.FileName
+    } catch {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Error -Message "Invalid image file: $($_.Exception.Message)"
+        return $null
+    }
+    if ($size.Width -eq 460 -and $size.Height -eq 110) {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Success -Message "Perfect -- $($size.Width) x $($size.Height) pixels (recommended dimensions)"
+    } else {
+        Set-DATBrandingValidation -Panel $Panel -Icon $Icon -Text $Text -State Warning -Message "Image is $($size.Width) x $($size.Height) -- recommended 460 x 110 pixels. It will be stretched to fit."
+    }
+    return $ofd.FileName
+}
+
 $btn_BrowseCustomBranding = $Window.FindName('btn_BrowseCustomBranding')
 $btn_ClearCustomBranding = $Window.FindName('btn_ClearCustomBranding')
 $txt_CustomBrandingPath = $Window.FindName('txt_CustomBrandingPath')
 $panel_BrandingValidation = $Window.FindName('panel_BrandingValidation')
 $txt_BrandingValidationIcon = $Window.FindName('txt_BrandingValidationIcon')
 $txt_BrandingValidationText = $Window.FindName('txt_BrandingValidationText')
+$btn_BrowseCustomBrandingDark = $Window.FindName('btn_BrowseCustomBrandingDark')
+$btn_ClearCustomBrandingDark = $Window.FindName('btn_ClearCustomBrandingDark')
+$txt_CustomBrandingDarkPath = $Window.FindName('txt_CustomBrandingDarkPath')
+$panel_BrandingDarkValidation = $Window.FindName('panel_BrandingDarkValidation')
+$txt_BrandingDarkValidationIcon = $Window.FindName('txt_BrandingDarkValidationIcon')
+$txt_BrandingDarkValidationText = $Window.FindName('txt_BrandingDarkValidationText')
+
+# Restore the persisted branding images
+$savedBrandingPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue).CustomBrandingPath
+if (-not [string]::IsNullOrEmpty($savedBrandingPath) -and (Test-Path $savedBrandingPath)) {
+    $script:CustomBrandingImagePath = $savedBrandingPath
+    $txt_CustomBrandingPath.Text = $savedBrandingPath
+    try {
+        $size = Get-DATBrandingImageSize -Path $savedBrandingPath
+        Set-DATBrandingValidation -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText `
+            -State Success -Message "Custom branding active -- $($size.Width) x $($size.Height) pixels"
+    } catch { }
+}
+$savedBrandingDarkPath = (Get-ItemProperty -Path $global:RegPath -Name 'CustomBrandingDarkPath' -ErrorAction SilentlyContinue).CustomBrandingDarkPath
+if (-not [string]::IsNullOrEmpty($savedBrandingDarkPath) -and (Test-Path $savedBrandingDarkPath)) {
+    $script:CustomBrandingDarkImagePath = $savedBrandingDarkPath
+    $txt_CustomBrandingDarkPath.Text = $savedBrandingDarkPath
+    try {
+        $size = Get-DATBrandingImageSize -Path $savedBrandingDarkPath
+        Set-DATBrandingValidation -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText `
+            -State Success -Message "Dark theme banner active -- $($size.Width) x $($size.Height) pixels"
+    } catch { }
+}
+Update-DATToastPreviewBanner -Force
 
 $btn_BrowseCustomBranding.Add_Click({
-    $ofd = [Microsoft.Win32.OpenFileDialog]::new()
-    $ofd.Title = "Select custom branding image"
-    $ofd.Filter = "PNG Images (*.png)|*.png"
-    if ($ofd.ShowDialog() -eq $true) {
-        $filePath = $ofd.FileName
-        try {
-            Add-Type -AssemblyName System.Drawing
-            $img = [System.Drawing.Image]::FromFile($filePath)
-            $w = $img.Width; $h = $img.Height; $img.Dispose()
-
-            $panel_BrandingValidation.Visibility = 'Visible'
-            if ($w -eq 460 -and $h -eq 110) {
-                $txt_BrandingValidationIcon.Text = [string][char]0xE73E
-                $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-                $txt_BrandingValidationText.Text = "Perfect -- ${w} x ${h} pixels (recommended dimensions)"
-                $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#2ECC40'))
-            } else {
-                $txt_BrandingValidationIcon.Text = [string][char]0xE7BA
-                $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#E8A035'))
-                $txt_BrandingValidationText.Text = "Image is ${w} x ${h} -- recommended 460 x 110 pixels. It will be stretched to fit."
-                $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                    [System.Windows.Media.ColorConverter]::ConvertFromString('#E8A035'))
-            }
-
-            $txt_CustomBrandingPath.Text = $filePath
-            $script:CustomBrandingImagePath = $filePath
-            Set-DATToastBannerImage -ImagePath $filePath
-            Set-DATRegistryValue -Name 'CustomBrandingPath' -Value $filePath -Type String
-        } catch {
-            $panel_BrandingValidation.Visibility = 'Visible'
-            $txt_BrandingValidationIcon.Text = [string][char]0xEA39
-            $txt_BrandingValidationIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.ColorConverter]::ConvertFromString('#E74C3C'))
-            $txt_BrandingValidationText.Text = "Invalid image file: $($_.Exception.Message)"
-            $txt_BrandingValidationText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.ColorConverter]::ConvertFromString('#E74C3C'))
-        }
+    $filePath = Select-DATBrandingImage -Title 'Select custom branding image' `
+        -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText
+    if ($filePath) {
+        $txt_CustomBrandingPath.Text = $filePath
+        $script:CustomBrandingImagePath = $filePath
+        Set-DATRegistryValue -Name 'CustomBrandingPath' -Value $filePath -Type String
+        Update-DATToastPreviewBanner -Force
     }
 })
 
 $btn_ClearCustomBranding.Add_Click({
     $txt_CustomBrandingPath.Text = ''
     $script:CustomBrandingImagePath = $null
-    $panel_BrandingValidation.Visibility = 'Collapsed'
-    Set-DATToastBannerImage -ImagePath $script:DefaultBannerPath
+    Set-DATBrandingValidation -Panel $panel_BrandingValidation -Icon $txt_BrandingValidationIcon -Text $txt_BrandingValidationText -State Hidden
+    Update-DATToastPreviewBanner -Force
     # Clear the registry value -- write empty string so the next launch restore skips it,
     # then remove the property entirely (Remove-ItemProperty can silently fail depending on permissions)
     Set-DATRegistryValue -Name 'CustomBrandingPath' -Value '' -Type String
     Remove-ItemProperty -Path $global:RegPath -Name 'CustomBrandingPath' -ErrorAction SilentlyContinue
+})
+
+$btn_BrowseCustomBrandingDark.Add_Click({
+    $filePath = Select-DATBrandingImage -Title 'Select dark theme banner image' `
+        -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText
+    if ($filePath) {
+        $txt_CustomBrandingDarkPath.Text = $filePath
+        $script:CustomBrandingDarkImagePath = $filePath
+        Set-DATRegistryValue -Name 'CustomBrandingDarkPath' -Value $filePath -Type String
+        Write-DATActivityLog "Dark theme branding banner set: $filePath" -Level Info
+        Update-DATToastPreviewBanner -Force
+    }
+})
+
+$btn_ClearCustomBrandingDark.Add_Click({
+    $txt_CustomBrandingDarkPath.Text = ''
+    $script:CustomBrandingDarkImagePath = $null
+    Set-DATBrandingValidation -Panel $panel_BrandingDarkValidation -Icon $txt_BrandingDarkValidationIcon -Text $txt_BrandingDarkValidationText -State Hidden
+    Update-DATToastPreviewBanner -Force
+    Set-DATRegistryValue -Name 'CustomBrandingDarkPath' -Value '' -Type String
+    Remove-ItemProperty -Path $global:RegPath -Name 'CustomBrandingDarkPath' -ErrorAction SilentlyContinue
+    Write-DATActivityLog "Dark theme branding banner cleared" -Level Info
 })
 
 # Show branding banner on all notifications (status toasts) toggle
@@ -23455,21 +25941,16 @@ function ConvertTo-DATBrush {
 }
 
 function Get-DATToastPreviewPalette {
-    # The palette a toast would use on this machine for the theme currently selected on the page.
-    # Match Windows resolves against the signed-in admin's own app theme, as the toast would.
-    $theme = Resolve-DATToastTheme -ToastThemeJson ([string](Get-DATToastThemeJson))
-    $name = $theme.Mode
-    if ($name -eq 'System') {
-        $appsUseLight = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -ErrorAction SilentlyContinue).AppsUseLightTheme
-        $name = if ($appsUseLight -eq 0) { 'Dark' } else { 'Light' }
-    }
-    if (-not $theme.Palettes.Contains($name)) { $name = @($theme.Palettes.Keys)[0] }
-    return $theme.Palettes[$name]
+    # The palette a toast would use on this machine for the theme currently selected on the page
+    # (see Get-DATToastPreviewTheme).
+    return (Get-DATToastPreviewTheme).Palette
 }
 
 function Set-DATToastPreviewTheme {
-    # Applies the selected notification theme to the inline toast mockups.
+    # Applies the selected notification theme to the inline toast mockups, including the banner:
+    # a dark theme shows the dark theme banner when one is set.
     param([ValidateSet('Info','Success','Warning')][string]$StatusKind = 'Info')
+    try { Update-DATToastPreviewBanner } catch { }
     try { $p = Get-DATToastPreviewPalette } catch { return }
     $bg = ConvertTo-DATBrush $p.Background
     $textPrimary = ConvertTo-DATBrush $p.TextPrimary
@@ -24129,9 +26610,8 @@ $btn_ShowToastPreview.Add_Click({
         $bannerBorder = [System.Windows.Controls.Border]::new()
         $bannerBorder.CornerRadius = [System.Windows.CornerRadius]::new(12, 12, 0, 0)
         $bannerBorder.ClipToBounds = $true
-        $bannerImagePath = if (-not [string]::IsNullOrEmpty($script:CustomBrandingImagePath) -and (Test-Path $script:CustomBrandingImagePath)) {
-            $script:CustomBrandingImagePath
-        } else { $script:DefaultBannerPath }
+        # The dark theme banner on a dark palette, otherwise the custom or default banner
+        $bannerImagePath = Get-DATToastPreviewBannerPath
         if (Test-Path $bannerImagePath) {
             # Load from an in-memory byte copy so a re-imported branding image is not
             # served stale from WPF's URI-keyed decode cache (issue #896).
@@ -24358,6 +26838,7 @@ $btn_BuildToastTestPackage.Add_Click({
         MaxDeferrals                = $maxDeferrals
         RestartDelaySeconds         = $restartDelayMinutes * 60
         CustomBrandingPath          = [string]$script:CustomBrandingImagePath
+        CustomBrandingDarkPath      = [string]$script:CustomBrandingDarkImagePath
         CustomToastTextsJson        = [string](Get-DATCustomToastTextsJson)
         ToastThemeJson              = [string](Get-DATToastThemeJson)
         ShowInstallProgress         = [bool](Get-DATShowInstallProgress)
@@ -27974,6 +30455,45 @@ $btn_ClearHPPasswordBin.Add_Click({
     $txt_HPPasswordBinStatus.Foreground = [System.Windows.Media.Brushes]::LimeGreen
 })
 
+# Dell boot logo (issue #990): added to Dell BIOS packages for Intune and ConfigMgr Applications
+# when they are built. ConfigMgr packages and WIMs are flashed by the admin's task sequence.
+$script:DellBIOSLogoHints = @{
+    None     = 'Dell BIOS updates run without a logo switch, as in earlier versions.'
+    Preserve = 'Adds /keeplogo so a custom boot logo applied by Dell is kept through the update. A model whose Dell updater has no /keeplogo option is skipped when the package is built.'
+    Restore  = 'Adds /DellLogo so the update replaces any custom boot logo with the Dell logo. A device already on the packaged BIOS version keeps its logo until it installs an update.'
+}
+
+function Get-DATDellBIOSLogoAction {
+    # The Dell BIOS logo action selected on the BIOS Security page: None, Preserve or Restore
+    $item = if ($null -ne $cmb_DellBIOSLogoAction) { $cmb_DellBIOSLogoAction.SelectedItem } else { $null }
+    if ($null -eq $item -or [string]::IsNullOrEmpty([string]$item.Tag)) { return 'None' }
+    return [string]$item.Tag
+}
+
+function Set-DATDellBIOSLogoAction ([string]$Action) {
+    foreach ($item in $cmb_DellBIOSLogoAction.Items) {
+        if ([string]$item.Tag -eq $Action) { $cmb_DellBIOSLogoAction.SelectedItem = $item; break }
+    }
+}
+
+# A saved value the tool cannot read (a hand-edited key or an imported .reg file) is shown as Do not
+# manage and reported, rather than carried into a build.
+$savedDellBIOSLogoAction = (Get-ItemProperty -Path $global:RegPath -Name 'DellBIOSLogoAction' -ErrorAction SilentlyContinue).DellBIOSLogoAction
+try {
+    Set-DATDellBIOSLogoAction -Action (ConvertTo-DATDellBiosLogoAction -Value ([string]$savedDellBIOSLogoAction))
+} catch {
+    Write-DATActivityLog "Saved Dell BIOS logo action '$savedDellBIOSLogoAction' is not valid -- reset to Do not manage" -Level Warn
+    Set-DATRegistryValue -Name 'DellBIOSLogoAction' -Value 'None' -Type String
+}
+$txt_DellBIOSLogoHint.Text = $script:DellBIOSLogoHints[(Get-DATDellBIOSLogoAction)]
+
+$cmb_DellBIOSLogoAction.Add_SelectionChanged({
+    $action = Get-DATDellBIOSLogoAction
+    $txt_DellBIOSLogoHint.Text = $script:DellBIOSLogoHints[$action]
+    Set-DATRegistryValue -Name 'DellBIOSLogoAction' -Value $action -Type String
+    Write-DATActivityLog "Dell BIOS logo action: $action" -Level Info
+})
+
 #endregion BIOS Security
 
 #region Maintenance Window
@@ -28836,7 +31356,16 @@ $btn_CheckUpdate.Add_Click({
 $script:btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
 $script:txt_UpdateProgress = $Window.FindName('txt_UpdateProgress')
 
-$script:btn_ApplyUpdate.Add_Click({
+function Start-DATSelfUpdate {
+    <#
+    .SYNOPSIS
+        Downloads and installs the latest release in the background.
+    .DESCRIPTION
+        Used by the startup prompt and the About page button. The startup prompt never opens the
+        About page, so a progress dialog covers the run and a failure is reported in a dialog. The
+        main window stays disabled meanwhile, so a build cannot start while the module files are
+        being replaced. Startup holds its model refresh for the same reason, and this runs it.
+    #>
     $script:btn_ApplyUpdate.IsEnabled = $false
     $btn_CheckUpdate.IsEnabled = $false
     $script:txt_UpdateProgress.Visibility = 'Visible'
@@ -29033,7 +31562,8 @@ $script:btn_ApplyUpdate.Add_Click({
                     Write-UpdateLog "Backup restore failed: $($_.Exception.Message)" -Level Error
                 }
             }
-            Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+            # An early failure has no temp folder yet, and Remove-Item would replace the real error
+            if ($tempDir) { Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
 
             return @{
                 Success   = $false
@@ -29079,6 +31609,11 @@ $script:btn_ApplyUpdate.Add_Click({
                 $script:txt_UpdateProgress.Text = $latestUpdateMsg
             }
 
+            # Give the window back before any result dialog opens over it
+            $Window.IsEnabled = $true
+            try { if ($script:updateProgressDialog) { $script:updateProgressDialog.Close() } } catch { }
+            $script:updateProgressDialog = $null
+
             try {
                 $updateResult = $script:updateJob.EndInvoke($script:updateAsyncResult)
                 if ($script:updateJob.Streams.Error.Count -gt 0) {
@@ -29102,15 +31637,15 @@ $script:btn_ApplyUpdate.Add_Click({
                         $Window.Close()
                     }
                 } else {
-                    Write-DATActivityLog "Update failed: $($updateResult.Error)" -Level Error
-                    $script:txt_UpdateProgress.Text = "Update failed: $($updateResult.Error)"
-                    $script:txt_UpdateProgress.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusError')
+                    throw $updateResult.Error
                 }
             } catch {
                 $errMsg = $_.Exception.Message
                 Write-DATActivityLog "Update failed: $errMsg" -Level Error
                 $script:txt_UpdateProgress.Text = "Update failed: $errMsg"
                 $script:txt_UpdateProgress.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusError')
+                Show-DATInfoDialog -Title 'Update Failed' -Type Error `
+                    -Message "The update could not be installed.`n`n$errMsg`n`nYou can try again from the About page." | Out-Null
             } finally {
                 $script:updateJob.Dispose()
                 $script:updateRunspace.Dispose()
@@ -29119,13 +31654,766 @@ $script:btn_ApplyUpdate.Add_Click({
                 $script:updateAsyncResult = $null
                 $script:btn_ApplyUpdate.IsEnabled = $true
                 $btn_CheckUpdate.IsEnabled = $true
+                if ($script:AutoRefreshPending -and -not $script:WindowClosing) {
+                    $script:AutoRefreshPending = $false
+                    Invoke-DATRefreshModelsClick
+                }
             }
         }
     })
+
+    $Window.IsEnabled = $false
+    try {
+        $script:updateProgressDialog = Show-DATProgressDialog -Title 'Installing Update' `
+            -Message 'Downloading and installing the update. This can take a few minutes.'
+    } catch {
+        # Only the dialog failed, so let the update carry on
+        Write-DATActivityLog "Could not show the update progress dialog: $($_.Exception.Message)" -Level Warn
+    }
     $script:updateTimer.Start()
-})
+}
+
+$script:btn_ApplyUpdate.Add_Click({ Start-DATSelfUpdate })
 
 #endregion Update Check
+
+#region Driver Pack Explorer
+
+# One background job at a time: listing the models for a selection, or reading a pack.
+# Script scope, because the timer and event handlers run after the functions here return.
+$script:DPXJob = @{ PS = $null; Runspace = $null; Async = $null; Mode = ''; Timer = $null; Stopping = $false; Request = $null; Queue = $null }
+# The grid's rows for the current read: drivers appear as they are read, not only at the end
+$script:DPXLive = @{ Rows = $null; View = $null; Seen = $null }
+$script:DPXReloadModels = $false
+$script:DPXModelsLoaded = $false
+$script:DPXModelRows = @()
+$script:DPXSelectedModel = $null
+$script:DPXSettingModelText = $false
+# Set while the page changes its own selections, so they do not each start a new list
+$script:DPXChangingSelection = $false
+# A ConfigMgr package to read once the package list arrives (Package Management > Explore Drivers)
+$script:DPXPendingPackageID = $null
+# A model to choose once the model list arrives (Model Selection > Explore Drivers)
+$script:DPXPendingModel = $null
+
+$script:cmb_DPXSource = $Window.FindName('cmb_DPXSource')
+$script:txt_DPXIntro = $Window.FindName('txt_DPXIntro')
+$script:lbl_DPXOS = $Window.FindName('lbl_DPXOS')
+$script:lbl_DPXArchitecture = $Window.FindName('lbl_DPXArchitecture')
+$script:cmb_DPXOEM = $Window.FindName('cmb_DPXOEM')
+$script:cmb_DPXOS = $Window.FindName('cmb_DPXOS')
+$script:cmb_DPXArchitecture = $Window.FindName('cmb_DPXArchitecture')
+$script:txt_DPXModel = $Window.FindName('txt_DPXModel')
+$script:popup_DPXModel = $Window.FindName('popup_DPXModel')
+$script:list_DPXModel = $Window.FindName('list_DPXModel')
+$script:panel_DPXSkeleton = $Window.FindName('panel_DPXSkeleton')
+$script:list_DPXSkeletonRows = $Window.FindName('list_DPXSkeletonRows')
+$script:txt_DPXSkeletonHint = $Window.FindName('txt_DPXSkeletonHint')
+$script:btn_DPXExplore = $Window.FindName('btn_DPXExplore')
+$script:btn_DPXStop = $Window.FindName('btn_DPXStop')
+$script:bar_DPXProgress = $Window.FindName('bar_DPXProgress')
+$script:txt_DPXStatus = $Window.FindName('txt_DPXStatus')
+$script:txt_DPXSourceNote = $Window.FindName('txt_DPXSourceNote')
+$script:grid_DPXDrivers = $Window.FindName('grid_DPXDrivers')
+$script:panel_DPXDetails = $Window.FindName('panel_DPXDetails')
+$script:list_DPXDetails = $Window.FindName('list_DPXDetails')
+$script:txt_DPXHardwareIds = $Window.FindName('txt_DPXHardwareIds')
+
+function Update-DATDriverPackExplorerControl {
+    $busy = $null -ne $script:DPXJob.PS
+    $reading = $busy -and $script:DPXJob.Mode -eq 'Read'
+    $script:cmb_DPXSource.IsEnabled = -not $reading
+    $script:cmb_DPXOEM.IsEnabled = -not $reading
+    $script:cmb_DPXOS.IsEnabled = -not $reading
+    $script:cmb_DPXArchitecture.IsEnabled = -not $reading
+    $script:txt_DPXModel.IsEnabled = -not $busy
+    $script:btn_DPXExplore.IsEnabled = (-not $busy) -and ($null -ne $script:DPXSelectedModel)
+    $script:btn_DPXStop.Visibility = if ($reading) { 'Visible' } else { 'Collapsed' }
+    $script:btn_DPXStop.IsEnabled = $reading -and -not $script:DPXJob.Stopping
+    $script:bar_DPXProgress.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+}
+
+function Get-DATDriverPackExplorerSource {
+    # Where the page reads from: the OEM catalog (download a pack) or Configuration Manager
+    if ("$($script:cmb_DPXSource.SelectedItem.Content)" -eq 'Configuration Manager') { return 'ConfigMgr' }
+    return 'Catalog'
+}
+
+function Update-DATDriverPackExplorerSourceLayout {
+    # A ConfigMgr package already names its OS and architecture, so those choices are hidden
+    $fromConfigMgr = (Get-DATDriverPackExplorerSource) -eq 'ConfigMgr'
+    $catalogOnly = if ($fromConfigMgr) { 'Collapsed' } else { 'Visible' }
+    foreach ($element in $script:cmb_DPXOS, $script:cmb_DPXArchitecture, $script:lbl_DPXOS, $script:lbl_DPXArchitecture) {
+        $element.Visibility = $catalogOnly
+    }
+    $script:txt_DPXIntro.Text = if ($fromConfigMgr) {
+        "Reads a driver package this tool created in Configuration Manager and lists the drivers inside. Only the package's INF files are taken out of its DriverPackage.wim on the source share, and the package is not changed."
+    } else {
+        "Downloads a model's driver pack, reads its INF files and lists the drivers inside. Nothing is packaged, and the downloaded files are removed afterwards."
+    }
+}
+
+function Update-DATDriverPackExplorerSourceNote {
+    if ((Get-DATDriverPackExplorerSource) -eq 'ConfigMgr') {
+        $script:txt_DPXSourceNote.Text = "Lists the production driver packages ('Drivers - ...') on the site in ConfigMgr Settings > Environment. HP packages built from Latest Drivers are grouped by SoftPaq."
+        $script:txt_DPXSourceNote.Visibility = 'Visible'
+        return
+    }
+    # The driver source is a Common Settings choice, so say what it means for this manufacturer
+    $oem = "$($script:cmb_DPXOEM.SelectedItem.Content)"
+    $source = (Get-ItemProperty -Path $global:RegPath -Name 'HPDriverPackSource' -ErrorAction SilentlyContinue).HPDriverPackSource
+    $note = switch ($oem) {
+        'HP' {
+            if ($source -eq 'SoftPaqs') { 'HP uses Latest Drivers in Common Settings, so drivers are grouped by SoftPaq. This needs HPCMSL.' }
+            else { 'HP uses the SCCM Driver Pack in Common Settings, which is a single SoftPaq, so drivers show in one list. Choose Latest Drivers there to group them by SoftPaq.' }
+        }
+        { $_ -in @('Dell', 'Lenovo') } {
+            if ($source -eq 'SoftPaqs') { "$oem uses Latest Drivers in Common Settings, so this reads the individual drivers a build would use." }
+            else { "$oem uses the SCCM Driver Pack in Common Settings." }
+        }
+        default { '' }
+    }
+    $script:txt_DPXSourceNote.Text = $note
+    $script:txt_DPXSourceNote.Visibility = if ($note) { 'Visible' } else { 'Collapsed' }
+}
+
+function Set-DATDriverPackExplorerSkeleton {
+    # The skeleton shows the shape of the table until there are drivers to fill it
+    param ([ValidateSet('Idle', 'Loading', 'Hidden')][string]$State)
+
+    $script:panel_DPXSkeleton.Tag = $State
+    $script:panel_DPXSkeleton.Visibility = if ($State -eq 'Hidden') { 'Collapsed' } else { 'Visible' }
+    $script:grid_DPXDrivers.Visibility = if ($State -eq 'Hidden') { 'Visible' } else { 'Collapsed' }
+    $script:txt_DPXSkeletonHint.Text = switch ($State) {
+        'Loading' { 'Reading the pack. Its drivers appear here as they are read.' }
+        'Idle'    {
+            if ((Get-DATDriverPackExplorerSource) -eq 'ConfigMgr') { 'Choose a driver package and click Read Pack to see the drivers in it.' }
+            else { 'Choose a model and click Read Pack to see the drivers in its pack.' }
+        }
+        default   { '' }
+    }
+}
+
+function Clear-DATDriverPackExplorerResult {
+    $script:grid_DPXDrivers.ItemsSource = $null
+    $script:DPXLive.Rows = $null
+    $script:DPXLive.View = $null
+    $script:DPXLive.Seen = $null
+    Show-DATDriverPackExplorerDetail -Driver $null
+    Set-DATDriverPackExplorerSkeleton -State 'Idle'
+}
+
+function Update-DATDriverPackExplorerGrid {
+    # Puts driver rows in the grid and returns how many were new. A read fills one view as it
+    # goes, and -Replace swaps in the finished read's list, so a sort chosen mid-read and the
+    # selected driver both carry over. An INF already shown is skipped, because the finished read
+    # sends every row again.
+    param ([object[]]$Rows, [switch]$Replace)
+
+    if ($null -eq $script:DPXLive.View) {
+        # ArrayList, because ListCollectionView needs a list and a single driver is not one by itself
+        $script:DPXLive.Rows = [System.Collections.ArrayList]::new()
+        $script:DPXLive.Seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $view = [System.Windows.Data.ListCollectionView]::new($script:DPXLive.Rows)
+        # Rows arrive in extraction order; sort them the way the finished list is sorted
+        foreach ($property in 'SoftPaq', 'Class', 'Name') {
+            $view.SortDescriptions.Add([System.ComponentModel.SortDescription]::new($property, [System.ComponentModel.ListSortDirection]::Ascending))
+        }
+        $script:DPXLive.View = $view
+        $script:grid_DPXDrivers.ItemsSource = $view
+    }
+
+    $selectedPath = if ($null -ne $script:grid_DPXDrivers.SelectedItem) { "$($script:grid_DPXDrivers.SelectedItem.RelativePath)" } else { '' }
+    if ($Replace) {
+        $script:DPXLive.Rows.Clear()
+        $script:DPXLive.Seen.Clear()
+    }
+    $added = 0
+    $hasSoftPaq = $false
+    foreach ($row in @($Rows)) {
+        if ($null -eq $row -or -not $script:DPXLive.Seen.Add("$($row.RelativePath)")) { continue }
+        [void]$script:DPXLive.Rows.Add($row)
+        $added++
+        if ($row.SoftPaq) { $hasSoftPaq = $true }
+    }
+    if ($added -eq 0 -and -not $Replace) { return 0 }
+
+    $view = $script:DPXLive.View
+    if ($hasSoftPaq -and $view.GroupDescriptions.Count -eq 0) {
+        $view.GroupDescriptions.Add([System.Windows.Data.PropertyGroupDescription]::new('SoftPaq'))
+    }
+    # One refresh per batch, rather than one per row
+    $view.Refresh()
+    if ($selectedPath) {
+        $match = @($script:DPXLive.Rows | Where-Object { $_.RelativePath -eq $selectedPath } | Select-Object -First 1)
+        if ($match.Count -gt 0 -and -not [object]::ReferenceEquals($script:grid_DPXDrivers.SelectedItem, $match[0])) {
+            $script:grid_DPXDrivers.SelectedItem = $match[0]
+        }
+    }
+    if ($script:DPXLive.Rows.Count -gt 0) { Set-DATDriverPackExplorerSkeleton -State 'Hidden' }
+    return $added
+}
+
+function Receive-DATDriverPackExplorerRow {
+    # Moves the rows a read has sent so far into the grid, and returns how many were new
+    param ($Queue)
+
+    if ($null -eq $Queue) { return 0 }
+    $batch = New-Object System.Collections.Generic.List[object]
+    $row = $null
+    while ($Queue.TryDequeue([ref]$row)) { $batch.Add($row) }
+    if ($batch.Count -eq 0) { return 0 }
+    return (Update-DATDriverPackExplorerGrid -Rows $batch.ToArray())
+}
+
+function Get-DATDriverPackExplorerShownCount {
+    if ($null -eq $script:DPXLive.Rows) { return 0 }
+    return $script:DPXLive.Rows.Count
+}
+
+function Set-DATDriverPackExplorerModelText {
+    # Sets the box without running a search, because the text did not come from the user
+    param ([AllowEmptyString()][string]$Text)
+
+    $script:DPXSettingModelText = $true
+    try {
+        $script:txt_DPXModel.Text = $Text
+        $script:txt_DPXModel.CaretIndex = $Text.Length
+    } finally {
+        $script:DPXSettingModelText = $false
+    }
+}
+
+function Update-DATDriverPackExplorerModelList {
+    param ([AllowEmptyString()][string]$Text = '')
+
+    $found = @(Find-DATDriverPackModel -Models $script:DPXModelRows -Search $Text)
+    $script:list_DPXModel.ItemsSource = $found
+    # With text typed, the closest match is ready for Enter
+    $script:list_DPXModel.SelectedIndex = if ($Text.Trim() -and $found.Count -gt 0) { 0 } else { -1 }
+    $script:popup_DPXModel.IsOpen = ($found.Count -gt 0) -and $script:txt_DPXModel.IsKeyboardFocusWithin
+    return $found.Count
+}
+
+function Select-DATDriverPackExplorerModel {
+    param ($Row)
+
+    $script:DPXSelectedModel = $Row
+    Set-DATDriverPackExplorerModelText -Text $Row.Model
+    $script:popup_DPXModel.IsOpen = $false
+    $baseboards = if ($Row.Baseboards) { " (baseboards $($Row.Baseboards))" } else { '' }
+    $script:txt_DPXStatus.Text = "$($Row.Model)$baseboards is ready to read."
+    Update-DATDriverPackExplorerControl
+}
+
+function Start-DATDriverPackExplorerJob {
+    param (
+        # Models: the catalog's models. Packages: the site's driver packages. Read: one pack or package.
+        [ValidateSet('Models', 'Packages', 'Read')][string]$Mode,
+        [hashtable]$Parameters
+    )
+
+    # A read sends driver rows here before it finishes, and the timer moves them into the grid
+    $script:DPXJob.Queue = $null
+    if ($Mode -eq 'Read') {
+        $script:DPXJob.Queue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+        $Parameters['RowSink'] = $script:DPXJob.Queue
+    }
+
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.Open()
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+        param ($CoreModulePath, $Mode, $Parameters)
+        Import-Module $CoreModulePath -Force -ErrorAction Stop -WarningAction SilentlyContinue
+        if ($Mode -eq 'Models') { return @(Get-DATDriverPackModel @Parameters) }
+        if ($Mode -eq 'Packages') { return @(Get-DATConfigMgrDriverPackage @Parameters) }
+        Invoke-DATDriverPackExplorer @Parameters
+    })
+    [void]$ps.AddArgument((Join-Path $global:ScriptDirectory 'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'))
+    [void]$ps.AddArgument($Mode)
+    [void]$ps.AddArgument($Parameters)
+
+    $script:DPXJob.Mode = $Mode
+    $script:DPXJob.Request = $Parameters
+    $script:DPXJob.Stopping = $false
+    $script:DPXJob.Runspace = $runspace
+    $script:DPXJob.PS = $ps
+    $script:DPXJob.Async = $ps.BeginInvoke()
+
+    if ($null -eq $script:DPXJob.Timer) {
+        $script:DPXJob.Timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $script:DPXJob.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
+        $script:DPXJob.Timer.Add_Tick({ Invoke-DATDriverPackExplorerTick })
+    }
+    $script:DPXJob.Timer.Start()
+    Update-DATDriverPackExplorerControl
+}
+
+function Stop-DATDriverPackExplorerJob {
+    if ($null -eq $script:DPXJob.PS -or $script:DPXJob.Stopping) { return }
+    $script:DPXJob.Stopping = $true
+    if ($script:DPXJob.Mode -eq 'Read') { $script:txt_DPXStatus.Text = 'Stopping...' }
+    [void]$script:DPXJob.PS.BeginStop($null, $null)
+    Update-DATDriverPackExplorerControl
+}
+
+function Request-DATDriverPackExplorerModel {
+    # A change during a model list is picked up when that list finishes
+    if ($script:DPXJob.PS) { $script:DPXReloadModels = $true; return }
+
+    $oem = "$($script:cmb_DPXOEM.SelectedItem.Content)"
+    $os = "$($script:cmb_DPXOS.SelectedItem.Content)"
+    $architecture = "$($script:cmb_DPXArchitecture.SelectedItem.Content)"
+    $fromConfigMgr = (Get-DATDriverPackExplorerSource) -eq 'ConfigMgr'
+    if (-not $oem -or (-not $fromConfigMgr -and (-not $os -or -not $architecture))) { return }
+
+    $script:DPXModelsLoaded = $true
+    $script:DPXModelRows = @()
+    $script:DPXSelectedModel = $null
+    Set-DATDriverPackExplorerModelText -Text ''
+    Clear-DATDriverPackExplorerResult
+    Update-DATDriverPackExplorerSourceNote
+    if ($fromConfigMgr) {
+        $script:txt_DPXStatus.Text = "Finding $oem driver packages in Configuration Manager..."
+        Start-DATDriverPackExplorerJob -Mode 'Packages' -Parameters @{ OEM = $oem }
+    } else {
+        $script:txt_DPXStatus.Text = "Finding $oem models for $os $architecture..."
+        Start-DATDriverPackExplorerJob -Mode 'Models' -Parameters @{ OEM = $oem; OS = $os; Architecture = $architecture }
+    }
+}
+
+function Show-DATDriverPackExplorerModel {
+    param ([object[]]$Models, [string]$Mode = 'Models')
+
+    $script:DPXModelRows = @($Models)
+    $request = $script:DPXJob.Request
+    $count = @($Models).Count
+    $script:txt_DPXStatus.Text = if ($Mode -eq 'Packages') {
+        if ($count -gt 0) { "$count $($request.OEM) driver package$(if ($count -ne 1) { 's' }) in Configuration Manager. Type a model or baseboard to find one." }
+        else { "Configuration Manager has no $($request.OEM) production driver packages ('Drivers - ...')." }
+    } elseif ($count -gt 0) { "$count $($request.OEM) models have a pack for $($request.OS) $($request.Architecture). Type a model or baseboard to find one." }
+    else { "No $($request.OEM) models have a pack for $($request.OS) $($request.Architecture)." }
+}
+
+function Show-DATDriverPackExplorerResult {
+    param ($Result)
+
+    # The finished list replaces the rows shown during the read: it is complete and sorted
+    $null = Update-DATDriverPackExplorerGrid -Rows @($Result.Drivers) -Replace
+    Set-DATDriverPackExplorerSkeleton -State 'Hidden'
+
+    $version = if ($Result.PackageVersion) { ", version $($Result.PackageVersion)" } else { '' }
+    $count = if ($Result.DriverCount -eq 1) { '1 driver' } else { "$($Result.DriverCount) drivers" }
+    if ($Result.PackageID) {
+        $script:txt_DPXStatus.Text = "$count in $($Result.PackageName) ($($Result.PackageID)$version). Select a driver for its details."
+        Write-DATActivityLog "Driver Pack Explorer: read $count from package $($Result.PackageID) ($($Result.PackageName))" -Level Success
+        return
+    }
+    $script:txt_DPXStatus.Text = "$count in the $($Result.OEM) $($Result.Model) pack ($($Result.Source)$version). Select a driver for its details."
+    Write-DATActivityLog "Driver Pack Explorer: read $count from the $($Result.OEM) $($Result.Model) pack" -Level Success
+}
+
+function Invoke-DATDriverPackExplorerTick {
+    $job = $script:DPXJob
+    if ($null -eq $job.PS) { $job.Timer.Stop(); return }
+
+    if ($job.Mode -eq 'Read') {
+        $null = Receive-DATDriverPackExplorerRow -Queue $job.Queue
+        if (-not $job.Stopping) {
+            $message = (Get-ItemProperty -Path $global:RegPath -Name 'RunningMessage' -ErrorAction SilentlyContinue).RunningMessage
+            $shown = Get-DATDriverPackExplorerShownCount
+            # Downloads and reading overlap, so once drivers are listed the line says so, whatever
+            # the current step is
+            $soFar = if ($shown -eq 1) { '1 driver read so far' } else { "$shown drivers read so far" }
+            if (-not [string]::IsNullOrEmpty($message)) {
+                $script:txt_DPXStatus.Text = if ($shown -gt 0) { "$message ($soFar)" } else { $message }
+            } elseif ($shown -gt 0) {
+                $script:txt_DPXStatus.Text = "Reading the INF files ($soFar)..."
+            }
+        }
+    }
+    if (-not $job.Async.IsCompleted) { return }
+    $job.Timer.Stop()
+
+    $mode = $job.Mode
+    $stopped = $job.Stopping
+    $result = $null
+    $failure = ''
+    try {
+        $result = @($job.PS.EndInvoke($job.Async))
+    } catch {
+        $failure = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+    }
+    $request = $job.Request
+    $queue = $job.Queue
+    try { $job.PS.Dispose() } catch { }
+    try { $job.Runspace.Dispose() } catch { }
+    $job.PS = $null
+    $job.Runspace = $null
+    $job.Async = $null
+    $job.Queue = $null
+    $job.Stopping = $false
+
+    if ($script:WindowClosing) { return }
+
+    # A read that did not finish keeps the drivers it had already listed, and says so
+    $partial = ''
+    if ($mode -eq 'Read' -and ($stopped -or $failure)) {
+        $null = Receive-DATDriverPackExplorerRow -Queue $queue
+        $shown = Get-DATDriverPackExplorerShownCount
+        if ($shown -gt 0) {
+            $listed = if ($shown -eq 1) { 'the 1 driver' } else { "the $shown drivers" }
+            $partial = " Showing $listed read before then; the rest of the pack was not read."
+        }
+    }
+
+    if ($stopped) {
+        $script:txt_DPXStatus.Text = "Stopped.$partial"
+        if (-not $partial) { Set-DATDriverPackExplorerSkeleton -State 'Idle' }
+    } elseif ($failure) {
+        Write-DATActivityLog "Driver Pack Explorer failed: $failure" -Level Error
+        $script:txt_DPXStatus.Text = "Failed: $failure$partial"
+        if (-not $partial) { Set-DATDriverPackExplorerSkeleton -State 'Idle' }
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Error -Message $failure | Out-Null
+    } elseif ($mode -eq 'Models' -or $mode -eq 'Packages') {
+        $job.Request = $request
+        Show-DATDriverPackExplorerModel -Models @($result | Where-Object { $null -ne $_ }) -Mode $mode
+    } else {
+        Show-DATDriverPackExplorerResult -Result ($result | Select-Object -Last 1)
+    }
+    Update-DATDriverPackExplorerControl
+
+    # Package Management > Explore Drivers: read that package once the list holding it is here.
+    # A list that failed, or one about to be replaced, leaves the package for the next list.
+    if ($script:DPXPendingPackageID -and -not $script:DPXReloadModels) {
+        $pendingId = $script:DPXPendingPackageID
+        if ($mode -eq 'Packages' -and -not $failure -and -not $stopped) {
+            $script:DPXPendingPackageID = $null
+            $pendingRow = @($script:DPXModelRows | Where-Object { $_.PackageID -eq $pendingId }) | Select-Object -First 1
+            if ($pendingRow) {
+                Select-DATDriverPackExplorerModel -Row $pendingRow
+                Start-DATDriverPackExplorerRead
+            } else {
+                $script:txt_DPXStatus.Text = "Package $pendingId is not in the list of production driver packages for $($request.OEM)."
+            }
+        } elseif ($failure -or $stopped) {
+            $script:DPXPendingPackageID = $null
+        }
+    }
+
+    # Model Selection > Explore Drivers: choose that model once the list holding it is here, and
+    # leave the read to the user
+    if ($script:DPXPendingModel -and -not $script:DPXReloadModels) {
+        $pendingModel = $script:DPXPendingModel
+        if ($mode -eq 'Models' -and -not $failure -and -not $stopped) {
+            $script:DPXPendingModel = $null
+            $pendingRow = Find-DATDriverPackExplorerPendingModel -Rows $script:DPXModelRows -Model $pendingModel.Model -Baseboards $pendingModel.Baseboards
+            if ($pendingRow) {
+                Select-DATDriverPackExplorerModel -Row $pendingRow
+            } else {
+                $script:txt_DPXStatus.Text = "The catalog has no $($request.OEM) pack named $($pendingModel.Model) for $($request.OS) $($request.Architecture). Type a model or baseboard to look for it under another name."
+            }
+        } elseif ($failure -or $stopped) {
+            $script:DPXPendingModel = $null
+        }
+    }
+
+    if ($script:DPXReloadModels) {
+        $script:DPXReloadModels = $false
+        Request-DATDriverPackExplorerModel
+    }
+}
+
+function Show-DATDriverPackExplorerDetail {
+    param ($Driver)
+
+    if ($null -eq $Driver) {
+        # The fields a selected driver fills in, so the panel keeps its shape
+        $placeholders = @(
+            @('Driver', 170), @('INF file', 90), @('Class', 60), @('Class GUID', 170), @('Vendor', 120), @('Manufacturer', 140),
+            @('Version', 90), @('Release date', 72), @('Architectures', 50), @('Catalog file', 100), @('Path in pack', 170), @('Devices', 80)
+        )
+        $script:list_DPXDetails.ItemsSource = @(foreach ($field in $placeholders) {
+            [pscustomobject]@{ Label = $field[0]; Value = ''; GhostWidth = "$($field[1])"; Ghost = 'Visible'; Real = 'Collapsed' }
+        })
+        $script:txt_DPXHardwareIds.Text = ''
+        return
+    }
+    # A graphics or network INF can list hundreds of devices, and the IDs have their own box
+    $deviceNames = @($Driver.DeviceNames)
+    $devices = if ($deviceNames.Count -gt 3) { "$($deviceNames.Count) devices" } else { $deviceNames -join '; ' }
+    $fields = @(
+        @('Driver', $Driver.Name), @('INF file', $Driver.InfName), @('Class', $Driver.Class), @('Class GUID', $Driver.ClassGuid),
+        @('Vendor', $Driver.Vendor), @('Manufacturer', $Driver.Manufacturer), @('Version', $Driver.Version), @('Release date', $Driver.ReleaseDate),
+        @('Architectures', $Driver.Architectures), @('Catalog file', $Driver.CatalogFile), @('Path in pack', $Driver.RelativePath),
+        @('Devices', $devices), @('SoftPaq', $Driver.SoftPaqId), @('SoftPaq name', $Driver.SoftPaqName),
+        @('SoftPaq version', $Driver.SoftPaqVersion), @('SoftPaq category', $Driver.SoftPaqCategory), @('SoftPaq released', $Driver.SoftPaqReleaseDate),
+        @('Read error', $Driver.ReadError)
+    )
+    $items = foreach ($field in $fields) {
+        if (-not [string]::IsNullOrEmpty("$($field[1])")) {
+            [pscustomobject]@{ Label = $field[0]; Value = "$($field[1])"; GhostWidth = '0'; Ghost = 'Collapsed'; Real = 'Visible' }
+        }
+    }
+    $script:list_DPXDetails.ItemsSource = @($items)
+    $script:txt_DPXHardwareIds.Text = @($Driver.HardwareIds) -join [Environment]::NewLine
+}
+
+function Start-DATDriverPackExplorerRead {
+    # Reads the chosen model's pack, or the chosen ConfigMgr package
+    if ($script:DPXJob.PS) { return }
+    $eulaCheck = (Get-ItemProperty -Path $global:RegPath -Name 'EULAAccepted' -ErrorAction SilentlyContinue).EULAAccepted
+    if ($eulaCheck -ne 'True') {
+        Set-DATActiveView -ViewName 'view_About' -NavButtonName 'nav_About'
+        $txt_EulaWarning.Visibility = 'Visible'
+        Write-DATActivityLog 'Driver Pack Explorer blocked -- EULA not yet accepted' -Level Warn
+        return
+    }
+    if ($script:BuildPS -and $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted) {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A build is running. Wait for it to finish before reading a driver pack.' | Out-Null
+        return
+    }
+    $row = $script:DPXSelectedModel
+    if ($null -eq $row) { return }
+
+    Clear-DATDriverPackExplorerResult
+    Set-DATDriverPackExplorerSkeleton -State 'Loading'
+    if ($row.PackageID) {
+        $script:txt_DPXStatus.Text = "Reading $($row.Name) ($($row.PackageID)) from Configuration Manager..."
+        Write-DATActivityLog "Driver Pack Explorer: reading package $($row.PackageID) ($($row.Name))" -Level Info
+        Start-DATDriverPackExplorerJob -Mode 'Read' -Parameters @{ PackageID = $row.PackageID }
+        return
+    }
+    $script:txt_DPXStatus.Text = "Downloading the $($row.OEM) $($row.Model) driver pack..."
+    Write-DATActivityLog "Driver Pack Explorer: reading the $($row.OEM) $($row.Model) pack" -Level Info
+    Start-DATDriverPackExplorerJob -Mode 'Read' -Parameters @{
+        OEM          = $row.OEM
+        Model        = $row.Model
+        OS           = "$($script:cmb_DPXOS.SelectedItem.Content)"
+        Architecture = "$($script:cmb_DPXArchitecture.SelectedItem.Content)"
+        SystemSKU    = $row.Baseboards
+    }
+}
+
+function Open-DATDriverPackExplorerPackage {
+    # Package Management > Explore Drivers: shows the explorer, switched to Configuration Manager
+    # and that package's manufacturer, and reads the package once the package list has loaded
+    param (
+        [Parameter(Mandatory)][string]$PackageID,
+        [AllowEmptyString()][string]$OEM = ''
+    )
+
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, then try again.' | Out-Null
+        return
+    }
+
+    $script:DPXChangingSelection = $true
+    try {
+        $oemItem = @($script:cmb_DPXOEM.Items | Where-Object { "$($_.Content)" -eq $OEM }) | Select-Object -First 1
+        if ($oemItem) { $script:cmb_DPXOEM.SelectedItem = $oemItem }
+        $sourceItem = @($script:cmb_DPXSource.Items | Where-Object { "$($_.Content)" -eq 'Configuration Manager' }) | Select-Object -First 1
+        if ($sourceItem) { $script:cmb_DPXSource.SelectedItem = $sourceItem }
+    } finally {
+        $script:DPXChangingSelection = $false
+    }
+    Update-DATDriverPackExplorerSourceLayout
+    Set-DATActiveView -ViewName 'view_DriverPackExplorer' -NavButtonName 'nav_DriverPackExplorer'
+    $script:DPXPendingModel = $null
+    $script:DPXPendingPackageID = $PackageID
+    # A list already running is replaced when it finishes, and the package is read after that
+    Request-DATDriverPackExplorerModel
+}
+
+function Find-DATDriverPackExplorerComboItem {
+    # The item with this text, or failing that the first that starts with it, so "Windows 11"
+    # (a Dell row that covers every build) finds the newest Windows 11 build
+    param ($ComboBox, [AllowEmptyString()][string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $items = @($ComboBox.Items)
+    $match = @($items | Where-Object { "$($_.Content)" -ieq $Text.Trim() })
+    if ($match.Count -eq 0) {
+        $match = @($items | Where-Object { "$($_.Content)".StartsWith("$($Text.Trim()) ", [System.StringComparison]::OrdinalIgnoreCase) })
+    }
+    if ($match.Count -gt 0) { return $match[0] }
+    return $null
+}
+
+function Find-DATDriverPackExplorerPendingModel {
+    # The explorer's row for a model chosen on another page: the same name, narrowed by baseboard
+    # when the catalog lists that name more than once. Failing a name, a baseboard only one row has.
+    param (
+        [AllowEmptyCollection()][object[]]$Rows = @(),
+        [AllowEmptyString()][string]$Model = '',
+        [AllowEmptyString()][string]$Baseboards = ''
+    )
+
+    $boards = @("$Baseboards" -split '[,;\s]+' | Where-Object { $_ })
+    $sharesBoard = {
+        param ($Row)
+        @(@("$($Row.Baseboards)" -split '[,;\s]+') | Where-Object { $_ -and $boards -contains $_ }).Count -gt 0
+    }
+    $named = @($Rows | Where-Object { $null -ne $_ -and $Model -and "$($_.Model)" -ieq $Model.Trim() })
+    if ($named.Count -eq 1) { return $named[0] }
+    if ($named.Count -gt 1) {
+        $namedWithBoard = @($named | Where-Object { & $sharesBoard $_ })
+        if ($namedWithBoard.Count -gt 0) { return $namedWithBoard[0] }
+        return $named[0]
+    }
+    if ($boards.Count -eq 0) { return $null }
+    # Several models can share a baseboard, so only an unambiguous one is chosen
+    $withBoard = @($Rows | Where-Object { $null -ne $_ -and (& $sharesBoard $_) })
+    if ($withBoard.Count -eq 1) { return $withBoard[0] }
+    return $null
+}
+
+function Open-DATDriverPackExplorerModel {
+    # Model Selection > Explore Drivers: shows the explorer on the OEM catalog with that model's
+    # manufacturer, OS and architecture, and chooses the model once the model list has loaded. It
+    # leaves the read to the user, because a pack can be several gigabytes.
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$OS = '',
+        [AllowEmptyString()][string]$Architecture = '',
+        [AllowEmptyString()][string]$Baseboards = ''
+    )
+
+    if ($script:DPXJob.PS -and $script:DPXJob.Mode -eq 'Read') {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message 'A driver pack is being read. Wait for it to finish, or stop it on the Driver Pack Explorer page, then try again.' | Out-Null
+        return
+    }
+    $oemItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXOEM -Text $OEM
+    if ($null -eq $oemItem) {
+        Show-DATInfoDialog -Title 'Driver Pack Explorer' -Type Warning -Message "Driver Pack Explorer does not list $OEM models." | Out-Null
+        return
+    }
+    $sourceItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXSource -Text 'OEM catalog'
+    $osItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXOS -Text $OS
+    $architectureItem = Find-DATDriverPackExplorerComboItem -ComboBox $script:cmb_DPXArchitecture -Text $Architecture
+
+    $script:DPXChangingSelection = $true
+    try {
+        if ($sourceItem) { $script:cmb_DPXSource.SelectedItem = $sourceItem }
+        $script:cmb_DPXOEM.SelectedItem = $oemItem
+        if ($osItem) { $script:cmb_DPXOS.SelectedItem = $osItem }
+        if ($architectureItem) { $script:cmb_DPXArchitecture.SelectedItem = $architectureItem }
+    } finally {
+        $script:DPXChangingSelection = $false
+    }
+    Update-DATDriverPackExplorerSourceLayout
+    Set-DATActiveView -ViewName 'view_DriverPackExplorer' -NavButtonName 'nav_DriverPackExplorer'
+    $script:DPXPendingPackageID = $null
+    $script:DPXPendingModel = @{ Model = $Model; Baseboards = $Baseboards }
+    # A list already running is replaced when it finishes, and the model is chosen after that
+    Request-DATDriverPackExplorerModel
+}
+
+$script:btn_DPXExplore.Add_Click({ Start-DATDriverPackExplorerRead })
+$script:btn_DPXStop.Add_Click({ Stop-DATDriverPackExplorerJob })
+
+$script:txt_DPXModel.Add_TextChanged({
+    if ($script:DPXSettingModelText) { return }
+
+    $script:DPXSelectedModel = $null
+    $text = $script:txt_DPXModel.Text
+    $exact = @(Find-DATDriverPackModel -Models $script:DPXModelRows -Search $text -Exact)
+    if ($exact.Count -eq 1) {
+        # A whole baseboard or model name identifies one model, so show its full name
+        Select-DATDriverPackExplorerModel -Row $exact[0]
+        return
+    }
+    $found = Update-DATDriverPackExplorerModelList -Text $text
+    if ($text.Trim() -and $found -eq 0) { $script:txt_DPXStatus.Text = "No model or baseboard matches '$($text.Trim())'." }
+    Update-DATDriverPackExplorerControl
+})
+
+$script:txt_DPXModel.Add_GotKeyboardFocus({
+    # With a model already chosen, offer the whole list rather than that one model
+    $listText = if ($script:DPXSelectedModel) { '' } else { $script:txt_DPXModel.Text }
+    $null = Update-DATDriverPackExplorerModelList -Text $listText
+})
+
+$script:txt_DPXModel.Add_PreviewMouseLeftButtonDown({
+    # The first click selects the name, so typing replaces it
+    if (-not $script:txt_DPXModel.IsKeyboardFocusWithin) {
+        $null = $script:txt_DPXModel.Focus()
+        $script:txt_DPXModel.SelectAll()
+        $_.Handled = $true
+    } elseif (-not $script:popup_DPXModel.IsOpen) {
+        $listText = if ($script:DPXSelectedModel) { '' } else { $script:txt_DPXModel.Text }
+        $null = Update-DATDriverPackExplorerModelList -Text $listText
+    }
+})
+
+$script:txt_DPXModel.Add_PreviewKeyDown({
+    $key = "$($_.Key)"
+    $list = $script:list_DPXModel
+    if ($key -eq 'Down' -or $key -eq 'Up') {
+        if (-not $script:popup_DPXModel.IsOpen) { $null = Update-DATDriverPackExplorerModelList -Text $script:txt_DPXModel.Text }
+        if ($list.Items.Count -gt 0) {
+            $step = if ($key -eq 'Down') { 1 } else { -1 }
+            $list.SelectedIndex = [Math]::Max(0, [Math]::Min($list.SelectedIndex + $step, $list.Items.Count - 1))
+            $list.ScrollIntoView($list.SelectedItem)
+        }
+        $_.Handled = $true
+    } elseif ($key -eq 'Return') {
+        # Key.Enter and Key.Return are one value, and it names itself Return
+        if ($script:popup_DPXModel.IsOpen -and $null -ne $list.SelectedItem) {
+            Select-DATDriverPackExplorerModel -Row $list.SelectedItem
+            $_.Handled = $true
+        }
+    } elseif ($key -eq 'Tab') {
+        if ($script:popup_DPXModel.IsOpen -and $null -ne $list.SelectedItem) { Select-DATDriverPackExplorerModel -Row $list.SelectedItem }
+    } elseif ($key -eq 'Escape') {
+        if ($script:popup_DPXModel.IsOpen) {
+            $script:popup_DPXModel.IsOpen = $false
+            $_.Handled = $true
+        }
+    }
+})
+
+$script:list_DPXModel.Add_PreviewMouseLeftButtonUp({
+    # Only a click on a row chooses it, not a click on the scroll bar
+    $node = $_.OriginalSource
+    while ($node -is [System.Windows.DependencyObject] -and $node -isnot [System.Windows.Controls.ListBoxItem]) {
+        $node = try { [System.Windows.Media.VisualTreeHelper]::GetParent($node) } catch { $null }
+    }
+    if ($node -is [System.Windows.Controls.ListBoxItem]) { Select-DATDriverPackExplorerModel -Row $node.Content }
+})
+
+$script:cmb_DPXSource.Add_SelectionChanged({
+    if ($script:DPXChangingSelection) { return }
+    Update-DATDriverPackExplorerSourceLayout
+    if ($script:DPXModelsLoaded) { Request-DATDriverPackExplorerModel } else { Update-DATDriverPackExplorerSourceNote }
+})
+$script:cmb_DPXOEM.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:cmb_DPXOS.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:cmb_DPXArchitecture.Add_SelectionChanged({ if ($script:DPXModelsLoaded -and -not $script:DPXChangingSelection) { Request-DATDriverPackExplorerModel } })
+$script:grid_DPXDrivers.Add_SelectionChanged({ Show-DATDriverPackExplorerDetail -Driver $script:grid_DPXDrivers.SelectedItem })
+$Window.FindName('nav_DriverPackExplorer').Add_Click({
+    # The catalog is read only when the page is first opened, not at every start
+    if (-not $script:DPXModelsLoaded) { Request-DATDriverPackExplorerModel }
+    else { Update-DATDriverPackExplorerSourceNote }
+})
+
+# The page shows the shape of its results before anything has been read. The widths are text
+# because WPF cannot convert a PowerShell number to a width, and the bars would not draw.
+$script:list_DPXSkeletonRows.ItemsSource = @(
+    [pscustomobject]@{ Driver = '240'; Class = '50'; Vendor = '120'; Version = '90'; Inf = '90' }
+    [pscustomobject]@{ Driver = '190'; Class = '70'; Vendor = '90'; Version = '80'; Inf = '110' }
+    [pscustomobject]@{ Driver = '260'; Class = '40'; Vendor = '130'; Version = '100'; Inf = '80' }
+    [pscustomobject]@{ Driver = '170'; Class = '60'; Vendor = '100'; Version = '70'; Inf = '100' }
+    [pscustomobject]@{ Driver = '220'; Class = '50'; Vendor = '110'; Version = '90'; Inf = '90' }
+    [pscustomobject]@{ Driver = '200'; Class = '70'; Vendor = '90'; Version = '80'; Inf = '110' }
+)
+Update-DATDriverPackExplorerSourceLayout
+Clear-DATDriverPackExplorerResult
+
+#endregion Driver Pack Explorer
 
 #region Support This Project
 
@@ -30354,6 +33642,16 @@ try {
             Write-Host "Enabled (Default)" -ForegroundColor Green
         }
 
+        # Restore Desktop Shortcut location
+        Write-Host "  Shortcut      : " -NoNewline -ForegroundColor DarkGray
+        if ($savedConfig.DesktopShortcutCurrentUserOnly -eq 1) {
+            $chk_ShortcutCurrentUserOnly.IsChecked = $true
+            Write-Host "Current user's desktop" -ForegroundColor White
+        } else {
+            $chk_ShortcutCurrentUserOnly.IsChecked = $false
+            Write-Host "Public desktop (Default)" -ForegroundColor Green
+        }
+
         # Restore Download Only extract content behaviour
         Write-Host "  DL Extract    : " -NoNewline -ForegroundColor DarkGray
         if ($null -ne $savedConfig.DownloadOnlyExtractContent -and $savedConfig.DownloadOnlyExtractContent -eq 0) {
@@ -30382,6 +33680,16 @@ try {
             $txt_TeamsCustomText.Text = $savedConfig.TeamsCustomText
             Write-Host "  Teams Header  : " -NoNewline -ForegroundColor DarkGray
             Write-Host $savedConfig.TeamsCustomText -ForegroundColor White
+        }
+
+        # Restore Security & Scanning (Defender scan and CVE check)
+        try {
+            Update-DATSecuritySettingsPage
+            $securitySaved = Get-DATSecuritySettings -SavedOnly
+            Write-Host "  Security      : " -NoNewline -ForegroundColor DarkGray
+            Write-Host "Defender scan $(if ($securitySaved.DefenderScanEnabled) { 'on' } else { 'off' }), CVE check $(if ($securitySaved.CveCheckEnabled) { "on (hold from $($securitySaved.CveHoldSeverity))" } else { 'off' })" -ForegroundColor White
+        } catch {
+            Write-DATActivityLog "Security settings could not be loaded: $($_.Exception.Message)" -Level Warn
         }
 
         # Restore OEM selections
@@ -30866,7 +34174,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.3.2"
+$script:versionString = "v10.5.0"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -31044,6 +34352,7 @@ try { Update-DATCreateWinOnlyBanner } catch { }
 $script:WindowClosing = $false
 $Window.Add_Closing({
     $script:WindowClosing = $true
+    try { Stop-DATDriverPackExplorerJob } catch { }
 
     # Persist current selections to registry on exit
     try {
@@ -31061,6 +34370,7 @@ $Window.Add_Closing({
     if ($script:CustomBuildTimer) { try { $script:CustomBuildTimer.Stop() } catch { } }
     if ($script:RefreshTimer) { try { $script:RefreshTimer.Stop() } catch { } }
     if ($script:hpcmslInstallTimer) { try { $script:hpcmslInstallTimer.Stop() } catch { } }
+    if ($script:SecurityRefresh.Timer) { try { $script:SecurityRefresh.Timer.Stop() } catch { } }
 
     # ── Exit Feedback Modal ──
     # Show a quick feedback prompt before shutdown (thumbs up / thumbs down / close)
@@ -31290,6 +34600,7 @@ $Window.Add_Closing({
             $nfTitle.HorizontalAlignment = 'Center'
             $nfTitle.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
             $nfPanel.Children.Add($nfTitle) | Out-Null
+            $nfPanel.Children.Add((New-DATGitHubIssuePrompt -Theme $theme)) | Out-Null
 
             # Subtitle
             $nfSubtitle = [System.Windows.Controls.TextBlock]::new()
@@ -31847,6 +35158,13 @@ $Window.Add_Closing({
 # Show the window
 # If EULA not yet accepted, navigate to About page on first render so the user sees it immediately
 $eulaAtStartup = (Get-ItemProperty -Path $global:RegPath -Name "EULAAccepted" -ErrorAction SilentlyContinue).EULAAccepted
+# A machine that has never accepted the EULA is new to the tool: record the version it started
+# on. Where the EULA was accepted earlier, the first version is unknown and stays unset
+# (Test-DATBugNoticeApplies relies on both).
+if ($eulaAtStartup -ne 'True' -and
+    -not (Get-ItemProperty -Path $global:RegPath -Name 'FirstRunVersion' -ErrorAction SilentlyContinue).FirstRunVersion) {
+    try { Set-DATRegistryValue -Name 'FirstRunVersion' -Value ([string]$global:ScriptRelease) -Type String } catch { }
+}
 $Window.Add_ContentRendered({
     if ($eulaAtStartup -ne "True") {
         Set-DATActiveView -ViewName 'view_About' -NavButtonName 'nav_About'
@@ -31854,9 +35172,9 @@ $Window.Add_ContentRendered({
         Write-DATActivityLog "EULA not accepted -- navigated to About page on startup" -Level Warn
     }
 
-    # One-time Bug Notice modal (Intune BIOS update fixes in 10.1.9)
+    # One-time Bug Notice modal (Intune BIOS update fixes in 10.1.9), for upgraded machines only
     try {
-        Show-DATBugNoticeModal
+        Show-DATBugNoticeModal -EulaAcceptedAtStartup $eulaAtStartup
     } catch {
         Write-DATActivityLog "Bug notice modal failed to display: $($_.Exception.Message)" -Level Warn
     }
@@ -32142,24 +35460,34 @@ $Window.Add_ContentRendered({
         $startupUpdateInfo = Get-DATAvailableUpdate
         if ($startupUpdateInfo -and -not $startupUpdateInfo.Error -and $startupUpdateInfo.UpdateAvailable) {
             Write-DATActivityLog "Update available: v$($startupUpdateInfo.LatestVersion) (current: $($global:ScriptRelease.ToString(3)))" -Level Info
+            # Ready the About page first: a failed update is retried from there, and Later can still install from it
+            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($startupUpdateInfo.LatestVersion)"
+            $script:btn_ApplyUpdate.Visibility = 'Visible'
             $updateConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to go to the About page to download and install the update?" `
-                -Type Info -ConfirmLabel 'View Update' -CancelLabel 'Later'
-            if ($updateConfirm) {
-                Set-DATActiveView -ViewName 'view_About' -NavButtonName 'nav_About'
-                $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($startupUpdateInfo.LatestVersion)"
-                $btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
-                $btn_ApplyUpdate.Visibility = 'Visible'
-            }
+                -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to update now? You will be asked to restart when it finishes." `
+                -Type Info -ConfirmLabel 'Update Now' -CancelLabel 'Later'
+            if ($updateConfirm) { Start-DATSelfUpdate }
         }
     } catch {
         Write-DATActivityLog "Startup update check failed: $($_.Exception.Message)" -Level Warn
     }
 
-    # Trigger auto-refresh now that the main window is visible
-    if ($script:AutoRefreshPending) {
+    # Trigger auto-refresh now that the main window is visible. An update replaces the module
+    # files a refresh loads, so Start-DATSelfUpdate runs the refresh itself when it finishes.
+    if ($script:AutoRefreshPending -and -not $script:updateJob) {
         $script:AutoRefreshPending = $false
         Invoke-DATRefreshModelsClick
+    }
+
+    # Bring the vulnerability advisory data up to date in the background while the CVE check is on:
+    # anything older than the 24-hour cache is downloaded. Skipped while an update installs, since it
+    # replaces the module the refresh loads; the next launch, or the next build, refreshes it instead.
+    if (-not $script:updateJob) {
+        try {
+            if ((Get-DATSecuritySettings -SavedOnly).CveCheckEnabled) { Start-DATSecurityAdvisoryRefresh }
+        } catch {
+            Write-DATActivityLog "Advisory data refresh at launch could not start: $($_.Exception.Message)" -Level Warn
+        }
     }
 })
 
@@ -32210,6 +35538,47 @@ $script:WhatsNewFeatures = @(
     # 10.3.2: the testimonial button in the title bar, and Check for Update on the HPCMSL card
     [pscustomobject]@{ Id = 'testimonials-10.3.2';              Dot = '';                       Parent = '';                   Pill = 'pill_Testimonial';                Zone = 'zone_Testimonial';                Controls = @('btn_Testimonial') }
     [pscustomobject]@{ Id = 'hpcmsl-update-check-10.3.2';       Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_HpcmslUpdateCheck';          Zone = 'zone_HpcmslUpdateCheck';          Controls = @('btn_CheckHpcmslUpdate') }
+    # 10.3.3: the HPCMSL card reports a copy the elevated tool will not load, and Install Module
+    # puts one where it will (S32)
+    [pscustomobject]@{ Id = 'hpcmsl-trust-10.3.3';              Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_HpcmslTrust';                Zone = 'zone_HpcmslTrust';                Controls = @('btn_InstallHpcmsl') }
+    # 10.3.4: Code Signing moved from Intune Package Options to Common Settings, and covers the
+    # ConfigMgr Application scripts too
+    [pscustomobject]@{ Id = 'code-signing-common-10.3.4';       Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_CodeSigning';                Zone = 'zone_CodeSigning';                Controls = @('chk_CodeSigning', 'btn_BrowseCodeSigningCert') }
+    # 10.3.4: the Custom Driver Pack identity field fills Dell and Surface from the system SKU (#979)
+    [pscustomobject]@{ Id = 'custom-pack-sku-10.3.4';           Dot = 'dot_CustomDriverPack';   Parent = '';                   Pill = 'pill_CustomBaseboardSku';         Zone = 'zone_CustomBaseboardSku';         Controls = @('txt_CustomBaseBoard', 'btn_CustomRefreshWMI') }
+    # 10.3.4: the desktop shortcut can go on the running user's desktop instead of the Public one
+    [pscustomobject]@{ Id = 'shortcut-location-10.3.4';         Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_ShortcutLocation';           Zone = 'zone_ShortcutLocation';           Controls = @('chk_ShortcutCurrentUserOnly') }
+    # 10.3.7: Dell BIOS packages can keep a custom boot logo or restore the Dell logo (#990)
+    [pscustomobject]@{ Id = 'dell-bios-logo-10.3.7';            Dot = 'dot_BIOSSecurity';       Parent = 'dot_IntuneSettings'; Pill = 'pill_DellBIOSLogo';               Zone = 'zone_DellBIOSLogo';               Controls = @('cmb_DellBIOSLogoAction') }
+    # 10.3.7: the launcher offers to relaunch in PowerShell 7, and remembers Always or Never
+    [pscustomobject]@{ Id = 'powershell7-launch-10.3.7';        Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_PowerShell7Launch';          Zone = 'zone_PowerShell7Launch';          Controls = @('cmb_PowerShell7Launch') }
+    # 10.3.7: the feedback and testimonial dialogs ask whether a bug or feature request belongs on
+    # GitHub. Those dialogs are not in the main window, so the marker sits on the thumbs-down button.
+    [pscustomobject]@{ Id = 'github-issue-prompt-10.3.7';       Dot = '';                       Parent = '';                   Pill = 'pill_FeedbackGitHub';             Zone = 'zone_FeedbackGitHub';             Controls = @('btn_FeedbackDown') }
+    # 10.3.8: on a required ConfigMgr Application, ConfigMgr can still restart the device (#973)
+    [pscustomobject]@{ Id = 'disable-bios-restart-10.3.8';      Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_DisableBIOSRestart';         Zone = 'zone_DisableBIOSRestart';         Controls = @('chk_DisableBIOSRestart') }
+    # 10.3.9: a page that lists the drivers inside a model's driver pack
+    [pscustomobject]@{ Id = 'driver-pack-explorer-10.3.9';      Dot = 'dot_DriverPackExplorer'; Parent = '';                   Pill = 'pill_DriverPackExplorer';         Zone = 'zone_DriverPackExplorer';         Controls = @('cmb_DPXSource', 'txt_DPXModel', 'btn_DPXExplore') }
+    # 10.3.9: Package Management's right-click menu opens a driver package in Driver Pack Explorer.
+    # The menu is not in the main window, so the marker sits on the page title.
+    [pscustomobject]@{ Id = 'pkg-explore-drivers-10.3.9';       Dot = 'dot_Packages';           Parent = 'dot_ConfigMgr';      Pill = 'pill_PkgExploreDrivers';          Zone = 'zone_PkgExploreDrivers';          Controls = @('grid_Packages') }
+    # 10.3.9: Model Selection's right-click menu opens the model in Driver Pack Explorer. The menu is
+    # not in the main window, so the marker sits on the page title, and using the menu item clears it.
+    [pscustomobject]@{ Id = 'model-explore-drivers-10.3.9';     Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ModelExploreDrivers';        Zone = 'zone_ModelExploreDrivers';        Controls = @() }
+    # 10.5.0: Custom Branding takes a second banner for dark notification themes (issue #1000)
+    [pscustomobject]@{ Id = 'branding-dark-banner-10.5.0';     Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_CustomBrandingDark';         Zone = 'zone_CustomBranding';             Controls = @('btn_BrowseCustomBrandingDark', 'btn_ClearCustomBrandingDark') }
+    # 10.5.0: Model Selection lists HP and Lenovo models with no SCCM driver pack (DAT API catalog
+    # Source HPReference / LenovoReference). They are grid rows, so the marker sits on the page title.
+    [pscustomobject]@{ Id = 'reference-models-10.5.0';         Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ReferenceModels';            Zone = 'zone_ReferenceModels';            Controls = @() }
+    # 10.5.0: Common Settings > Security -- a Defender scan of each download, and a check of driver and
+    # BIOS versions against known vulnerabilities (CVEs) that can hold a package from distribution
+    [pscustomobject]@{ Id = 'security-defender-10.5.0';        Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_SecurityDefender';           Zone = 'zone_SecurityDefender';           Controls = @('chk_SecDefenderScan', 'chk_SecDefenderUpdate', 'cmb_SecThreatAction', 'btn_SecDefenderStatus') }
+    [pscustomobject]@{ Id = 'security-cve-10.5.0';             Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_SecurityCve';                Zone = 'zone_SecurityCve';                Controls = @('chk_SecCveCheck', 'cmb_SecWarnSeverity', 'cmb_SecHoldSeverity', 'chk_SecHoldOnKev', 'btn_SecRefreshAdvisories') }
+    # 10.5.0: the Build Wizard sets up a build in five questions, and the Build Progress page follows
+    # a running build (its sidebar item appears once a build starts)
+    [pscustomobject]@{ Id = 'build-wizard-10.5.0';             Dot = 'dot_BuildWizard';        Parent = '';                   Pill = 'pill_BuildWizard';                Zone = 'zone_BuildWizard';                Controls = @('btn_WizNext') }
+    # 10.5.0: the tool and its scripts are licensed under the PolyForm Shield License 1.0.0 (About page)
+    [pscustomobject]@{ Id = 'license-polyform-10.5.0';         Dot = 'dot_About';              Parent = '';                   Pill = 'pill_License';                    Zone = 'zone_License';                    Controls = @('link_ViewLicense') }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -32309,12 +35678,22 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.3.2.0'
+$script:WhatsNewReleaseVersion = '10.5.0.0'
+# Set to $true only for a release whose items have no place in the UI to highlight (fixes to
+# downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
+# $script:WhatsNewFeatures entry; reset it to $false at the next bump.
+$script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Testimonials';                   Text = 'You can now share a testimonial from the speech-bubble button in the title bar: your name, company and up to 500 characters about the tool. You choose whether it may be published or is for the developer only. An email address is optional, used only to contact you about it, and never published. Everything is sent over an encrypted connection and stored encrypted. The tool also asks once at startup after its first week, with options to remind you in 30 days or not to ask again.' }
-    [pscustomobject]@{ Category = 'Known Models on Large Estates';  Text = 'Detecting known models no longer freezes the tool on large Intune tenants and ConfigMgr sites. Matching your devices to the catalog now takes well under a second where it could take several minutes, and the check of which driver and BIOS versions are already deployed runs in the background. A throttled Microsoft Graph request during the Intune lookup is retried instead of failing the lookup, and ConfigMgr hardware inventory queries are given longer to answer, so models are no longer missing on busy sites.' }
-    [pscustomobject]@{ Category = 'HP CMSL Updates';                Text = 'Updating to HP CMSL 1.9.0 or later no longer leaves the old version in place. The update now loads PowerShellGet 2.2.5 and PackageManagement 1.4.4 or later before installing, upgrading them first when needed, and if PowerShellGet still cannot install the new version it downloads the HP modules from the PowerShell Gallery directly, as Install Module already does. A new Check for Update button on the HPCMSL card in Common Settings checks for a newer version straight away and installs it, instead of waiting for the next start.' }
-    [pscustomobject]@{ Category = 'Site Code Scoping';              Text = 'Invoke-CMApplyDriverPackage.ps1 and Invoke-CMDownloadBIOSPackage.ps1 can now be limited to the packages of one site, for hierarchies with a central administration site and several primary sites. Pass -SiteCode, or set the MDMSiteCode task sequence variable. Without either, packages from every site are considered, as before.' }
+    [pscustomobject]@{ Category = 'Dark Theme Branding'; Text = 'Custom Branding on the Toast Notifications page takes a second, optional banner for dark themes. Notifications show it instead of the banner image when they use the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode. Leave it empty to keep one banner on every theme. The toast previews show the banner for the theme you have selected.' }
+    [pscustomobject]@{ Category = 'Scheduled Builds'; Text = 'Scheduled builds now use your custom branding banners. The schedule never saved the banner image, so notifications from scheduled builds always showed the default banner. Save the schedule again to pick up your banners.' }
+    [pscustomobject]@{ Category = 'PowerShell 7.7'; Text = 'The tool now starts in PowerShell 7.7 and later, which Microsoft ships only as a Microsoft Store package. On first launch it stopped with "Requested registry access is not allowed", because the Store package cannot create the tool''s registry key the usual way, even when run as administrator.' }
+    [pscustomobject]@{ Category = 'Panasonic Task Sequences'; Text = 'Panasonic driver packages now match in the task sequence (Invoke-CMApplyDriverPackage.ps1 4.3.9). The script named the device Panasonic Corporation while the packages are stamped Panasonic, so every package was filtered out. A board such as FZ55-3H now matches its model ID. Panasonic BIOS matching is still not supported in task sequences.' }
+    [pscustomobject]@{ Category = 'Models Without a Driver Pack'; Text = 'Model Selection now lists HP models that HP supports on a Windows 11 release but publishes no driver pack for, and ThinkCentre neo models that Lenovo leaves out of its driver pack catalog. They are built from the OEM''s individual drivers in Latest Drivers mode, whatever build type you have chosen, and Package Details shows where their drivers come from. They are listed only when the DAT API is the catalog source.' }
+    [pscustomobject]@{ Category = 'Defender Scanning'; Text = 'Every download, and everything extracted from it, is scanned with Microsoft Defender before it is packaged. When a threat is found, the item is stopped and its download deleted, or the whole build is stopped if you choose. Defender''s security intelligence is updated first when it is more than 24 hours old. Set it up in Common Settings, under Security. Scheduled builds use the same settings.' }
+    [pscustomobject]@{ Category = 'Vulnerability Checks'; Text = 'Drivers and BIOS are checked against known vulnerabilities (CVEs) from NVD and CISA''s Known Exploited Vulnerabilities catalog. Findings are scored by CVSS, and by default a finding of Medium or above adds a warning. You can also hold a package from a chosen level, or when a vulnerability is known to be exploited: it is built but not distributed or uploaded, and kept in the Held folder of the package path for review. The advisory data is downloaded when DAT starts, once the last copy is a day old. Common Settings, under Security, sets the levels and sources.' }
+    [pscustomobject]@{ Category = 'Build Wizard'; Text = 'A new Build Wizard in the sidebar sets up a build in five steps: where the packages go, which models (including just the models with updates, or everything in your inventory), how they are made, where they are distributed, and a review of what will happen to each model. Everything else comes from your saved settings, and the security checks, distribution point groups and logic package can be changed for one build. Model Selection is unchanged, and a saved profile fills in the wizard.' }
+    [pscustomobject]@{ Category = 'License'; Text = 'The Driver Automation Tool and its scripts are now licensed under the PolyForm Shield License 1.0.0. Its main condition is that they are not used to provide a product that competes with them, or with any product the author provides using them. View License on the About page shows the full terms, and each script carries its copyright notice.' }
+    [pscustomobject]@{ Category = 'Build Progress'; Text ='A new Build Progress window, nearly as large as DAT, replaces the old build progress window: the current item''s steps across the top, including the Defender scan and CVE check, the activity for that item grouped by step with warning and error filters, and the queue of what is next and what has finished, with each item''s security result. It shows what is downloading right now, with the file count, size and speed. Hide it to keep working; Show progress opens it again.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

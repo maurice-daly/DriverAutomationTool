@@ -6,6 +6,9 @@
     and processes all configured models without launching the UI.
 .PARAMETER ConfigPath
     Path to a BuildConfig.json file. Defaults to Settings\BuildConfig.json.
+.NOTES
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
 [CmdletBinding()]
 param (
@@ -215,7 +218,7 @@ if ($config.Platform -in @('Configuration Manager', 'Intune') -and @($headlessMo
                 if ($m.OEM -eq 'Microsoft') { continue }
                 $bb = if ($m.Baseboards -is [array]) { $m.Baseboards -join ',' } else { [string]$m.Baseboards }
                 if ([string]::IsNullOrEmpty($bb)) { continue }
-                $biosMatch = Find-DATBiosPackage -OEM $m.OEM -Baseboards $bb -Catalog $headlessBiosCatalog
+                $biosMatch = Find-DATBiosPackage -OEM $m.OEM -Baseboards $bb -Model ([string]$m.Model) -Catalog $headlessBiosCatalog
                 if ($biosMatch -and -not [string]::IsNullOrEmpty($biosMatch.Version)) { $m.BIOSVersion = $biosMatch.Version }
             }
         } catch {
@@ -243,6 +246,10 @@ if ($config.AlarmMode) {
 }
 if ($config.CreateIntuneWinOnly) { $processingParams['CreateIntuneWinOnly'] = $true }
 if ($config.ShowBrandingBannerAllToasts) { $processingParams['ShowBrandingBannerAllToasts'] = $true }
+# Toast banner images. Configs written before these keys existed leave them out, so those builds
+# keep the default banner they always had.
+if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingPath)) { $processingParams['CustomBrandingPath'] = $config.CustomBrandingPath }
+if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingDarkPath)) { $processingParams['CustomBrandingDarkPath'] = $config.CustomBrandingDarkPath }
 if (-not [string]::IsNullOrWhiteSpace($config.ToastThemeJson)) { $processingParams['ToastThemeJson'] = $config.ToastThemeJson }
 if ($config.ShowInstallProgress) { $processingParams['ShowInstallProgress'] = $true }
 # On by default (Import-DATBuildConfig fills it in for configs written before the option existed)
@@ -257,6 +264,18 @@ if ($null -ne $config.DownloadOnlyExtractContent -and -not $config.DownloadOnlyE
 if ($config.ToastTimeoutAction -ne 'RemindMeLater') { $processingParams['ToastTimeoutAction'] = $config.ToastTimeoutAction }
 if ($config.MaxDeferrals -gt 0) { $processingParams['MaxDeferrals'] = $config.MaxDeferrals }
 if ($config.BIOSRestartDelayMinutes -gt 0) { $processingParams['RestartDelaySeconds'] = $config.BIOSRestartDelayMinutes * 60 }
+# Dell BIOS boot logo switch (issue #990) -- Import-DATBuildConfig has already rejected an invalid value
+if ($config.DellBIOSLogoAction -and $config.DellBIOSLogoAction -ne 'None') { $processingParams['DellBIOSLogoAction'] = $config.DellBIOSLogoAction }
+
+# Defender scan and CVE check. A Security block in the build config applies to this run; settings it
+# leaves out, or a config with no block, use the settings saved in the UI. A held package is built
+# into <PackagePath>\Held and not distributed; the failures report and Teams card name the findings.
+if ($config.Security -and $config.Security.Count -gt 0) {
+    $processingParams['SecurityOverride'] = $config.Security
+    Write-Host "[Headless] Security settings from build config: $((@($config.Security.Keys) | Sort-Object | ForEach-Object { "$_=$($config.Security[$_])" }) -join ', ')"
+} else {
+    Write-Host "[Headless] Security settings: saved settings (no Security block in the build config)"
+}
 
 # Maintenance window -- serialize the configured schedule to JSON for the requirement scripts
 if ($config.MaintenanceWindowEnabled -and $config.MaintenanceWindows -and @($config.MaintenanceWindows).Count -gt 0) {

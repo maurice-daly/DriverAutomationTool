@@ -13,6 +13,9 @@
 
     Log: C:\ProgramData\DriverAutomationTool\Logs\Remove-DATStaleBIOSMarkers.log
 
+    Required Notice: Copyright (c) Maurice Daly. All rights reserved.
+    License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
+
     DISCLAIMER: This script is provided "as is", without warranty of any kind, express or
     implied. The author accepts no liability for any damage or data loss arising from its use.
     Use at your own risk and validate in a test environment before deploying to production.

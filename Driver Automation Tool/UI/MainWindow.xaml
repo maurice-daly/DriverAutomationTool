@@ -659,6 +659,140 @@
             <Setter Property="Padding" Value="16"/>
         </Style>
 
+        <!-- Build Wizard option card: a RadioButton drawn as a card with a round marker; the accent
+             appears only on the chosen card -->
+        <Style x:Key="WizardOptionCard" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource WindowForeground}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Margin" Value="0,0,10,10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="card" Background="Transparent" CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{DynamicResource CardBorder}" Padding="14,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Width="16" Height="16" VerticalAlignment="Top" Margin="0,2,12,0">
+                                    <Ellipse x:Name="ring" Stroke="{DynamicResource ScrollThumbHover}" StrokeThickness="1.5"/>
+                                    <Ellipse x:Name="dot" Width="8" Height="8" Fill="{DynamicResource ButtonPrimaryForeground}" Visibility="Collapsed"/>
+                                </Grid>
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="card" Property="Background" Value="{DynamicResource InputBackground}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="card" Property="BorderBrush" Value="{DynamicResource InputFocusBorder}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="card" Property="BorderBrush" Value="{DynamicResource AccentColor}"/>
+                                <Setter TargetName="card" Property="Background" Value="{DynamicResource AccentSubtle}"/>
+                                <Setter TargetName="ring" Property="Fill" Value="{DynamicResource AccentFillStrong}"/>
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentFillStrong}"/>
+                                <Setter TargetName="dot" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="card" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Plain round radio button (16px circle, same colours as the checkboxes) -->
+        <Style x:Key="WizardRadio" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource WindowForeground}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,20,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="16" Height="16" VerticalAlignment="Center">
+                                <Ellipse x:Name="ring" Stroke="{DynamicResource ScrollThumbHover}" StrokeThickness="1.5"/>
+                                <Ellipse x:Name="dot" Width="8" Height="8" Fill="{DynamicResource ButtonPrimaryForeground}" Visibility="Collapsed"/>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentColor}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ring" Property="Fill" Value="{DynamicResource AccentFillStrong}"/>
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentFillStrong}"/>
+                                <Setter TargetName="dot" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Build Wizard step list entry: flat, highlighted on hover; the current step is marked in code -->
+        <Style x:Key="WizardStepButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" CornerRadius="8" Padding="10,8">
+                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="{DynamicResource InputBackground}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Text-only link button -->
+        <Style x:Key="LinkButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentTextColor}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" Padding="2">
+                            <ContentPresenter x:Name="content"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="content" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Section rail item (Common Settings): one checked item per rail, accent pill on the selected one -->
         <Style x:Key="SettingsRailItem" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource TabForeground}"/>
@@ -917,6 +1051,46 @@
         </Style>
 
         <!-- Section header -->
+        <!-- A collapsible section in a grouped DataGrid. The chevron and bar follow the theme. -->
+        <Style x:Key="DataGridGroupExpander" TargetType="Expander">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <DockPanel>
+                            <ToggleButton DockPanel.Dock="Top" Cursor="Hand" Focusable="False"
+                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                          Content="{TemplateBinding Header}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource CardBorder}"
+                                                BorderThickness="0,0,0,1" Padding="10,8">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="chevron" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                           Foreground="{DynamicResource InputPlaceholder}"
+                                                           VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="chevron" Property="Text" Value="&#xE70D;"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="groupContent" Visibility="Collapsed"/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="groupContent" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="SectionHeader" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource WindowForeground}"/>
             <Setter Property="FontSize" Value="18"/>
@@ -1064,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.3.2" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.0" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -1082,9 +1256,14 @@
                         <Button x:Name="btn_FeedbackUp" Content="&#xE8E1;"
                                 Style="{StaticResource WindowControlButton}" Width="36" Height="28"
                                 FontSize="12" ToolTip="Send Positive Feedback"/>
-                        <Button x:Name="btn_FeedbackDown" Content="&#xE19E;"
-                                Style="{StaticResource WindowControlButton}" Width="36" Height="28"
-                                FontSize="12" ToolTip="Send Negative Feedback"/>
+                        <Grid x:Name="zone_FeedbackGitHub" Background="Transparent">
+                            <Button x:Name="btn_FeedbackDown" Content="&#xE19E;"
+                                    Style="{StaticResource WindowControlButton}" Width="36" Height="28"
+                                    FontSize="12" ToolTip="Send Negative Feedback"/>
+                            <!-- What's New marker for the GitHub prompt on the feedback and testimonial dialogs -->
+                            <Ellipse x:Name="pill_FeedbackGitHub" Width="7" Height="7" Fill="{DynamicResource AccentColor}" IsHitTestVisible="False"
+                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,6,0" Visibility="Collapsed"/>
+                        </Grid>
                         <Button x:Name="btn_ThemeToggle" Content="&#xE793;"
                                 Style="{StaticResource WindowControlButton}" Width="36" Height="28"
                                 FontSize="12" ToolTip="Toggle Theme"/>
@@ -1155,11 +1334,28 @@
                                     <Ellipse x:Name="dot_ModelSelection" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="nav_BuildWizard"
+                                    Style="{StaticResource NavButton}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE7C1;" Style="{StaticResource NavIcon}"/>
+                                    <TextBlock Text="Build Wizard" Style="{StaticResource NavLabel}"/>
+                                    <Ellipse x:Name="dot_BuildWizard" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="nav_CustomDriverPack"
                                     Style="{StaticResource NavButton}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE90F;" Style="{StaticResource NavIcon}"/>
                                     <TextBlock Text="Custom Driver Pack" Style="{StaticResource NavLabel}"/>
+                                    <Ellipse x:Name="dot_CustomDriverPack" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="nav_DriverPackExplorer"
+                                    Style="{StaticResource NavButton}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE721;" Style="{StaticResource NavIcon}"/>
+                                    <TextBlock Text="Driver Pack Explorer" Style="{StaticResource NavLabel}"/>
+                                    <Ellipse x:Name="dot_DriverPackExplorer" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Button>
 
@@ -1187,6 +1383,7 @@
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE7B8;" Style="{StaticResource NavIcon}"/>
                                         <TextBlock Text="Package Management" Style="{StaticResource NavLabel}"/>
+                                        <Ellipse x:Name="dot_Packages" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="nav_Distribution"
@@ -1242,6 +1439,7 @@
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE72E;" Style="{StaticResource NavIcon}"/>
                                         <TextBlock Text="BIOS Security" Style="{StaticResource NavLabel}"/>
+                                        <Ellipse x:Name="dot_BIOSSecurity" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="nav_MaintenanceWindow"
@@ -1293,6 +1491,7 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE946;" Style="{StaticResource NavIcon}"/>
                                     <TextBlock Text="About" Style="{StaticResource NavLabel}"/>
+                                    <Ellipse x:Name="dot_About" Width="7" Height="7" Fill="{DynamicResource AccentColor}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -1316,9 +1515,24 @@
                             </Grid.RowDefinitions>
 
                             <!-- Header -->
-                            <TextBlock Grid.Row="0" Style="{StaticResource SectionHeader}">
-                                <Run Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Model Selection"/>
-                            </TextBlock>
+                            <StackPanel x:Name="zone_ModelExploreDrivers" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Model Selection"/>
+                                </TextBlock>
+                                <!-- The new feature is on the grid's right-click menu, which is not in this window -->
+                                <Border x:Name="pill_ModelExploreDrivers" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                        ToolTip="New: right-click a model and choose Explore Drivers in Driver Pack to open it in Driver Pack Explorer.">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                                <!-- The new models are rows in the grid, so the marker sits on the page title. Its own
+                                     zone, because a zone clears one feature (its Tag). -->
+                                <StackPanel x:Name="zone_ReferenceModels" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+                                    <Border x:Name="pill_ReferenceModels" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                            ToolTip="New: HP and Lenovo models that have no SCCM driver pack are now listed when the DAT API is the catalog source. They are built from the OEM's individual drivers whatever the build type. Select one to see its driver source in Package Details.">
+                                        <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
 
                             <!-- Filter Bar -->
                             <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,16">
@@ -1936,6 +2150,16 @@
 
                                                     <Separator/>
 
+                                                    <!-- Same icon as Driver Pack Explorer in the navigation -->
+                                                    <MenuItem x:Name="ctx_ModelExploreDrivers" Header="Explore Drivers in Driver Pack">
+                                                        <MenuItem.Icon>
+                                                            <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                                       Foreground="{DynamicResource AccentColor}"/>
+                                                        </MenuItem.Icon>
+                                                    </MenuItem>
+
+                                                    <Separator/>
+
                                                     <MenuItem x:Name="ctx_SelectModelsWithUpdates" Header="Select Models With Updates Available">
                                                         <MenuItem.Icon>
                                                             <TextBlock Text="&#xE74A;" FontFamily="Segoe MDL2 Assets" FontSize="14"
@@ -2186,6 +2410,13 @@
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,10,0,4"/>
                                             <TextBlock x:Name="txt_ModelDetail_Build"
                                                        FontSize="11" Foreground="{DynamicResource WindowForeground}"/>
+                                            <!-- Shown only for a model with no SCCM driver pack (catalog Source HPReference / LenovoReference) -->
+                                            <TextBlock x:Name="lbl_ModelDetail_Source" Text="DRIVER SOURCE" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,10,0,4"
+                                                       Visibility="Collapsed"/>
+                                            <TextBlock x:Name="txt_ModelDetail_Source"
+                                                       FontSize="11" Foreground="{DynamicResource WindowForeground}"
+                                                       TextWrapping="Wrap" Visibility="Collapsed"/>
                                         </StackPanel>
 
                                         <!-- Baseboards & Versions -->
@@ -2287,14 +2518,21 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <!-- Status -->
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <ProgressBar x:Name="progress_Job" Width="200" Height="6"
+                                    <!-- Status: a grid, not a StackPanel, so the status text trims with an ellipsis
+                                         (full text in its tooltip) when the action buttons leave it little room -->
+                                    <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ProgressBar x:Name="progress_Job" Grid.Column="0" Width="120" Height="6"
                                                      Background="{DynamicResource ProgressBackground}"
                                                      Foreground="{DynamicResource ProgressForeground}"
                                                      Visibility="Collapsed" Margin="0,0,12,0"/>
                                         <!-- Job status pill -->
-                                        <Border x:Name="pill_BuildStatus" Visibility="Collapsed"
+                                        <Border x:Name="pill_BuildStatus" Grid.Column="1" Visibility="Collapsed"
                                                 CornerRadius="10" Padding="10,4" Margin="0,0,10,0"
                                                 VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal">
@@ -2305,17 +2543,41 @@
                                                            Foreground="#FFFFFF" VerticalAlignment="Center" Margin="4,0,0,0"/>
                                             </StackPanel>
                                         </Border>
-                                        <TextBlock x:Name="txt_Status" Style="{StaticResource StatusLabel}"
-                                                   VerticalAlignment="Center"/>
+                                        <!-- Hidden while the Running pill shows: the Build Progress window and the panel above
+                                             carry the detail. It returns with the build's final message when the build ends. -->
+                                        <TextBlock x:Name="txt_Status" Grid.Column="2"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource StatusLabel}">
+                                                    <Style.Triggers>
+                                                        <MultiDataTrigger>
+                                                            <MultiDataTrigger.Conditions>
+                                                                <Condition Binding="{Binding Visibility, ElementName=pill_BuildStatus}" Value="Visible"/>
+                                                                <Condition Binding="{Binding Text, ElementName=txt_BuildStatusText}" Value="Running"/>
+                                                            </MultiDataTrigger.Conditions>
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </MultiDataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                         <!-- Elapsed time -->
-                                        <TextBlock x:Name="txt_BuildElapsed" FontSize="11"
+                                        <TextBlock x:Name="txt_BuildElapsed" Grid.Column="3" FontSize="11"
                                                    Foreground="{DynamicResource InputPlaceholder}"
                                                    VerticalAlignment="Center" Margin="10,0,0,0"
                                                    Visibility="Collapsed"/>
-                                    </StackPanel>
+                                    </Grid>
 
                                     <!-- Action Buttons -->
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <!-- Opens the Build Progress window again after it was hidden -->
+                                        <Button x:Name="btn_ShowBuildProgress"
+                                                Style="{StaticResource SecondaryButton}"
+                                                Visibility="Collapsed" Margin="0,0,8,0" Height="36"
+                                                ToolTip="Open the Build Progress window">
+                                            <TextBlock><Run Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Show progress"/></TextBlock>
+                                        </Button>
                                         <!-- Pause / Resume: follows the Abort button's visibility and enabled state -->
                                         <Button x:Name="btn_PauseBuild"
                                                 Style="{StaticResource SecondaryButton}"
@@ -2345,6 +2607,644 @@
                             </Border>
                         </Grid>
 
+                        <!-- View: Build Wizard. Five questions that set up a build through the same engine as
+                             Model Selection (docs/BuildWizardProposal.md, section 4) -->
+                        <Grid x:Name="view_BuildWizard" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <StackPanel x:Name="zone_BuildWizard" Orientation="Horizontal" Background="Transparent">
+                                        <TextBlock Style="{StaticResource SectionHeader}" Margin="0,0,0,4">
+                                            <Run Text="&#xE7C1;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Build Wizard"/>
+                                        </TextBlock>
+                                        <Border x:Name="pill_BuildWizard" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,4" VerticalAlignment="Center">
+                                            <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Text="Answer five questions and DAT builds the packages. Everything else comes from your saved settings."
+                                               FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8,0,0">
+                                    <Button x:Name="btn_WizShowProgress" Style="{StaticResource LinkButton}" Margin="0,0,20,0" Visibility="Collapsed"
+                                            ToolTip="Open the Build Progress window">
+                                        <TextBlock><Run Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="11"/><Run Text="  Show build progress"/></TextBlock>
+                                    </Button>
+                                    <Button x:Name="btn_WizUseModelSelection" Style="{StaticResource LinkButton}"
+                                            ToolTip="Open Model Selection with the answers you have given so far">
+                                        <TextBlock><Run Text="Use Model Selection instead "/><Run Text="&#xE72A;" FontFamily="Segoe MDL2 Assets" FontSize="10"/></TextBlock>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Grid.Row="1" Style="{StaticResource CardPanel}" Padding="0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="260"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Step list -->
+                                    <Border Grid.Column="0" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource CardBorder}" Padding="12,16">
+                                        <DockPanel LastChildFill="False">
+                                            <StackPanel DockPanel.Dock="Bottom" Margin="4,12,4,0">
+                                                <TextBlock Text="Start from a saved profile" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
+                                                <ComboBox x:Name="cmb_WizProfile" Height="32" ToolTip="Fill every step from a saved Model Selection profile"/>
+                                            </StackPanel>
+                                            <StackPanel DockPanel.Dock="Top">
+                                                <Button x:Name="btn_WizStep1" Style="{StaticResource WizardStepButton}" Tag="1">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <Border x:Name="bd_WizStepMark1" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" Margin="0,0,10,0">
+                                                            <TextBlock x:Name="txt_WizStepMark1" Text="1" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock x:Name="txt_WizStepTitle1" Text="Target" FontSize="13" FontWeight="SemiBold"/>
+                                                            <TextBlock x:Name="txt_WizStepInfo1" Text="Where the packages go" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="btn_WizStep2" Style="{StaticResource WizardStepButton}" Tag="2">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <Border x:Name="bd_WizStepMark2" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" Margin="0,0,10,0">
+                                                            <TextBlock x:Name="txt_WizStepMark2" Text="2" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock x:Name="txt_WizStepTitle2" Text="Models" FontSize="13" FontWeight="SemiBold"/>
+                                                            <TextBlock x:Name="txt_WizStepInfo2" Text="Which hardware to build for" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="btn_WizStep3" Style="{StaticResource WizardStepButton}" Tag="3">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <Border x:Name="bd_WizStepMark3" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" Margin="0,0,10,0">
+                                                            <TextBlock x:Name="txt_WizStepMark3" Text="3" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock x:Name="txt_WizStepTitle3" Text="Packaging" FontSize="13" FontWeight="SemiBold"/>
+                                                            <TextBlock x:Name="txt_WizStepInfo3" Text="How the packages are made" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="btn_WizStep4" Style="{StaticResource WizardStepButton}" Tag="4">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <Border x:Name="bd_WizStepMark4" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" Margin="0,0,10,0">
+                                                            <TextBlock x:Name="txt_WizStepMark4" Text="4" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock x:Name="txt_WizStepTitle4" Text="Distribution" FontSize="13" FontWeight="SemiBold"/>
+                                                            <TextBlock x:Name="txt_WizStepInfo4" Text="Where the content is sent" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <Button x:Name="btn_WizStep5" Style="{StaticResource WizardStepButton}" Tag="5">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <Border x:Name="bd_WizStepMark5" Width="24" Height="24" CornerRadius="12" VerticalAlignment="Top" Margin="0,0,10,0">
+                                                            <TextBlock x:Name="txt_WizStepMark5" Text="5" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock x:Name="txt_WizStepTitle5" Text="Review and build" FontSize="13" FontWeight="SemiBold"/>
+                                                            <TextBlock x:Name="txt_WizStepInfo5" Text="Check, then start" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+
+                                    <!-- Question and its controls -->
+                                    <Grid Grid.Column="1">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <ScrollViewer x:Name="sv_WizContent" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel Margin="28,22,28,16">
+                                                <TextBlock x:Name="txt_WizStepCounter" Text="Step 1 of 5" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                                                <TextBlock x:Name="txt_WizQuestion" Text="Where should the packages go?" FontSize="22" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource WindowForeground}" Margin="0,4,0,4" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="txt_WizHelp" FontSize="13" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+
+                                                <!-- Step 1: Target -->
+                                                <StackPanel x:Name="panel_WizStep1">
+                                                    <WrapPanel x:Name="panel_WizTargets" Margin="0,0,0,8">
+                                                        <RadioButton x:Name="rb_WizTargetCM" GroupName="WizTarget" Style="{StaticResource WizardOptionCard}" Width="262" Tag="Configuration Manager">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Configuration Manager" FontWeight="SemiBold"/>
+                                                                <TextBlock x:Name="txt_WizTargetCMDesc" Text="Create packages on your site and send them to DPs" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizTargetIntune" GroupName="WizTarget" Style="{StaticResource WizardOptionCard}" Width="262" Tag="Intune">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Microsoft Intune" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="Upload Win32 apps with a filter for each model" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizTargetCMOffline" GroupName="WizTarget" Style="{StaticResource WizardOptionCard}" Width="262" Tag="Configuration Manager (Offline)">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Configuration Manager (offline)" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="Build here, import into a site later" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizTargetWim" GroupName="WizTarget" Style="{StaticResource WizardOptionCard}" Width="262" Tag="WIM Package Only">
+                                                            <StackPanel>
+                                                                <TextBlock Text="WIM package only" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="Create WIM files in a folder" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizTargetDownload" GroupName="WizTarget" Style="{StaticResource WizardOptionCard}" Width="262" Tag="Download Only">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Download only" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="Download and extract the OEM packs" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                    </WrapPanel>
+
+                                                    <TextBlock Text="Manufacturers" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,4,0,8"/>
+                                                    <WrapPanel x:Name="panel_WizOEMs" Margin="0,0,0,14"/>
+
+                                                    <TextBlock Text="Windows version" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                    <WrapPanel x:Name="panel_WizOS" Margin="0,0,0,14"/>
+
+                                                    <TextBlock Text="Architecture" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                    <WrapPanel Margin="0,0,0,14">
+                                                        <RadioButton x:Name="rb_WizArchX64" GroupName="WizArch" Style="{StaticResource WizardRadio}" Content="x64" Tag="x64"/>
+                                                        <RadioButton x:Name="rb_WizArchArm64" GroupName="WizArch" Style="{StaticResource WizardRadio}" Content="Arm64" Tag="Arm64"/>
+                                                        <RadioButton x:Name="rb_WizArchAll" GroupName="WizArch" Style="{StaticResource WizardRadio}" Content="Both" Tag="All"/>
+                                                    </WrapPanel>
+
+                                                    <TextBlock Text="Content" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                    <WrapPanel Margin="0,0,0,8">
+                                                        <CheckBox x:Name="chk_WizDrivers" Content="Driver packs" Margin="0,0,24,8"/>
+                                                        <CheckBox x:Name="chk_WizBios" Content="BIOS updates" Margin="0,0,24,8"/>
+                                                        <CheckBox x:Name="chk_WizPilot" Content="Build as pilot packages" Margin="0,0,24,8"/>
+                                                    </WrapPanel>
+                                                </StackPanel>
+
+                                                <!-- Step 2: Models -->
+                                                <StackPanel x:Name="panel_WizStep2" Visibility="Collapsed">
+                                                    <WrapPanel Margin="0,0,0,8">
+                                                        <RadioButton x:Name="rb_WizModelsUpdates" GroupName="WizModels" Style="{StaticResource WizardOptionCard}" Width="262">
+                                                            <StackPanel>
+                                                                <TextBlock Text="My models with updates" FontWeight="SemiBold"/>
+                                                                <TextBlock x:Name="txt_WizModelsUpdatesDesc" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizModelsInventory" GroupName="WizModels" Style="{StaticResource WizardOptionCard}" Width="262">
+                                                            <StackPanel>
+                                                                <TextBlock Text="All models in my inventory" FontWeight="SemiBold"/>
+                                                                <TextBlock x:Name="txt_WizModelsInventoryDesc" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                        <RadioButton x:Name="rb_WizModelsChoose" GroupName="WizModels" Style="{StaticResource WizardOptionCard}" Width="262">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Choose models myself" FontWeight="SemiBold"/>
+                                                                <TextBlock x:Name="txt_WizModelsChooseDesc" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                        </RadioButton>
+                                                    </WrapPanel>
+                                                    <TextBlock x:Name="txt_WizModelsNote" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,10" Visibility="Collapsed"/>
+
+                                                    <StackPanel x:Name="panel_WizModelLoading" Visibility="Collapsed" Margin="0,8,0,8">
+                                                        <TextBlock x:Name="txt_WizModelLoading" Text="Loading models from the catalog&#x2026;" FontSize="13" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                        <ProgressBar IsIndeterminate="True" Height="4" MaxWidth="360" HorizontalAlignment="Left" Width="360"/>
+                                                    </StackPanel>
+
+                                                    <Grid x:Name="panel_WizModelGrid">
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="Auto"/>
+                                                        </Grid.RowDefinitions>
+                                                        <Grid Margin="0,0,0,8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="280"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBox x:Name="txt_WizModelSearch" Style="{StaticResource RoundedTextBox}" Tag="Search models" Height="34"/>
+                                                            <ComboBox x:Name="cmb_WizOEMFilter" Grid.Column="1" Height="34" MinWidth="160" Margin="8,0,0,0" ToolTip="Show one manufacturer"/>
+                                                            <TextBlock x:Name="txt_WizModelCount" Grid.Column="2" FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                        </Grid>
+                                                        <Border Grid.Row="1" CornerRadius="10" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" ClipToBounds="True">
+                                                            <DataGrid x:Name="grid_WizModels" Style="{StaticResource ModernDataGrid}" Height="320" BorderThickness="0"
+                                                                      AutoGenerateColumns="False" CanUserAddRows="False" HeadersVisibility="Column">
+                                                                <DataGrid.Columns>
+                                                                    <DataGridTemplateColumn Header="&#x2611;" Width="40" SortMemberPath="Selected">
+                                                                        <DataGridTemplateColumn.CellTemplate>
+                                                                            <DataTemplate>
+                                                                                <CheckBox IsChecked="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DataGridCheckBox}"/>
+                                                                            </DataTemplate>
+                                                                        </DataGridTemplateColumn.CellTemplate>
+                                                                    </DataGridTemplateColumn>
+                                                                    <DataGridTextColumn Header="OEM" Width="80" Binding="{Binding OEM}" IsReadOnly="True"/>
+                                                                    <DataGridTextColumn Header="Model" Width="2*" MinWidth="150" Binding="{Binding Model}" IsReadOnly="True"/>
+                                                                    <DataGridTextColumn Header="Baseboards" Width="*" MinWidth="90" Binding="{Binding Baseboards}" IsReadOnly="True"/>
+                                                                    <DataGridTemplateColumn Header="Status" Width="115" SortMemberPath="DriverStatus">
+                                                                        <DataGridTemplateColumn.CellTemplate>
+                                                                            <DataTemplate>
+                                                                                <TextBlock VerticalAlignment="Center" FontSize="12">
+                                                                                    <TextBlock.Style>
+                                                                                        <Style TargetType="TextBlock">
+                                                                                            <Setter Property="Text" Value=""/>
+                                                                                            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                                                                            <Style.Triggers>
+                                                                                                <DataTrigger Binding="{Binding DriverStatus}" Value="Current">
+                                                                                                    <Setter Property="Text" Value="Current"/>
+                                                                                                </DataTrigger>
+                                                                                                <DataTrigger Binding="{Binding DriverStatus}" Value="NotDeployed">
+                                                                                                    <Setter Property="Text" Value="Not packaged"/>
+                                                                                                </DataTrigger>
+                                                                                                <DataTrigger Binding="{Binding BIOSStatus}" Value="UpdateAvailable">
+                                                                                                    <Setter Property="Text" Value="Update available"/>
+                                                                                                    <Setter Property="Foreground" Value="{DynamicResource InfoBoxAmber}"/>
+                                                                                                </DataTrigger>
+                                                                                                <DataTrigger Binding="{Binding DriverStatus}" Value="UpdateAvailable">
+                                                                                                    <Setter Property="Text" Value="Update available"/>
+                                                                                                    <Setter Property="Foreground" Value="{DynamicResource InfoBoxAmber}"/>
+                                                                                                </DataTrigger>
+                                                                                            </Style.Triggers>
+                                                                                        </Style>
+                                                                                    </TextBlock.Style>
+                                                                                </TextBlock>
+                                                                            </DataTemplate>
+                                                                        </DataGridTemplateColumn.CellTemplate>
+                                                                    </DataGridTemplateColumn>
+                                                                </DataGrid.Columns>
+                                                            </DataGrid>
+                                                        </Border>
+                                                    </Grid>
+                                                </StackPanel>
+
+                                                <!-- Step 3: Packaging -->
+                                                <StackPanel x:Name="panel_WizStep3" Visibility="Collapsed">
+                                                    <Border CornerRadius="10" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="16,14" Margin="0,0,0,12">
+                                                        <StackPanel>
+                                                            <Grid Margin="0,0,0,10">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="Your saved settings are used" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock x:Name="txt_WizPackageSource" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                                                                </StackPanel>
+                                                                <Button x:Name="btn_WizOpenPackageOptions" Grid.Column="1" Style="{StaticResource LinkButton}" VerticalAlignment="Top"
+                                                                        Content="Change saved settings" ToolTip="Open the settings page for this target. Your answers here are kept."/>
+                                                            </Grid>
+                                                            <Grid x:Name="grid_WizPackageSummary">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="200"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                            </Grid>
+                                                        </StackPanel>
+                                                    </Border>
+
+                                                    <Border CornerRadius="10" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="16,14">
+                                                        <StackPanel>
+                                                            <TextBlock Text="Security checks" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                                            <TextBlock Text="For this build only. The defaults are in Common Settings, under Security." FontSize="12"
+                                                                       Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12"/>
+                                                            <Grid Margin="0,0,0,12">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="Scan with Microsoft Defender" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock Text="Scans each download and all extracted files before packaging" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                                                                </StackPanel>
+                                                                <CheckBox x:Name="chk_WizDefender" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                                          AutomationProperties.Name="Scan with Microsoft Defender"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,12">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="Check drivers and BIOS for known vulnerabilities" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock Text="Looks up each driver version in NVD and the CISA list of exploited vulnerabilities" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                                                                </StackPanel>
+                                                                <CheckBox x:Name="chk_WizCve" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                                          AutomationProperties.Name="Check for known vulnerabilities"/>
+                                                            </Grid>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="If something is found" FontSize="13" Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
+                                                                <ComboBox x:Name="cmb_WizCvePolicy" Grid.Column="1" Height="32" MinWidth="300"/>
+                                                            </Grid>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- Step 4: Distribution -->
+                                                <StackPanel x:Name="panel_WizStep4" Visibility="Collapsed">
+                                                    <StackPanel x:Name="panel_WizDistCM">
+                                                        <TextBlock Text="Distribution point groups" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                        <Border CornerRadius="10" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="14,10" Margin="0,0,0,16" MaxHeight="220">
+                                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                                <StackPanel>
+                                                                    <ItemsControl x:Name="lst_WizDPGroups">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <CheckBox IsChecked="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Content="{Binding Name}" Margin="0,4"/>
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                    <TextBlock x:Name="txt_WizDPGroupsEmpty" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" Visibility="Collapsed"
+                                                                               Text="No distribution point groups are loaded. Connect to your site in ConfigMgr Settings to list them, or carry on to use the distribution points chosen in Package Options."/>
+                                                                </StackPanel>
+                                                            </ScrollViewer>
+                                                        </Border>
+                                                        <TextBlock Text="After packaging" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                        <Grid Margin="0,0,0,16">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <StackPanel>
+                                                                <TextBlock Text="Update the logic package" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                                <TextBlock Text="Adds these packages to the DAT XML your task sequence reads" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                            <CheckBox x:Name="chk_WizLogicPackage" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                                      AutomationProperties.Name="Update the logic package"/>
+                                                        </Grid>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Replication priority" FontSize="13" Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
+                                                            <ComboBox x:Name="cmb_WizDistPriority" Grid.Column="1" Height="32" MinWidth="140">
+                                                                <ComboBoxItem Content="High"/>
+                                                                <ComboBoxItem Content="Normal"/>
+                                                                <ComboBoxItem Content="Low"/>
+                                                            </ComboBox>
+                                                        </Grid>
+                                                    </StackPanel>
+                                                    <StackPanel x:Name="panel_WizDistIntune" Visibility="Collapsed">
+                                                        <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,14"
+                                                                   Text="Each package is uploaded to Intune as a Win32 app. Assignments, filters and notifications follow Intune Settings, under Package Options."/>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <StackPanel>
+                                                                <TextBlock Text="Create the .intunewin files only" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                                <TextBlock Text="Builds the packages here without uploading them to Intune" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                                                            </StackPanel>
+                                                            <CheckBox x:Name="chk_WizIntuneWinOnly" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                                      AutomationProperties.Name="Create the intunewin files only"/>
+                                                        </Grid>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="txt_WizDistNone" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource WindowForeground}" Visibility="Collapsed"/>
+                                                </StackPanel>
+
+                                                <!-- Step 5: Review and build -->
+                                                <StackPanel x:Name="panel_WizStep5" Visibility="Collapsed">
+                                                    <Border CornerRadius="10" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" ClipToBounds="True" Margin="0,0,0,16">
+                                                        <ScrollViewer MaxHeight="280" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                            <Grid x:Name="grid_WizReview">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="2*"/>
+                                                                    <ColumnDefinition Width="3*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                            </Grid>
+                                                        </ScrollViewer>
+                                                    </Border>
+                                                    <TextBlock Text="When" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                    <WrapPanel Margin="0,0,0,16">
+                                                        <RadioButton x:Name="rb_WizWhenNow" GroupName="WizWhen" Style="{StaticResource WizardRadio}" Content="Build now" IsChecked="True"/>
+                                                        <RadioButton x:Name="rb_WizWhenSchedule" GroupName="WizWhen" Style="{StaticResource WizardRadio}" Content="Schedule it"
+                                                                     ToolTip="Opens the schedule for these models. A scheduled build uses your saved settings, including the security defaults."/>
+                                                    </WrapPanel>
+                                                    <TextBlock Text="Keep these answers" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="280"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <CheckBox x:Name="chk_WizSaveProfile" Content="Save as a profile" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                                        <TextBox x:Name="txt_WizProfileName" Grid.Column="1" Style="{StaticResource RoundedTextBox}" Tag="Profile name" Height="32" IsEnabled="False"/>
+                                                    </Grid>
+                                                    <TextBlock Text="Profiles are listed in Model Selection and here under Start from a saved profile." FontSize="12"
+                                                               Foreground="{DynamicResource TextSecondary}" Margin="0,6,0,0"/>
+                                                </StackPanel>
+
+                                                <TextBlock x:Name="txt_WizError" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource StatusWarning}" Margin="0,14,0,0" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </ScrollViewer>
+
+                                        <!-- Footer -->
+                                        <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource CardBorder}" Padding="28,12">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="btn_WizCancel" Style="{StaticResource SecondaryButton}" Content="Cancel" Height="34" MinWidth="90"
+                                                        ToolTip="Clear the answers and start again"/>
+                                                <Button x:Name="btn_WizBack" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Back" Height="34" MinWidth="90" Margin="0,0,8,0"/>
+                                                <Button x:Name="btn_WizNext" Grid.Column="3" Style="{StaticResource RoundedButton}" Height="34" MinWidth="110">
+                                                    <TextBlock x:Name="txt_WizNext" Text="Next"/>
+                                                </Button>
+                                            </Grid>
+                                        </Border>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
+                        <!-- Build Progress window content. Never shown here: Show-DATBuildProgressWindow moves bd_BPCard
+                             into a floating window nearly as large as the DAT window when a build starts. The current
+                             item's steps, a sectioned activity log (70%) and the queue (30%) (docs/BuildWizardProposal.md, section 5) -->
+                        <Grid x:Name="host_BuildProgress" Visibility="Collapsed">
+                          <Border x:Name="bd_BPCard" Background="{DynamicResource WindowBackground}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
+                                  CornerRadius="16" Padding="24,16,24,20">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="30" ShadowDepth="0" Opacity="0.5" Color="Black"/>
+                            </Border.Effect>
+                            <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Title bar: drag to move, hide to keep working in DAT (the build carries on) -->
+                            <Grid x:Name="grid_BPTitleBar" Grid.Row="0" Background="Transparent" Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center">
+                                    <Run Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="17"/><Run Text="  Build Progress"/>
+                                </TextBlock>
+                                <Button x:Name="btn_BPHide" Grid.Column="1" Style="{StaticResource SecondaryButton}" Height="30" Padding="12,4"
+                                        ToolTip="Hide this window. The build keeps running; Show progress opens it again.">
+                                    <TextBlock FontSize="12"><Run Text="&#xE921;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Hide"/></TextBlock>
+                                </Button>
+                            </Grid>
+
+                            <!-- Low disk space banner, shown by Set-DATBuildDiskBanner while the build is paused for space -->
+                            <Border x:Name="bd_BPDisk" Grid.Row="1" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12" Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="txt_BPDiskIcon" FontFamily="Segoe MDL2 Assets" FontSize="16" Margin="0,1,12,0" VerticalAlignment="Top"/>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock x:Name="txt_BPDiskTitle" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="txt_BPDiskBody" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- Banner -->
+                            <Border Grid.Row="2" Style="{StaticResource CardPanel}" Margin="0,0,0,12" Padding="20,16">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock x:Name="txt_BPTitle" Text="No build is running" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                            <TextBlock x:Name="txt_BPSubtitle" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                                       Text="Start a build from the Build Wizard or Model Selection to follow it here."/>
+                                            <TextBlock x:Name="txt_BPItem" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                                            <StackPanel Margin="0,0,24,0">
+                                                <TextBlock Text="Elapsed" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
+                                                <TextBlock x:Name="txt_BPElapsed" Text="--" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,24,0">
+                                                <TextBlock Text="This item" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
+                                                <TextBlock x:Name="txt_BPItemElapsed" Text="--" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,24,0">
+                                                <TextBlock Text="Whole job, est." FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
+                                                <TextBlock x:Name="txt_BPJobEstimate" Text="--" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                            </StackPanel>
+                                            <Button x:Name="btn_BPPause" Style="{StaticResource SecondaryButton}" Height="34" Margin="0,0,8,0" IsEnabled="False"
+                                                    ToolTip="Pause the build after the current step -- downloads and packaging in progress finish first">
+                                                <TextBlock x:Name="txt_BPPause"><Run Text="&#xE769;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Pause"/></TextBlock>
+                                            </Button>
+                                            <Button x:Name="btn_BPCancel" Style="{StaticResource SecondaryButton}" Height="34" IsEnabled="False">
+                                                <TextBlock><Run Text="&#xE711;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Cancel build"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Grid Margin="0,14,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Whole job" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,12,0"/>
+                                        <TextBlock x:Name="txt_BPJobCounts" Grid.Column="1" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                                    </Grid>
+                                    <ProgressBar x:Name="progress_BPJob" Height="6" Margin="0,6,0,14" Minimum="0" Maximum="1" Value="0"
+                                                 Style="{StaticResource RoundedProgressBar}" BorderThickness="0"
+                                                 Background="{DynamicResource InputBackground}" Foreground="{DynamicResource AccentFillStrong}"/>
+                                    <UniformGrid x:Name="panel_BPSteps" Rows="1"/>
+                                    <!-- What the build is doing right now: the build's own status line (downloads in
+                                         flight, e.g. "20 of 21 (1 active)"), and the transfer's progress, size and speed -->
+                                    <Border x:Name="bd_BPNow" Margin="0,14,0,0" Padding="14,10" CornerRadius="8"
+                                            Background="{DynamicResource InputBackground}" Visibility="Collapsed">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock x:Name="txt_BPNowIcon" Grid.RowSpan="2" Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                                       Foreground="{DynamicResource AccentFillStrong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                            <TextBlock x:Name="txt_BPNowMessage" Grid.Column="1" FontSize="12" Foreground="{DynamicResource WindowForeground}"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                            <TextBlock x:Name="txt_BPNowStats" Grid.Column="2" FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                                                       VerticalAlignment="Center" Margin="16,0,0,0"/>
+                                            <ProgressBar x:Name="progress_BPNow" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Height="4" Margin="0,8,0,0"
+                                                         Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
+                                                         Style="{StaticResource RoundedProgressBar}" BorderThickness="0"
+                                                         Background="{DynamicResource WindowBackground}" Foreground="{DynamicResource AccentFillStrong}"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Activity (70%) and queue (30%) -->
+                            <Grid Grid.Row="3">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="7*"/>
+                                    <ColumnDefinition Width="3*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Border Grid.Column="0" Style="{StaticResource CardPanel}" Margin="0,0,12,0" Padding="0">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource CardBorder}" Padding="16,10">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="txt_BPActivityTitle" Text="Activity" FontSize="14" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,12,0">
+                                                    <RadioButton x:Name="rb_BPFilterAll" GroupName="BPFilter" Style="{StaticResource WizardRadio}" Content="All" IsChecked="True" Margin="0,0,14,0"/>
+                                                    <RadioButton x:Name="rb_BPFilterWarn" GroupName="BPFilter" Style="{StaticResource WizardRadio}" Content="Warnings" Margin="0,0,14,0"/>
+                                                    <RadioButton x:Name="rb_BPFilterError" GroupName="BPFilter" Style="{StaticResource WizardRadio}" Content="Errors" Margin="0"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                                    <Button x:Name="btn_BPCopy" Style="{StaticResource SecondaryButton}" Height="30" Padding="12,4" Margin="0,0,6,0" ToolTip="Copy this activity to the clipboard">
+                                                        <TextBlock FontSize="12"><Run Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Copy"/></TextBlock>
+                                                    </Button>
+                                                    <Button x:Name="btn_BPOpenLog" Style="{StaticResource SecondaryButton}" Height="30" Padding="12,4" ToolTip="Open the full build log">
+                                                        <TextBlock FontSize="12"><Run Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Open log"/></TextBlock>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                        <ScrollViewer x:Name="sv_BPActivity" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel x:Name="panel_BPActivity" Margin="16,12,16,12"/>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+
+                                <Border Grid.Column="1" Style="{StaticResource CardPanel}" Padding="0">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel Margin="16,12,16,12">
+                                            <Grid Margin="0,0,0,8">
+                                                <TextBlock Text="Up next" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}"/>
+                                                <TextBlock x:Name="txt_BPQueueCount" FontSize="12" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <StackPanel x:Name="panel_BPQueue" Margin="0,0,0,16"/>
+                                            <TextBlock Text="Completed" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                            <StackPanel x:Name="panel_BPCompleted" Margin="0,0,0,16"/>
+                                            <TextBlock Text="Security checks for this build" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                            <StackPanel x:Name="panel_BPRules"/>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
+                            </Grid>
+                          </Border>
+                        </Grid>
+
                         <!-- View: Package Management -->
                         <Grid x:Name="view_Packages" Visibility="Collapsed">
                             <Grid.RowDefinitions>
@@ -2358,9 +3258,16 @@
                                 <RowDefinition x:Name="row_CmDetail" Height="0" MinHeight="0"/>
                             </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Style="{StaticResource SectionHeader}">
-                                <Run Text="&#xE7B8;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Package Management"/>
-                            </TextBlock>
+                            <StackPanel x:Name="zone_PkgExploreDrivers" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE7B8;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Package Management"/>
+                                </TextBlock>
+                                <!-- The new feature is on the grid's right-click menu, which is not in this window -->
+                                <Border x:Name="pill_PkgExploreDrivers" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                        ToolTip="New: right-click a driver package and choose Explore Drivers in Driver Pack to list the drivers inside it.">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
 
                             <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,16">
                                 <Grid>
@@ -2587,6 +3494,12 @@
                                             <MenuItem x:Name="ctx_PkgAddCustomDrivers" Header="Add Custom Drivers to Driver Pack">
                                                 <MenuItem.Icon>
                                                     <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                               Foreground="{DynamicResource AccentColor}"/>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
+                                            <MenuItem x:Name="ctx_PkgExploreDrivers" Header="Explore Drivers in Driver Pack">
+                                                <MenuItem.Icon>
+                                                    <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                                Foreground="{DynamicResource AccentColor}"/>
                                                 </MenuItem.Icon>
                                             </MenuItem>
@@ -4756,89 +5669,8 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Code Signing -->
-                            <Border Tag="Signing" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
-                                <StackPanel>
-                                    <TextBlock FontSize="14" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,4">
-                                        <Run Text="&#xEB95;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Code Signing"/>
-                                    </TextBlock>
-                                    <TextBlock Text="Digitally sign all PowerShell scripts generated during Intune package creation (install, detection, requirement, and toast scripts) using an Authenticode certificate."
-                                               FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18"/>
-
-                                    <!-- Toggle row -->
-                                    <Grid Margin="0,0,0,12">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <CheckBox x:Name="chk_CodeSigning"
-                                                  Style="{StaticResource ToggleSwitch}"
-                                                  VerticalAlignment="Center"
-                                                  Margin="0,0,12,0"/>
-                                        <TextBlock x:Name="txt_CodeSigningState" Grid.Column="1"
-                                                   Text="Off" FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource InputPlaceholder}"
-                                                   VerticalAlignment="Center"/>
-                                    </Grid>
-
-                                    <!-- Certificate config -->
-                                    <StackPanel x:Name="panel_CodeSigningConfig" Visibility="Collapsed" Margin="0,4,0,0">
-                                        <TextBlock Text="Certificate Thumbprint" FontSize="11" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBox x:Name="txt_CodeSigningThumbprint" Style="{StaticResource RoundedTextBox}" Height="34"
-                                                     Tag="Enter certificate thumbprint or click Browse" VerticalContentAlignment="Center"
-                                                     CharacterCasing="Upper"/>
-                                            <Button x:Name="btn_BrowseCodeSigningCert" Grid.Column="1"
-                                                    Style="{StaticResource SecondaryButton}"
-                                                    Height="34" Margin="8,0,0,0">
-                                                <TextBlock><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
-                                            </Button>
-                                        </Grid>
-                                        <!-- Certificate details panel -->
-                                        <Border x:Name="panel_CodeSigningCertDetails" Visibility="Collapsed"
-                                                Background="{DynamicResource InputBackground}" CornerRadius="8"
-                                                BorderBrush="{DynamicResource InputBorder}" BorderThickness="1"
-                                                Padding="12,10" Margin="0,10,0,0">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Grid.Column="0">
-                                                    <TextBlock x:Name="txt_CodeSigningCertSubject" Text="" FontSize="12" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource WindowForeground}" TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock x:Name="txt_CodeSigningCertIssuer" Text="" FontSize="11"
-                                                               Foreground="{DynamicResource InputPlaceholder}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                                        <TextBlock x:Name="txt_CodeSigningCertExpiry" Text="" FontSize="11"
-                                                                   Foreground="{DynamicResource InputPlaceholder}"/>
-                                                        <TextBlock x:Name="txt_CodeSigningCertStatus" Text="" FontSize="11" FontWeight="SemiBold"
-                                                                   Margin="10,0,0,0"/>
-                                                    </StackPanel>
-                                                </StackPanel>
-                                                <Button x:Name="btn_ViewCodeSigningCert" Grid.Column="1"
-                                                        Style="{StaticResource SecondaryButton}"
-                                                        Height="34" Width="34" Padding="0"
-                                                        VerticalAlignment="Center" ToolTip="View certificate and chain">
-                                                    <TextBlock Text="&#xEB95;" FontFamily="Segoe MDL2 Assets" FontSize="16"
-                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                </Button>
-                                            </Grid>
-                                        </Border>
-                                        <TextBlock x:Name="txt_CodeSigningCertInfo" Text=""
-                                                   FontSize="11" Foreground="{DynamicResource InputPlaceholder}" Margin="0,6,0,0" FontStyle="Italic"/>
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
                             <!-- Debug Package Build -->
-                            <Border Tag="Signing" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                            <Border Tag="Debug" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                 <StackPanel>
                                     <TextBlock FontSize="14" FontWeight="SemiBold"
                                                Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,4">
@@ -5375,13 +6207,20 @@
                                     <!-- Custom Branding -->
                                     <Border Tag="Appearance" Style="{StaticResource CardPanel}" Margin="0,0,0,12" Padding="16,12">
                                         <StackPanel>
-                                            <TextBlock FontSize="13" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,4">
-                                                <Run Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="13"/><Run Text="  Custom Branding"/>
-                                            </TextBlock>
+                                            <StackPanel x:Name="zone_CustomBranding" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="13"/><Run Text="  Custom Branding"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_CustomBrandingDark" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="Replace the default banner image in toast notifications with your own branding. Recommended format: PNG, 460 x 110 pixels."
                                                        FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,10" LineHeight="16"/>
 
+                                            <TextBlock Text="Banner image" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
                                             <Grid Margin="0,0,0,8">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -5407,6 +6246,38 @@
                                                 <TextBlock x:Name="txt_BrandingValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                            VerticalAlignment="Center" Margin="0,0,6,0"/>
                                                 <TextBlock x:Name="txt_BrandingValidationText" FontSize="11"
+                                                           VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <TextBlock Text="Dark theme banner (optional)" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,12,0,4"/>
+                                            <TextBlock Text="Shown instead of the banner image when the notification uses a dark theme: the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode. Leave it empty to use the banner image on every theme."
+                                                       FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,8" LineHeight="16"/>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="txt_CustomBrandingDarkPath" Grid.Column="0"
+                                                         Style="{StaticResource RoundedTextBox}" Height="34"
+                                                         IsReadOnly="True"/>
+                                                <Button x:Name="btn_BrowseCustomBrandingDark" Grid.Column="1"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand">
+                                                    <TextBlock FontSize="11"><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
+                                                </Button>
+                                                <Button x:Name="btn_ClearCustomBrandingDark" Grid.Column="2"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand" ToolTip="Use the banner image on dark themes too">
+                                                    <TextBlock FontSize="11"><Run Text="&#xE711;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Clear"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+
+                                            <StackPanel x:Name="panel_BrandingDarkValidation" Orientation="Horizontal" Margin="0,0,0,0" Visibility="Collapsed">
+                                                <TextBlock x:Name="txt_BrandingDarkValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <TextBlock x:Name="txt_BrandingDarkValidationText" FontSize="11"
                                                            VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             </StackPanel>
 
@@ -5582,9 +6453,14 @@
                                                               Style="{StaticResource ToggleSwitch}"
                                                               VerticalAlignment="Center" Margin="0,0,8,0"/>
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                        <TextBlock Text="Disable Automatic BIOS Restart"
-                                                                   FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
-                                                        <TextBlock Text="BIOS update will be prestaged but no restart will be initiated. The user will be notified to restart at their convenience."
+                                                        <StackPanel x:Name="zone_DisableBIOSRestart" Orientation="Horizontal" Background="Transparent">
+                                                            <TextBlock Text="Disable Automatic BIOS Restart" VerticalAlignment="Center"
+                                                                       FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                            <Border x:Name="pill_DisableBIOSRestart" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="BIOS update will be prestaged but no restart will be initiated. The user will be notified to restart at their convenience. On a required ConfigMgr deployment, ConfigMgr can still restart the device."
                                                                    FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                                     </StackPanel>
                                                 </Grid>
@@ -6300,6 +7176,48 @@
                                             </Button>
                                         </StackPanel>
                                     </Border>
+
+                                    <!-- Dell Boot Logo Card (issue #990) -->
+                                    <Border Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_DellBIOSLogo" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE91B;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Dell Boot Logo"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_DellBIOSLogo" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
+                                                Choose what a Dell BIOS update does to the boot logo. The setting is added to Dell BIOS packages for Intune and ConfigMgr Applications when they are built, and takes effect when a device installs the update. ConfigMgr packages and WIM packages are flashed by your task sequence, so add the switch to that step instead.
+                                            </TextBlock>
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="140"/>
+                                                    <ColumnDefinition Width="*" MaxWidth="400"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Boot logo" FontSize="12"
+                                                           Foreground="{DynamicResource WindowForeground}"
+                                                           VerticalAlignment="Center"/>
+                                                <ComboBox x:Name="cmb_DellBIOSLogoAction" Grid.Column="1"
+                                                          Height="32" FontSize="12"
+                                                          Background="{DynamicResource InputBackground}"
+                                                          Foreground="{DynamicResource WindowForeground}"
+                                                          BorderBrush="{DynamicResource WindowBorder}"
+                                                          VerticalContentAlignment="Center">
+                                                    <ComboBoxItem Content="Do not manage" Tag="None" IsSelected="True"/>
+                                                    <ComboBoxItem Content="Preserve current logo" Tag="Preserve"/>
+                                                    <ComboBoxItem Content="Restore Dell logo" Tag="Restore"/>
+                                                </ComboBox>
+                                            </Grid>
+
+                                            <TextBlock x:Name="txt_DellBIOSLogoHint" TextWrapping="Wrap" FontSize="11" LineHeight="16"
+                                                       Foreground="{DynamicResource InputPlaceholder}"/>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </ScrollViewer>
                         </Grid>
@@ -6543,6 +7461,84 @@
                                                                Foreground="{DynamicResource WindowForeground}"/>
                                                 </Grid>
                                             </Border>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Desktop Shortcut -->
+                                    <Border Tag="General" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_ShortcutLocation" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,6">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE71B;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Desktop Shortcut"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_ShortcutLocation" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
+                                                Choose where the tool's desktop shortcut goes. By default it is on the Public desktop, so everyone who signs in to this computer sees it. The shortcut moves the next time the tool starts, and the one in the old location is removed.
+                                            </TextBlock>
+
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox x:Name="chk_ShortcutCurrentUserOnly" Grid.Column="0"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,12,0"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Only on my desktop" FontSize="13"
+                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                    <TextBlock Text="Put the shortcut on the desktop of the account running the tool instead of the Public desktop shared by all users."
+                                                               FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- PowerShell 7 -->
+                                    <Border Tag="General" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_PowerShell7Launch" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,6">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE756;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  PowerShell 7"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_PowerShell7Launch" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
+                                                When Windows PowerShell 5.1 starts the tool and PowerShell 7 is installed, the tool can relaunch itself in PowerShell 7. A change here applies the next time the tool starts.
+                                            </TextBlock>
+
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="140"/>
+                                                    <ColumnDefinition Width="*" MaxWidth="400"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="At launch" FontSize="12"
+                                                           Foreground="{DynamicResource WindowForeground}"
+                                                           VerticalAlignment="Center"/>
+                                                <ComboBox x:Name="cmb_PowerShell7Launch" Grid.Column="1"
+                                                          Height="32" FontSize="12"
+                                                          Background="{DynamicResource InputBackground}"
+                                                          Foreground="{DynamicResource WindowForeground}"
+                                                          BorderBrush="{DynamicResource WindowBorder}"
+                                                          VerticalContentAlignment="Center">
+                                                    <ComboBoxItem Content="Ask each time" Tag="Ask" IsSelected="True"/>
+                                                    <ComboBoxItem Content="Always use PowerShell 7" Tag="Always"/>
+                                                    <ComboBoxItem Content="Stay in Windows PowerShell" Tag="Never"/>
+                                                </ComboBox>
+                                            </Grid>
+
+                                            <TextBlock x:Name="txt_PowerShell7Session" TextWrapping="Wrap" FontSize="11" LineHeight="16"
+                                                       Foreground="{DynamicResource InputPlaceholder}"/>
                                         </StackPanel>
                                     </Border>
 
@@ -6809,7 +7805,7 @@
                                             </TextBlock>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
-                                                Model catalogs and download URLs are sourced from the Driver Automation Tool API by default. If you prefer to download catalogs directly from individual OEM sources (Dell, HP, Lenovo, Acer, Microsoft), toggle this setting off.
+                                                Model catalogs and download URLs are sourced from the Driver Automation Tool API by default. If you prefer to download catalogs directly from individual OEM sources (Dell, HP, Lenovo, Acer, Microsoft), toggle this setting off. HP and Lenovo models that have no SCCM driver pack are listed only from the API.
                                             </TextBlock>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
@@ -7024,11 +8020,13 @@
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,10">
                                                 The Driver Automation Tool uses the HPCMSL PowerShell module to create driver and BIOS packages for HP devices, and it is required to build HP Latest Drivers packages. Without this module installed, HP will be unavailable as a manufacturer option.
                                             </TextBlock>
-                                            <Border Background="{DynamicResource InputBackground}" CornerRadius="6" Padding="12,10" Margin="0,0,0,0">
+                                            <!-- The status row is the hover zone for the 10.3.3 change: it now reports a copy the elevated tool will not load -->
+                                            <Border x:Name="zone_HpcmslTrust" Background="{DynamicResource InputBackground}" CornerRadius="6" Padding="12,10" Margin="0,0,0,0">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock x:Name="txt_HpcmslStatusIcon" Grid.Column="0"
@@ -7041,7 +8039,10 @@
                                                                TextWrapping="Wrap"
                                                                Foreground="{DynamicResource InputPlaceholder}"
                                                                Text="Checking HPCMSL status..."/>
-                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border x:Name="pill_HpcmslTrust" Grid.Column="2" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                                                         <Button x:Name="btn_InstallHpcmsl"
                                                                 Style="{StaticResource SecondaryButton}" Height="30"
                                                                 Margin="10,0,0,0" Visibility="Collapsed">
@@ -7207,6 +8208,92 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Code Signing (Intune and ConfigMgr) -->
+                                    <Border Tag="Build" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_CodeSigning" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xEB95;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Code Signing"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_CodeSigning" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Digitally sign the PowerShell scripts generated for Intune Win32 apps and ConfigMgr Applications (install, detection, requirement and toast scripts) with an Authenticode certificate. ConfigMgr clients run detection and requirement scripts under the client PowerShell execution policy, which is All Signed by default."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18"/>
+
+                                            <!-- Toggle row -->
+                                            <Grid Margin="0,0,0,12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox x:Name="chk_CodeSigning"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,12,0"/>
+                                                <TextBlock x:Name="txt_CodeSigningState" Grid.Column="1"
+                                                           Text="Off" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource InputPlaceholder}"
+                                                           VerticalAlignment="Center"/>
+                                            </Grid>
+
+                                            <!-- Certificate config -->
+                                            <StackPanel x:Name="panel_CodeSigningConfig" Visibility="Collapsed" Margin="0,4,0,0">
+                                                <TextBlock Text="Certificate Thumbprint" FontSize="11" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox x:Name="txt_CodeSigningThumbprint" Style="{StaticResource RoundedTextBox}" Height="34"
+                                                             Tag="Enter certificate thumbprint or click Browse" VerticalContentAlignment="Center"
+                                                             CharacterCasing="Upper"/>
+                                                    <Button x:Name="btn_BrowseCodeSigningCert" Grid.Column="1"
+                                                            Style="{StaticResource SecondaryButton}"
+                                                            Height="34" Margin="8,0,0,0">
+                                                        <TextBlock><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
+                                                    </Button>
+                                                </Grid>
+                                                <!-- Certificate details panel -->
+                                                <Border x:Name="panel_CodeSigningCertDetails" Visibility="Collapsed"
+                                                        Background="{DynamicResource InputBackground}" CornerRadius="8"
+                                                        BorderBrush="{DynamicResource InputBorder}" BorderThickness="1"
+                                                        Padding="12,10" Margin="0,10,0,0">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0">
+                                                            <TextBlock x:Name="txt_CodeSigningCertSubject" Text="" FontSize="12" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource WindowForeground}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock x:Name="txt_CodeSigningCertIssuer" Text="" FontSize="11"
+                                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                                                <TextBlock x:Name="txt_CodeSigningCertExpiry" Text="" FontSize="11"
+                                                                           Foreground="{DynamicResource InputPlaceholder}"/>
+                                                                <TextBlock x:Name="txt_CodeSigningCertStatus" Text="" FontSize="11" FontWeight="SemiBold"
+                                                                           Margin="10,0,0,0"/>
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                        <Button x:Name="btn_ViewCodeSigningCert" Grid.Column="1"
+                                                                Style="{StaticResource SecondaryButton}"
+                                                                Height="34" Width="34" Padding="0"
+                                                                VerticalAlignment="Center" ToolTip="View certificate and chain">
+                                                            <TextBlock Text="&#xEB95;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Button>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock x:Name="txt_CodeSigningCertInfo" Text=""
+                                                           FontSize="11" Foreground="{DynamicResource InputPlaceholder}" Margin="0,6,0,0" FontStyle="Italic"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- External Utilities & Modules -->
                                     <Border Tag="Build" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                         <StackPanel>
@@ -7316,6 +8403,173 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Security: Microsoft Defender scan (10.5.0) -->
+                                    <Border Tag="Security" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_SecurityDefender" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE83D;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Microsoft Defender Scan"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_SecurityDefender" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Scans each download and everything extracted from it before it is packaged. Defender reports what it finds without removing anything, and ignores exclusions for this scan, so the build decides what happens. Builds started from a schedule use the same settings."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18"/>
+
+                                            <CheckBox x:Name="chk_SecDefenderScan" Margin="0,0,0,8"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Scan downloaded content with Microsoft Defender"/>
+                                            <CheckBox x:Name="chk_SecDefenderUpdate" Margin="0,0,0,12"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Update security intelligence before a build when it is more than 24 hours old"/>
+
+                                            <TextBlock Text="If a threat is found" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                            <ComboBox x:Name="cmb_SecThreatAction" Height="34" MinWidth="320"
+                                                      HorizontalAlignment="Left" Margin="0,0,0,14">
+                                                <ComboBoxItem Content="Stop that item and delete its download" Tag="StopItem" IsSelected="True"/>
+                                                <ComboBoxItem Content="Stop the whole build" Tag="StopBuild"/>
+                                            </ComboBox>
+
+                                            <TextBlock Text="Status on this machine" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="txt_SecDefenderStatus" Grid.Column="0" Text="Not checked yet" FontSize="12"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                                <Button x:Name="btn_SecDefenderStatus" Grid.Column="1" Style="{StaticResource SecondaryButton}"
+                                                        Height="32" Margin="12,0,0,0">
+                                                    <TextBlock><Run Text="&#xE72C;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Check"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Security: vulnerability (CVE) checks (10.5.0) -->
+                                    <Border Tag="Security" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_SecurityCve" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Vulnerability (CVE) Checks"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_SecurityCve" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Checks the drivers and BIOS in each package against published vulnerabilities. Severity is the CVSS base score (Low 0.1-3.9, Medium 4.0-6.9, High 7.0-8.9, Critical 9.0+). A held package is built but not distributed or uploaded: it is kept in the Held folder of the package path for review. Matches that rely on name similarity alone are shown for information and never hold a build."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18"/>
+
+                                            <CheckBox x:Name="chk_SecCveCheck" Margin="0,0,0,12"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Check drivers and BIOS for known vulnerabilities"/>
+
+                                            <TextBlock Text="Sources" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                            <CheckBox x:Name="chk_SecSourceOem" Margin="0,0,0,6"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="OEM security bulletins (Dell, HP, Lenovo, Microsoft) through the DAT advisory feed"/>
+                                            <CheckBox x:Name="chk_SecSourceNvd" Margin="0,0,0,6"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="NIST National Vulnerability Database (NVD)"/>
+                                            <CheckBox x:Name="chk_SecSourceKev" Margin="0,0,0,12"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="CISA Known Exploited Vulnerabilities (KEV)"/>
+
+                                            <Grid Margin="0,0,0,12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="24"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="Warn from" FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                                    <ComboBox x:Name="cmb_SecWarnSeverity" Height="34" MinWidth="140">
+                                                        <ComboBoxItem Content="Low" Tag="Low"/>
+                                                        <ComboBoxItem Content="Medium" Tag="Medium" IsSelected="True"/>
+                                                        <ComboBoxItem Content="High" Tag="High"/>
+                                                        <ComboBoxItem Content="Critical" Tag="Critical"/>
+                                                    </ComboBox>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2">
+                                                    <TextBlock Text="Hold for review from" FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                                    <ComboBox x:Name="cmb_SecHoldSeverity" Height="34" MinWidth="140">
+                                                        <ComboBoxItem Content="Medium" Tag="Medium"/>
+                                                        <ComboBoxItem Content="High" Tag="High"/>
+                                                        <ComboBoxItem Content="Critical" Tag="Critical"/>
+                                                        <ComboBoxItem Content="Never hold" Tag="Never" IsSelected="True"/>
+                                                    </ComboBox>
+                                                </StackPanel>
+                                            </Grid>
+                                            <CheckBox x:Name="chk_SecHoldOnKev" Margin="0,0,0,14"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Always hold when a vulnerability is listed in CISA KEV (exploited in the wild)"/>
+
+                                            <TextBlock Text="NVD API key (optional)" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="Without a key NVD allows 5 requests every 30 seconds; with one, 50. The key is stored encrypted for the account that saves it."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <PasswordBox x:Name="pwd_SecNvdApiKey" Grid.Column="0" Height="34"
+                                                             Style="{StaticResource RoundedPasswordBox}"
+                                                             VerticalContentAlignment="Center"/>
+                                                <Button x:Name="btn_SecSaveNvdKey" Grid.Column="1" Content="Save" Style="{StaticResource SecondaryButton}"
+                                                        Height="34" MinWidth="70" Margin="8,0,0,0"/>
+                                                <Button x:Name="btn_SecClearNvdKey" Grid.Column="2" Content="Remove" Style="{StaticResource SecondaryButton}"
+                                                        Height="34" MinWidth="70" Margin="8,0,0,0"/>
+                                            </Grid>
+                                            <TextBlock x:Name="txt_SecNvdKeyStatus" Text="No key stored" FontSize="11"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,14"/>
+
+                                            <TextBlock Text="Advisory data" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="Downloaded again when DAT starts, once the last copy is more than a day old."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="txt_SecAdvisoryStatus" Grid.Column="0" Text="Not downloaded yet" FontSize="12"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                                <Button x:Name="btn_SecRefreshAdvisories" Grid.Column="1" Style="{StaticResource SecondaryButton}"
+                                                        Height="32" Margin="12,0,0,0">
+                                                    <TextBlock><Run Text="&#xE72C;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Refresh now"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Security: reporting (10.5.0) -->
+                                    <Border Tag="Security" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"
+                                                       Foreground="{DynamicResource WindowForeground}">
+                                                <Run Text="&#xE9F9;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Security Reporting"/>
+                                            </TextBlock>
+                                            <TextBlock Text="Results are written to DATSecurityReport.json in the log folder, and each finding to the log."
+                                                       FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                                            <CheckBox x:Name="chk_SecReport" Margin="0,0,0,8"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Write security results to the build report"/>
+                                            <CheckBox x:Name="chk_SecTeamsFindings"
+                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
+                                                      Content="Name each finding in Teams notifications (otherwise only the count)"/>
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- Proxy Configuration -->
                                     <Border Tag="Network" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                         <StackPanel>
@@ -7368,11 +8622,8 @@
                                                         <TextBlock Text="Password" FontSize="11"
                                                                    Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
                                                         <PasswordBox x:Name="pwd_ProxyPassword" Height="36"
-                                                                     Background="{DynamicResource InputBackground}"
-                                                                     Foreground="{DynamicResource InputForeground}"
-                                                                     BorderBrush="{DynamicResource InputBorder}"
-                                                                     BorderThickness="1" Padding="8,0"
-                                                                     VerticalContentAlignment="Center" FontSize="13"/>
+                                                                     Style="{StaticResource RoundedPasswordBox}"
+                                                                     VerticalContentAlignment="Center"/>
                                                     </StackPanel>
                                                 </Grid>
                                             </StackPanel>
@@ -7810,7 +9061,7 @@
                                                        Foreground="{DynamicResource InputPlaceholder}" LineHeight="20">
                                                 Create a driver package from the currently installed drivers on this device using PNPUtil,
                                                 or from a local folder containing driver INF files.
-                                                The device Make, Model, and BaseBoard Product are automatically detected via WMI but can be
+                                                The device Make, Model, and Baseboard / SKU are automatically detected via WMI but can be
                                                 overridden. Exported drivers are packaged for the selected platform (ConfigMgr or Intune).
                                             </TextBlock>
                                         </StackPanel>
@@ -7853,9 +9104,15 @@
                                                 <TextBox x:Name="txt_CustomModel" Grid.Column="2" Grid.Row="1"
                                                          Style="{StaticResource RoundedTextBox}" Height="34"/>
 
-                                                <!-- BaseBoard Product -->
-                                                <TextBlock Grid.Column="4" Grid.Row="0" Text="BaseBoard Product" FontSize="12"
-                                                           Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,6"/>
+                                                <!-- Baseboard / SKU (Dell and Surface: system SKU; others: baseboard product) -->
+                                                <StackPanel x:Name="zone_CustomBaseboardSku" Grid.Column="4" Grid.Row="0" Orientation="Horizontal"
+                                                            Background="Transparent" Margin="0,0,0,6">
+                                                    <TextBlock Text="Baseboard / SKU" FontSize="12" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                    <Border x:Name="pill_CustomBaseboardSku" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                    </Border>
+                                                </StackPanel>
                                                 <TextBox x:Name="txt_CustomBaseBoard" Grid.Column="4" Grid.Row="1"
                                                          Style="{StaticResource RoundedTextBox}" Height="34"/>
                                             </Grid>
@@ -8090,6 +9347,290 @@
                             </Border>
                         </Grid>
 
+                        <!-- View: Driver Pack Explorer -->
+                        <Grid x:Name="view_DriverPackExplorer" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*" MinHeight="180"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel x:Name="zone_DriverPackExplorer" Grid.Row="0" Orientation="Horizontal" Background="Transparent">
+                                <TextBlock Style="{StaticResource SectionHeader}">
+                                    <Run Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="20"/><Run Text="  Driver Pack Explorer"/>
+                                </TextBlock>
+                                <Border x:Name="pill_DriverPackExplorer" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center">
+                                    <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- What to read -->
+                            <Border Grid.Row="1" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock x:Name="txt_DPXIntro" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,12"
+                                               Foreground="{DynamicResource InputPlaceholder}"
+                                               Text="Downloads a model's driver pack, reads its INF files and lists the drivers inside. Nothing is packaged, and the downloaded files are removed afterwards."/>
+                                    <Grid>
+                                        <!-- Auto widths with sized combo boxes, so the OS and architecture columns close up when a ConfigMgr package is read -->
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="Source" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock Grid.Column="1" Text="OEM" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock x:Name="lbl_DPXOS" Grid.Column="2" Text="Operating System" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock x:Name="lbl_DPXArchitecture" Grid.Column="3" Text="Architecture" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBlock Grid.Column="4" Text="Model" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+
+                                        <ComboBox x:Name="cmb_DPXSource" Grid.Row="1" Height="34" Width="180">
+                                            <ComboBoxItem Content="OEM catalog" IsSelected="True"/>
+                                            <ComboBoxItem Content="Configuration Manager"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXOEM" Grid.Row="1" Grid.Column="1" Height="34" Width="130" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="Acer"/>
+                                            <ComboBoxItem Content="ASUS"/>
+                                            <ComboBoxItem Content="Dell" IsSelected="True"/>
+                                            <ComboBoxItem Content="Fujitsu"/>
+                                            <ComboBoxItem Content="HP"/>
+                                            <ComboBoxItem Content="Lenovo"/>
+                                            <ComboBoxItem Content="Microsoft"/>
+                                            <ComboBoxItem Content="Panasonic"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXOS" Grid.Row="1" Grid.Column="2" Height="34" Width="170" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="Windows 11 26H2"/>
+                                            <ComboBoxItem Content="Windows 11 26H1"/>
+                                            <ComboBoxItem Content="Windows 11 25H2" IsSelected="True"/>
+                                            <ComboBoxItem Content="Windows 11 24H2"/>
+                                            <ComboBoxItem Content="Windows 11 23H2"/>
+                                            <ComboBoxItem Content="Windows 11 22H2"/>
+                                            <ComboBoxItem Content="Windows 11 21H2"/>
+                                            <ComboBoxItem Content="Windows 10 22H2"/>
+                                            <ComboBoxItem Content="Windows 10 21H2"/>
+                                        </ComboBox>
+                                        <ComboBox x:Name="cmb_DPXArchitecture" Grid.Row="1" Grid.Column="3" Height="34" Width="100" Margin="8,0,0,0">
+                                            <ComboBoxItem Content="x64" IsSelected="True"/>
+                                            <ComboBoxItem Content="Arm64"/>
+                                        </ComboBox>
+                                        <Grid Grid.Row="1" Grid.Column="4" Margin="8,0,0,0">
+                                            <TextBox x:Name="txt_DPXModel" Style="{StaticResource RoundedTextBox}" Height="34" Tag="Type a model or baseboard"/>
+                                            <!-- The closest matches, as you type -->
+                                            <Popup x:Name="popup_DPXModel" PlacementTarget="{Binding ElementName=txt_DPXModel}" Placement="Bottom"
+                                                   AllowsTransparency="True" StaysOpen="False" VerticalOffset="4">
+                                                <Border Background="{DynamicResource ComboBackground}" BorderBrush="{DynamicResource ComboBorder}"
+                                                        BorderThickness="1" CornerRadius="12" Padding="4"
+                                                        Width="{Binding ActualWidth, ElementName=txt_DPXModel}">
+                                                    <ListBox x:Name="list_DPXModel" MaxHeight="280" Background="Transparent" BorderThickness="0"
+                                                             HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                                        <ListBox.ItemContainerStyle>
+                                                            <Style TargetType="ListBoxItem">
+                                                                <Setter Property="Cursor" Value="Hand"/>
+                                                                <Setter Property="Template">
+                                                                    <Setter.Value>
+                                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                                            <Border x:Name="itemBack" Background="Transparent" CornerRadius="8" Padding="10,7">
+                                                                                <ContentPresenter/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="itemBack" Property="Background" Value="{DynamicResource SidebarActive}"/>
+                                                                                </Trigger>
+                                                                                <Trigger Property="IsSelected" Value="True">
+                                                                                    <Setter TargetName="itemBack" Property="Background" Value="{DynamicResource SidebarActive}"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </Style>
+                                                        </ListBox.ItemContainerStyle>
+                                                        <ListBox.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto" MaxWidth="240"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Model}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Baseboards}" FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource InputPlaceholder}"/>
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ListBox.ItemTemplate>
+                                                    </ListBox>
+                                                </Border>
+                                            </Popup>
+                                        </Grid>
+                                        <StackPanel Grid.Row="1" Grid.Column="5" Orientation="Horizontal" Margin="8,0,0,0">
+                                            <Button x:Name="btn_DPXExplore" Style="{StaticResource RoundedButton}" Height="34" IsEnabled="False">
+                                                <TextBlock><Run Text="&#xE721;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Read Pack"/></TextBlock>
+                                            </Button>
+                                            <Button x:Name="btn_DPXStop" Style="{StaticResource SecondaryButton}" Height="34" Margin="8,0,0,0" Visibility="Collapsed">
+                                                <TextBlock><Run Text="&#xE71A;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Stop"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar x:Name="bar_DPXProgress" Style="{StaticResource RoundedProgressBar}" Height="4" Margin="0,10,0,0"
+                                                 IsIndeterminate="True" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="txt_DPXStatus" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource WindowForeground}"/>
+                                    <TextBlock x:Name="txt_DPXSourceNote" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                               Foreground="{DynamicResource InputPlaceholder}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- What the table will show, until there are drivers to fill it. Rows pulse during a read. -->
+                            <Border x:Name="panel_DPXSkeleton" Grid.Row="2" Tag="Idle" BorderThickness="1"
+                                    Background="{DynamicResource SidebarBackground}" BorderBrush="{DynamicResource SidebarActive}">
+                                <DockPanel>
+                                    <Grid DockPanel.Dock="Top" Background="{DynamicResource SidebarActive}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="2*"/>
+                                            <ColumnDefinition Width="110"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="100"/>
+                                            <ColumnDefinition Width="150"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Driver" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="1" Text="Class" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="2" Text="Vendor" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="3" Text="Version" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="4" Text="Release Date" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                        <TextBlock Grid.Column="5" Text="INF" Padding="10,8" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource SidebarForeground}"/>
+                                    </Grid>
+                                    <TextBlock x:Name="txt_DPXSkeletonHint" DockPanel.Dock="Bottom" FontSize="12" Padding="10,8" TextAlignment="Center"
+                                               Foreground="{DynamicResource InputPlaceholder}"/>
+                                    <ItemsControl x:Name="list_DPXSkeletonRows" ClipToBounds="True">
+                                        <ItemsControl.Style>
+                                            <Style TargetType="ItemsControl">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Tag, ElementName=panel_DPXSkeleton}" Value="Loading">
+                                                        <DataTrigger.EnterActions>
+                                                            <BeginStoryboard x:Name="storyboard_DPXPulse">
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:0.8"
+                                                                                     AutoReverse="True" RepeatBehavior="Forever"/>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </DataTrigger.EnterActions>
+                                                        <DataTrigger.ExitActions>
+                                                            <StopStoryboard BeginStoryboardName="storyboard_DPXPulse"/>
+                                                        </DataTrigger.ExitActions>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ItemsControl.Style>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Height="36">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*"/>
+                                                        <ColumnDefinition Width="110"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="130"/>
+                                                        <ColumnDefinition Width="100"/>
+                                                        <ColumnDefinition Width="150"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="{Binding Driver}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="1" Width="{Binding Class}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="2" Width="{Binding Vendor}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="3" Width="{Binding Version}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="4" Width="72" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                    <Border Grid.Column="5" Width="{Binding Inf}" Height="10" CornerRadius="5" Margin="10,0" HorizontalAlignment="Left" Background="{DynamicResource CardBorder}"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Drivers in the pack. Sections appear only for HP SoftPaq reads. -->
+                            <DataGrid x:Name="grid_DPXDrivers" Grid.Row="2" Style="{StaticResource ModernDataGrid}" Visibility="Collapsed"
+                                      IsReadOnly="True" SelectionMode="Single" VirtualizingPanel.IsVirtualizingWhenGrouping="True">
+                                <DataGrid.GroupStyle>
+                                    <GroupStyle>
+                                        <GroupStyle.ContainerStyle>
+                                            <Style TargetType="GroupItem">
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="GroupItem">
+                                                            <Expander IsExpanded="True" Style="{StaticResource DataGridGroupExpander}">
+                                                                <Expander.Header>
+                                                                    <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}">
+                                                                        <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="  ("/><Run Text="{Binding ItemCount, Mode=OneWay}"/><Run Text=")"/>
+                                                                    </TextBlock>
+                                                                </Expander.Header>
+                                                                <ItemsPresenter/>
+                                                            </Expander>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </GroupStyle.ContainerStyle>
+                                    </GroupStyle>
+                                </DataGrid.GroupStyle>
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Driver" Width="2*" Binding="{Binding Name}"/>
+                                    <DataGridTextColumn Header="Class" Width="110" Binding="{Binding Class}"/>
+                                    <DataGridTextColumn Header="Vendor" Width="*" Binding="{Binding Vendor}"/>
+                                    <DataGridTextColumn Header="Version" Width="130" Binding="{Binding Version}"/>
+                                    <DataGridTextColumn Header="Release Date" Width="100" Binding="{Binding ReleaseDate}"/>
+                                    <DataGridTextColumn Header="INF" Width="150" Binding="{Binding InfName}"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+
+                            <!-- Everything known about the selected driver -->
+                            <Border x:Name="panel_DPXDetails" Grid.Row="3" Style="{StaticResource CardPanel}" Margin="0,12,0,0">
+                                <Grid Height="190">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="280"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl x:Name="list_DPXDetails">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <!-- Not a UniformGrid: one long value would make every row that tall -->
+                                                    <WrapPanel ItemWidth="320"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,16,6">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="100"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource InputPlaceholder}"/>
+                                                        <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" FontSize="12" TextWrapping="Wrap"
+                                                                 BorderThickness="0" Padding="0" Background="Transparent" Foreground="{DynamicResource WindowForeground}"
+                                                                 Visibility="{Binding Real}"/>
+                                                        <Border Grid.Column="1" Width="{Binding GhostWidth}" Height="10" CornerRadius="5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{DynamicResource CardBorder}" Visibility="{Binding Ghost}"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <DockPanel Grid.Column="1" Margin="12,0,0,0">
+                                        <TextBlock DockPanel.Dock="Top" Text="Hardware IDs" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" Foreground="{DynamicResource InputPlaceholder}"/>
+                                        <TextBox x:Name="txt_DPXHardwareIds" IsReadOnly="True" FontSize="11" FontFamily="Consolas" Style="{StaticResource RoundedTextBox}" Height="Auto" Tag="Select a driver"
+                                                 VerticalContentAlignment="Top" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" AcceptsReturn="True"/>
+                                    </DockPanel>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
                         <!-- View: Modern Driver/BIOS Management -->
                         <Grid x:Name="view_ModernMgmt" Visibility="Collapsed">
                             <Grid.RowDefinitions>
@@ -8307,7 +9848,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.3.2" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.0" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -8335,11 +9876,17 @@
                                                 </Viewbox>
                                             </Button>
                                         </StackPanel>
-                                        <TextBlock FontSize="13"
-                                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4">
-                                            <Run Text="License: Proprietary -- All Rights Reserved -- "/>
-                                            <Hyperlink x:Name="link_ViewLicense" Foreground="{DynamicResource AccentColor}">View License</Hyperlink>
-                                        </TextBlock>
+                                        <StackPanel x:Name="zone_License" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                            <TextBlock FontSize="13" Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center">
+                                                <Run Text="License: PolyForm Shield License 1.0.0 -- "/>
+                                                <Hyperlink x:Name="link_ViewLicense" Foreground="{DynamicResource AccentColor}">View License</Hyperlink>
+                                            </TextBlock>
+                                            <Border x:Name="pill_License" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock FontSize="13" Text="Copyright (c) Maurice Daly. All rights reserved."
+                                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
                                         <TextBlock FontSize="13"
                                                    Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,16">
                                             <Run Text="Contact: "/><Hyperlink x:Name="link_License" NavigateUri="mailto:maurice.daly@outlook.com" Foreground="{DynamicResource AccentColor}">maurice.daly@outlook.com</Hyperlink>
