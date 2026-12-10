@@ -34243,7 +34243,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.3"
+$script:versionString = "v10.5.4"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -35662,9 +35662,9 @@ $script:WhatsNewFeatures = @(
     # 10.5.0: the Build Wizard sets up a build in five questions, and the Build Progress page follows
     # a running build (its sidebar item appears once a build starts)
     [pscustomobject]@{ Id = 'build-wizard-10.5.0';             Dot = 'dot_BuildWizard';        Parent = '';                   Pill = 'pill_BuildWizard';                Zone = 'zone_BuildWizard';                Controls = @('btn_WizNext') }
-    # 10.5.3: the About page shows the install type and the data folder (settings, logs and downloads
-    # now live under %ProgramData%), and a PowerShell Gallery install is told to run Update-Module
-    [pscustomobject]@{ Id = 'data-folder-gallery-10.5.3';      Dot = 'dot_About';              Parent = '';                   Pill = 'pill_InstallInfo';                Zone = 'zone_InstallInfo';                Controls = @('btn_OpenDataFolder', 'btn_CopyModuleUpdateCommand') }
+    # 10.5.4: the About page shows the install type, the data folder and, for a PowerShell Gallery
+    # install, the Update-Module command, now for the DriverAutomationTool package (10.5.3 was data-folder-gallery-10.5.3)
+    [pscustomobject]@{ Id = 'gallery-package-name-10.5.4';     Dot = 'dot_About';              Parent = '';                   Pill = 'pill_InstallInfo';                Zone = 'zone_InstallInfo';                Controls = @('btn_OpenDataFolder', 'btn_CopyModuleUpdateCommand') }
     # 10.5.0: the tool and its scripts are licensed under the PolyForm Shield License 1.0.0 (About page)
     [pscustomobject]@{ Id = 'license-polyform-10.5.0';         Dot = 'dot_About';              Parent = '';                   Pill = 'pill_License';                    Zone = 'zone_License';                    Controls = @('link_ViewLicense') }
 )
@@ -35766,16 +35766,15 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.3.0'
+$script:WhatsNewReleaseVersion = '10.5.4.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Data Folder'; Text = 'Settings, logs, downloads, tools and update backups are now kept in %ProgramData%\Driver Automation Tool instead of the tool''s own folder, so they survive updates. On first start the tool copies them from the old folder (nothing newer is overwritten and the old folder is not changed); temporary files and packages are left where they are. The About page shows the data folder and opens it.' }
-    # The Gallery package is DriverAutomationTool-Official: the plain DriverAutomationTool ID on
-    # the Gallery belongs to another account, so never tell users to install that name.
-    [pscustomobject]@{ Category = 'PowerShell Gallery'; Text = 'The tool can be installed from the PowerShell Gallery with Install-Module DriverAutomationTool-Official -Scope AllUsers, then started with Start-DriverAutomationTool. A Gallery install still tells you when a new version is out, but is updated with Update-Module DriverAutomationTool-Official instead of downloading over itself; the About page shows the command with a Copy button.' }
+    # The plain DriverAutomationTool ID is the project's again (transferred 2026-12-10). Every release is
+    # also published as DriverAutomationTool-Official, so installs under that name keep updating.
+    [pscustomobject]@{ Category = 'PowerShell Gallery'; Text = 'The tool is now published on the PowerShell Gallery as DriverAutomationTool: install it with Install-Module DriverAutomationTool -Scope AllUsers and update it with Update-Module DriverAutomationTool. Each release is also published as DriverAutomationTool-Official, so an install under that name keeps updating with Update-Module DriverAutomationTool-Official; the About page shows the right command for your install, with a Copy button.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {
