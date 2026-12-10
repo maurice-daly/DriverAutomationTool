@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.2.0
+     Version:       10.5.3.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,7 +40,7 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.2.0"
+[version]$global:ScriptRelease = "10.5.3.0"
 $global:ScriptBuildDate = "06-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
@@ -75,7 +75,10 @@ function Get-DATScriptDirectory {
 # Get-DATApplicationPath is the one place both are turned into folder paths; Set-DATApplicationPath
 # publishes them as the $global: variables the rest of the tool reads.
 
-[string]$script:DATGalleryModuleName = 'DriverAutomationTool'
+# The PowerShell Gallery package. The plain DriverAutomationTool ID belongs to another Gallery
+# account, so the tool is published as DriverAutomationTool-Official; Get-DATInstallInfo also
+# recognises the plain name, in case the tool is ever published under it as well.
+[string]$script:DATGalleryModuleName = 'DriverAutomationTool-Official'
 
 function Get-DATDefaultDataDirectory {
     <#
@@ -232,20 +235,21 @@ function Get-DATInstallInfo {
     .DESCRIPTION
         InstallType is one of:
           Gallery    -- installed from the PowerShell Gallery (Install-Module, Install-PSResource
-                        or Save-Module). The program directory holds the DriverAutomationTool.psd1
-                        module manifest and the PSGetModuleInfo.xml that PowerShellGet and
-                        PSResourceGet write beside it.
-          Module     -- the DriverAutomationTool module layout without PSGetModuleInfo.xml: a
-                        staged build or a module folder copied by hand.
-          Standalone -- the ZIP / GitHub layout (no DriverAutomationTool.psd1 at the root).
+                        or Save-Module). The program directory holds the module manifest
+                        (DriverAutomationTool-Official.psd1) and the PSGetModuleInfo.xml that
+                        PowerShellGet and PSResourceGet write beside it.
+          Module     -- the module layout without PSGetModuleInfo.xml: a staged build or a
+                        module folder copied by hand.
+          Standalone -- the ZIP / GitHub layout (no module manifest at the root).
 
-        The standalone build never carries DriverAutomationTool.psd1 at its root: the Gallery
+        The standalone build never carries the module manifest at its root: the Gallery
         manifest lives under Build\Gallery and is only copied in by the Gallery build, so its
-        presence reliably marks a module install.
+        presence reliably marks a module install. A DriverAutomationTool.psd1 manifest is
+        recognised too, and ModuleName and UpdateCommand then carry that name.
 
         A module install is managed by PowerShellGet, so it must never be overwritten in place:
         CanSelfUpdate is $false and UpdateCommand is what the administrator runs instead.
-        ModuleRoot is the unversioned DriverAutomationTool folder above a versioned module
+        ModuleRoot is the unversioned module folder above a versioned module
         folder; importing it loads the newest version installed, which is what shortcuts and the
         scheduled build start so they keep working after Update-Module.
     #>
@@ -258,11 +262,20 @@ function Get-DATInstallInfo {
     $moduleName = $script:DATGalleryModuleName
     $installType = 'Standalone'
     $moduleRoot = ''
-    if (-not [string]::IsNullOrEmpty($ProgramDirectory) -and
-        (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath "$moduleName.psd1"))) {
+    $manifestFound = $false
+    if (-not [string]::IsNullOrEmpty($ProgramDirectory)) {
+        foreach ($candidate in @($script:DATGalleryModuleName, 'DriverAutomationTool')) {
+            if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath "$candidate.psd1")) {
+                $moduleName = $candidate
+                $manifestFound = $true
+                break
+            }
+        }
+    }
+    if ($manifestFound) {
         $installType = if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath 'PSGetModuleInfo.xml')) { 'Gallery' } else { 'Module' }
 
-        # <...>\DriverAutomationTool\<version> -> <...>\DriverAutomationTool
+        # <...>\<module name>\<version> -> <...>\<module name>
         $moduleRoot = $ProgramDirectory.TrimEnd('\', '/')
         $leaf = Split-Path -Path $moduleRoot -Leaf
         $parent = Split-Path -Path $moduleRoot -Parent
@@ -294,7 +307,7 @@ function Get-DATInstallInfo {
 function Get-DATModuleLaunchCommand {
     <#
     .SYNOPSIS
-        Builds the -Command text that starts a command from the DriverAutomationTool module.
+        Builds the -Command text that starts a command from the tool's PowerShell Gallery module.
     .DESCRIPTION
         Used for a module install, where the module folder is versioned and Update-Module adds a
         new one: a shortcut or scheduled task that named a versioned folder would keep starting the

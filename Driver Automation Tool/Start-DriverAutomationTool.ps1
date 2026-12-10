@@ -496,10 +496,11 @@ function Get-DATShortcutLaunchCommand {
         Returns the -Command text a desktop shortcut runs for a PowerShell Gallery install, or an
         empty string for a standalone (ZIP) install.
     .DESCRIPTION
-        A module install has DriverAutomationTool.psd1 beside this launcher; the standalone build
-        never does. Its folder is <Modules>\DriverAutomationTool\<version>, which Update-Module
-        replaces, so the shortcut imports the module from the unversioned DriverAutomationTool
-        folder -- PowerShell loads the newest version in it -- and runs Start-DriverAutomationTool.
+        A module install has DriverAutomationTool-Official.psd1 (or DriverAutomationTool.psd1)
+        beside this launcher; the standalone build never does. Its folder is
+        <Modules>\<module name>\<version>, which Update-Module replaces, so the shortcut imports
+        the module from the unversioned module folder -- PowerShell loads the newest version in
+        it -- and runs Start-DriverAutomationTool.
         A path rather than the bare module name, because Windows PowerShell (which the shortcut
         starts) does not search the PowerShell 7 module folders.
 
@@ -512,12 +513,18 @@ function Get-DATShortcutLaunchCommand {
         [Parameter(Mandatory)][AllowEmptyString()][string]$AppRoot
     )
 
-    if ([string]::IsNullOrEmpty($AppRoot) -or -not (Test-Path -LiteralPath (Join-Path $AppRoot 'DriverAutomationTool.psd1'))) { return '' }
+    if ([string]::IsNullOrEmpty($AppRoot)) { return '' }
+    # The same names, in the same order, as Get-DATInstallInfo in the core module
+    $moduleName = ''
+    foreach ($candidate in @('DriverAutomationTool-Official', 'DriverAutomationTool')) {
+        if (Test-Path -LiteralPath (Join-Path $AppRoot "$candidate.psd1")) { $moduleName = $candidate; break }
+    }
+    if ([string]::IsNullOrEmpty($moduleName)) { return '' }
     $moduleRoot = $AppRoot.TrimEnd('\', '/')
     $parent = Split-Path -Path $moduleRoot -Parent
     $parsedVersion = $null
     if (-not [string]::IsNullOrEmpty($parent) -and [version]::TryParse((Split-Path -Path $moduleRoot -Leaf), [ref]$parsedVersion) -and
-        (Split-Path -Path $parent -Leaf) -eq 'DriverAutomationTool') {
+        (Split-Path -Path $parent -Leaf) -eq $moduleName) {
         $moduleRoot = $parent
     }
     return "& { Import-Module '$($moduleRoot.Replace("'", "''"))' -ErrorAction Stop; Start-DriverAutomationTool; exit `$LASTEXITCODE }"
