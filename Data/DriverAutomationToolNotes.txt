@@ -6,7 +6,7 @@ IMPORTANT
 Version 10.5.3
 What's New & Fixed
 
-- PowerShell Gallery — the tool can be installed from the PowerShell Gallery with Install-Module DriverAutomationTool-Official -Scope AllUsers, then started with Start-DriverAutomationTool; a Gallery install still tells you when a new version is out, but is updated with Update-Module DriverAutomationTool-Official instead of downloading over itself; the About page shows the command with a Copy button.
+- PowerShell Gallery — the tool can be installed from the PowerShell Gallery with Install-Module DriverAutomationTool -Scope AllUsers, then started with Start-DriverAutomationTool; a Gallery install still tells you when a new version is out, but is updated with Update-Module DriverAutomationTool instead of downloading over itself; the About page shows the command with a Copy button; the same release is also published as DriverAutomationTool-Official, so an install under that name keeps updating with Update-Module DriverAutomationTool-Official.
 
 Version 10.5.2
 What's New & Fixed
