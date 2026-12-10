@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.3.0
+     Version:       10.5.4.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,7 +40,7 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.3.0"
+[version]$global:ScriptRelease = "10.5.4.0"
 $global:ScriptBuildDate = "06-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
@@ -75,10 +75,10 @@ function Get-DATScriptDirectory {
 # Get-DATApplicationPath is the one place both are turned into folder paths; Set-DATApplicationPath
 # publishes them as the $global: variables the rest of the tool reads.
 
-# The PowerShell Gallery package. The plain DriverAutomationTool ID belongs to another Gallery
-# account, so the tool is published as DriverAutomationTool-Official; Get-DATInstallInfo also
-# recognises the plain name, in case the tool is ever published under it as well.
-[string]$script:DATGalleryModuleName = 'DriverAutomationTool-Official'
+# The PowerShell Gallery package. The tool is published as DriverAutomationTool and, for installs
+# made before the plain ID was transferred to the project (2026-12-10), as
+# DriverAutomationTool-Official too; Get-DATInstallInfo recognises both and names the one installed.
+[string]$script:DATGalleryModuleName = 'DriverAutomationTool'
 
 function Get-DATDefaultDataDirectory {
     <#
@@ -236,7 +236,7 @@ function Get-DATInstallInfo {
         InstallType is one of:
           Gallery    -- installed from the PowerShell Gallery (Install-Module, Install-PSResource
                         or Save-Module). The program directory holds the module manifest
-                        (DriverAutomationTool-Official.psd1) and the PSGetModuleInfo.xml that
+                        (DriverAutomationTool.psd1) and the PSGetModuleInfo.xml that
                         PowerShellGet and PSResourceGet write beside it.
           Module     -- the module layout without PSGetModuleInfo.xml: a staged build or a
                         module folder copied by hand.
@@ -244,8 +244,8 @@ function Get-DATInstallInfo {
 
         The standalone build never carries the module manifest at its root: the Gallery
         manifest lives under Build\Gallery and is only copied in by the Gallery build, so its
-        presence reliably marks a module install. A DriverAutomationTool.psd1 manifest is
-        recognised too, and ModuleName and UpdateCommand then carry that name.
+        presence reliably marks a module install. A DriverAutomationTool-Official.psd1 manifest
+        is recognised too, and ModuleName and UpdateCommand then carry that name.
 
         A module install is managed by PowerShellGet, so it must never be overwritten in place:
         CanSelfUpdate is $false and UpdateCommand is what the administrator runs instead.
@@ -264,7 +264,7 @@ function Get-DATInstallInfo {
     $moduleRoot = ''
     $manifestFound = $false
     if (-not [string]::IsNullOrEmpty($ProgramDirectory)) {
-        foreach ($candidate in @($script:DATGalleryModuleName, 'DriverAutomationTool')) {
+        foreach ($candidate in @($script:DATGalleryModuleName, 'DriverAutomationTool-Official')) {
             if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath "$candidate.psd1")) {
                 $moduleName = $candidate
                 $manifestFound = $true

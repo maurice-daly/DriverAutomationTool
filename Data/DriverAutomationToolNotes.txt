@@ -3,6 +3,11 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.4
+What's New & Fixed
+
+- PowerShell Gallery — the tool is now published on the PowerShell Gallery as DriverAutomationTool: install it with Install-Module DriverAutomationTool -Scope AllUsers and update it with Update-Module DriverAutomationTool; each release is also published as DriverAutomationTool-Official, so an install under that name keeps updating with Update-Module DriverAutomationTool-Official; the About page shows the right command for your install, with a Copy button.
+
 Version 10.5.3
 What's New & Fixed
 

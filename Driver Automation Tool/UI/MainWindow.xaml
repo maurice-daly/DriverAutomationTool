@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.3" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.4" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -9848,7 +9848,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.3" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.4" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -9942,7 +9942,7 @@
                                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                                                     <TextBox x:Name="txt_ModuleUpdateCommand" Style="{StaticResource RoundedTextBox}"
                                                              IsReadOnly="True" Height="32" MinWidth="280" FontFamily="Consolas"
-                                                             Text="Update-Module DriverAutomationTool-Official"/>
+                                                             Text="Update-Module DriverAutomationTool"/>
                                                     <Button x:Name="btn_CopyModuleUpdateCommand" Style="{StaticResource RoundedButton}"
                                                             Height="32" Margin="8,0,0,0" ToolTip="Copy the command to the clipboard">
                                                         <TextBlock><Run Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Copy"/></TextBlock>
