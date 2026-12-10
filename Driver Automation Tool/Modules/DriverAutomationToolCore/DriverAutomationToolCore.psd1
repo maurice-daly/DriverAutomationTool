@@ -1,9 +1,9 @@
 @{
     RootModule        = 'DriverAutomationToolCore.psm1'
-    ModuleVersion     = '10.5.0.0'
+    ModuleVersion     = '10.5.2.0'
     GUID              = 'a3e0e746-8e3a-4c5b-b8d0-3b2e4f6a9c1d'
     Author            = 'Maurice Daly'
-    CompanyName       = 'MSEndpointMgr'
+    CompanyName       = 'Maurice Daly'
     Copyright         = '(c) Maurice Daly. All rights reserved. Licensed under the PolyForm Shield License 1.0.0.'
     Description       = 'Core functions for Driver Automation Tool'
     PowerShellVersion = '5.1'
@@ -194,6 +194,14 @@
         'Get-DATInterruptedRunReport',
         'Get-DATAvailableUpdate',
         'Update-DATApplication',
+        'Get-DATDefaultDataDirectory',
+        'Get-DATApplicationPath',
+        'Set-DATApplicationPath',
+        'Get-DATSettingsDirectory',
+        'Get-DATInstallInfo',
+        'Get-DATModuleLaunchCommand',
+        'Initialize-DATDataDirectory',
+        'Invoke-DATDataMigration',
         'Repair-DATBiosPackageNames',
         'Remove-DATBiosDuplicatePackages',
         'Repair-DATDriverPackageNames',
@@ -216,9 +224,4 @@
     VariablesToExport = '*'
     CmdletsToExport   = @()
     AliasesToExport    = @()
-    PrivateData       = @{
-        PSData = @{
-            LicenseUri = 'https://polyformproject.org/licenses/shield/1.0.0'
-        }
-    }
 }

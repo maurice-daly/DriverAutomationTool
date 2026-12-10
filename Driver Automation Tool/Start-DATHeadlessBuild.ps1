@@ -5,7 +5,9 @@
     Loads a BuildConfig.json file, imports the DriverAutomationToolCore module,
     and processes all configured models without launching the UI.
 .PARAMETER ConfigPath
-    Path to a BuildConfig.json file. Defaults to Settings\BuildConfig.json.
+    Path to a BuildConfig.json file. Defaults to Settings\BuildConfig.json in the data directory
+    (%ProgramData%\Driver Automation Tool). A copy left in the program folder's
+    Settings by an older version is used when the data directory has none.
 .NOTES
     Required Notice: Copyright (c) Maurice Daly. All rights reserved.
     License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -18,18 +20,24 @@ param (
 $ErrorActionPreference = 'Stop'
 $scriptRoot = $PSScriptRoot
 
-# Default config path
-if ([string]::IsNullOrEmpty($ConfigPath)) {
-    $ConfigPath = Join-Path $scriptRoot 'Settings\BuildConfig.json'
-}
-
-# Import core module
+# Import core module. It resolves the program directory (this folder) and the data directory, and
+# creates the data directory and migrates an older install's state into it.
 $modulePath = Join-Path $scriptRoot 'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'
 if (-not (Test-Path $modulePath)) {
     Write-Error "Core module not found: $modulePath"
     exit 1
 }
 Import-Module $modulePath -Force
+$datPaths = Get-DATApplicationPath -ProgramDirectory $scriptRoot -DataDirectory $global:DataDirectory
+
+# Default config path
+if ([string]::IsNullOrEmpty($ConfigPath)) {
+    $ConfigPath = Join-Path $datPaths.SettingsDirectory 'BuildConfig.json'
+    $legacyConfigPath = Join-Path $scriptRoot 'Settings\BuildConfig.json'
+    if (-not (Test-Path -LiteralPath $ConfigPath) -and (Test-Path -LiteralPath $legacyConfigPath)) {
+        $ConfigPath = $legacyConfigPath
+    }
+}
 
 # Override execution mode -- module default uses [Environment]::UserInteractive which
 # is $true in a console session. Headless builds are always 'Scheduled Task'.
@@ -65,9 +73,9 @@ function Send-DATHeadlessPreflightFailure {
     }
 }
 
-# Resolve paths (use config overrides if specified, otherwise default to script-relative)
-$packagePath  = if ($config.PackagePath) { $config.PackagePath } else { Join-Path $scriptRoot 'Packages' }
-$storagePath  = if ($config.TempPath)    { $config.TempPath }    else { Join-Path $scriptRoot 'Temp' }
+# Resolve paths (use config overrides if specified, otherwise default to the data directory)
+$packagePath  = if ($config.PackagePath) { $config.PackagePath } else { $datPaths.PackagesDirectory }
+$storagePath  = if ($config.TempPath)    { $config.TempPath }    else { $datPaths.TempDirectory }
 
 # Ensure paths exist
 foreach ($dir in @($packagePath, $storagePath)) {
@@ -80,7 +88,7 @@ foreach ($dir in @($packagePath, $storagePath)) {
 # Align the module temp directory with the configured storage path BEFORE the pre-fetch
 # below. Catalog helpers (Get-DATBiosCatalog / Get-DATOEMModelInfo) cache to
 # $global:TempDirectory; without this the pre-fetch would read/write the module default
-# (<scriptRoot>\Temp) while Start-DATModelProcessing later uses $storagePath, causing the
+# (<data directory>\Temp) while Start-DATModelProcessing later uses $storagePath, causing the
 # pre-fetch to consult a stale/empty cache and resolve no version (#817). Setting it here
 # keeps both phases consistent. Start-DATModelProcessing sets the same value again.
 $global:TempDirectory = $storagePath

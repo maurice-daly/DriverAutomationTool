@@ -3,6 +3,11 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.2
+What's New & Fixed
+
+- Data Folder — settings, logs, downloads, tools and update backups are now kept in %ProgramData%\Driver Automation Tool instead of the tool's own folder, so they survive updates; on first start the tool copies them from the old folder (nothing newer is overwritten and the old folder is not changed); temporary files and packages are left where they are; the About page shows the data folder and opens it.
+
 Version 10.5.0
 What's New & Fixed
 

@@ -9645,9 +9645,9 @@ $btn_RefreshModels.Add_Click({
 
     $script:RefreshPS = [powershell]::Create()
     $script:RefreshPS.Runspace = $script:RefreshRunspace
-    # Resolve temp storage path from registry (same as build runspace) with fallback to app Temp folder
+    # Resolve temp storage path from registry (same as build runspace) with fallback to the data directory's Temp folder
     $regConfig = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-    $refreshTempDir = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { Join-Path $global:ScriptDirectory 'Temp' }
+    $refreshTempDir = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { (Get-DATApplicationPath -DataDirectory $global:DataDirectory).TempDirectory }
 
     [void]$script:RefreshPS.AddScript({
         param($CoreModulePath, $RequiredOEMs, $OS, $Architecture, $PackageType, $TempDir, $UseDATAPICatalog, $WebRequestTimeoutSec, $HPDriverPackSource)
@@ -11731,8 +11731,7 @@ function Save-DATModelSelections {
         Stores OEM, Model and Baseboards so selections can be restored by baseboard
         match even when the model list changes (e.g. after an OS change).
     #>
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path $settingsDir)) { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null }
+    $settingsDir = Get-DATSettingsDirectory
     $jsonPath = Join-Path $settingsDir 'SelectedModels.json'
 
     $selections = @($script:ModelData | Where-Object { $_.Selected } | ForEach-Object {
@@ -11749,7 +11748,7 @@ function Restore-DATModelSelections {
         First matches on OEM + Model name, then falls back to OEM + Baseboards overlap
         so selections survive OS changes where model names may differ but hardware IDs stay the same.
     #>
-    $jsonPath = Join-Path $global:ScriptDirectory 'Settings\SelectedModels.json'
+    $jsonPath = Join-Path (Get-DATSettingsDirectory) 'SelectedModels.json'
 
     # A profile apply hands its exact model list to us in-memory via
     # $script:PendingProfileModels. Prefer that over the on-disk SelectedModels.json so a
@@ -11876,8 +11875,8 @@ $btn_RenameProfile = $Window.FindName('btn_RenameProfile')
 $btn_DeleteProfile = $Window.FindName('btn_DeleteProfile')
 
 function Get-DATProfilesPath {
-    # Resolve at call time -- $global:ScriptDirectory may not be set when this region loads.
-    return (Join-Path $global:ScriptDirectory 'Settings\Profiles.json')
+    # Resolve at call time -- the data directory's Settings folder (Get-DATSettingsDirectory).
+    return (Join-Path (Get-DATSettingsDirectory) 'Profiles.json')
 }
 
 function Get-DATProfiles {
@@ -11915,8 +11914,7 @@ function Get-DATProfiles {
 
 function Save-DATProfilesFile {
     param ([Parameter(Mandatory)][AllowEmptyCollection()][array]$Profiles)
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path $settingsDir)) { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null }
+    $settingsDir = Get-DATSettingsDirectory
 
     # Flatten any nested/corrupted entries before serialising so ConvertTo-Json always sees a
     # clean flat list of profile objects (avoids re-writing the {value:[...];Count:N} shape).
@@ -12156,9 +12154,8 @@ function Invoke-DATApplyProfile {
         # would wipe the seed before this profile's refresh restores it. The in-memory list
         # survives that race and is only cleared once it actually matches grid rows.
         $script:PendingProfileModels = $models
-        $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-        if (-not (Test-Path $settingsDir)) { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null }
-        $modelsJson = if ($models.Count -eq 0) { '[]' } else { ConvertTo-Json @($models) -Depth 3 -Compress }
+        $settingsDir = Get-DATSettingsDirectory
+        $modelsJson =if ($models.Count -eq 0) { '[]' } else { ConvertTo-Json @($models) -Depth 3 -Compress }
         [void](Write-DATJsonFileAtomic -Path (Join-Path $settingsDir 'SelectedModels.json') -Content $modelsJson)
     } finally {
         $script:SuppressModelRefresh = $false
@@ -12948,7 +12945,7 @@ function Update-DATWizardPackaging {
         Add-DATWizardSummaryRow -Label 'Site' -Value $(if ($global:SiteCode) { "$($global:SiteCode) on $($reg.SiteServer)" } else { 'Not connected' }) -Attention:([string]::IsNullOrEmpty($global:SiteCode))
     }
     Add-DATWizardSummaryRow -Label 'Package storage' -Value $storageText -Attention:$storageMissing
-    Add-DATWizardSummaryRow -Label 'Temporary storage' -Value $(if ($temp) { $temp } else { Join-Path $global:ScriptDirectory 'Temp' })
+    Add-DATWizardSummaryRow -Label 'Temporary storage' -Value $(if ($temp) { $temp } else { (Get-DATApplicationPath -DataDirectory $global:DataDirectory).TempDirectory })
     switch ($target) {
         'Configuration Manager' {
             $folder = if ($chk_CustomConsoleFolder.IsChecked -eq $true -and $txt_ConsoleFolderPath.Text) { [string]$txt_ConsoleFolderPath.Text } else { 'Default' }
@@ -14530,7 +14527,7 @@ $btn_Build.Add_Click({
     $resolvedModulePath = (Resolve-Path $modulePath).Path
 
     # Read user-configured storage paths from registry (already validated above)
-    $tempStoragePath = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { Join-Path $global:ScriptDirectory 'Temp' }
+    $tempStoragePath = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { (Get-DATApplicationPath -DataDirectory $global:DataDirectory).TempDirectory }
 
     # Capture the complete Intune auth context before opening the background runspace.
     $intuneAuthContext = $null
@@ -17917,7 +17914,7 @@ $btn_BrowseConsoleFolder.Add_Click({
 
 #region Issue Reporting
 
-$script:IssueReportPath = Join-Path -Path $global:ScriptDirectory -ChildPath "Settings\ReportedIssues.json"
+$script:IssueReportPath = Join-Path -Path (Get-DATSettingsDirectory) -ChildPath 'ReportedIssues.json'
 
 function Get-DATReportedIssues {
     if (Test-Path -Path $script:IssueReportPath) {
@@ -20945,7 +20942,7 @@ $btn_Schedule.Add_Click({
         }
     }
 
-    $configPath = Join-Path $global:ScriptDirectory 'Settings\BuildConfig.json'
+    $configPath = Join-Path (Get-DATSettingsDirectory) 'BuildConfig.json'
     $txt_ScheduleConfigPath.Text = $configPath
 
     # Show overlay immediately with defaults so the UI feels responsive
@@ -22564,8 +22561,9 @@ $btn_CustomBuild.Add_Click({
 
     # Read paths from registry
     $regConfig = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-    $tempStorage = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { Join-Path $global:ScriptDirectory 'Temp' }
-    $packageStorage = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.PackageStoragePath)) { $regConfig.PackageStoragePath } else { Join-Path $global:ScriptDirectory 'Packages' }
+    $defaultPaths = Get-DATApplicationPath -DataDirectory $global:DataDirectory
+    $tempStorage = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { $defaultPaths.TempDirectory }
+    $packageStorage = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.PackageStoragePath)) { $regConfig.PackageStoragePath } else { $defaultPaths.PackagesDirectory }
 
     # Get OS version from dropdown
     $osLabel = if ($null -ne $cmb_CustomOS.SelectedItem) { $cmb_CustomOS.SelectedItem.Content } else { 'Windows 11 - 24H2' }
@@ -26863,7 +26861,7 @@ $btn_BuildToastTestPackage.Add_Click({
         # The module import resets these to their defaults; keep the UI's values.
         $global:RegPath = $RegPath
         $global:ScriptDirectory = $ScriptDirectory
-        $global:ToolsDirectory = Join-Path $ScriptDirectory 'Tools'
+        $global:ToolsDirectory = (Get-DATApplicationPath -ProgramDirectory $ScriptDirectory -DataDirectory $global:DataDirectory).ToolsDirectory
         if (-not [string]::IsNullOrEmpty($TempDirectory)) { $global:TempDirectory = $TempDirectory }
         if (-not [string]::IsNullOrEmpty($LogDirectory)) { $global:LogDirectory = $LogDirectory }
         try {
@@ -31340,8 +31338,13 @@ $btn_CheckUpdate.Add_Click({
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Unable to check for updates."
         } elseif ($updateInfo.UpdateAvailable) {
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($updateInfo.LatestVersion)"
-            $btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
-            $btn_ApplyUpdate.Visibility = 'Visible'
+            if ($updateInfo.CanSelfUpdate -eq $false) {
+                # A PowerShell Gallery install is updated with Update-Module, never in place
+                Show-DATModuleUpdateNotice -UpdateInfo $updateInfo
+            } else {
+                $btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
+                $btn_ApplyUpdate.Visibility = 'Visible'
+            }
         } else {
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - You are up to date."
         }
@@ -31356,6 +31359,61 @@ $btn_CheckUpdate.Add_Click({
 $script:btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
 $script:txt_UpdateProgress = $Window.FindName('txt_UpdateProgress')
 
+# Installation details (About page). Settings, logs and downloads are kept in the data directory
+# for every install type; a PowerShell Gallery install is updated with Update-Module rather than
+# by the in-place self-update, because PowerShellGet manages its versioned module folder.
+$script:InstallInfo = Get-DATInstallInfo
+$script:pnl_ModuleUpdate = $Window.FindName('pnl_ModuleUpdate')
+$script:txt_ModuleUpdateCommand = $Window.FindName('txt_ModuleUpdateCommand')
+$script:txt_ModuleUpdateMessage = $Window.FindName('txt_ModuleUpdateMessage')
+$txt_AboutInstallType = $Window.FindName('txt_AboutInstallType')
+$txt_AboutDataFolder = $Window.FindName('txt_AboutDataFolder')
+$txt_AboutInstallType.Text = switch ($script:InstallInfo.InstallType) {
+    'Gallery' { "Installed from the PowerShell Gallery: $($script:InstallInfo.ProgramDirectory)" }
+    'Module'  { "PowerShell module (not installed by PowerShellGet): $($script:InstallInfo.ProgramDirectory)" }
+    default   { "Standalone: $($script:InstallInfo.ProgramDirectory)" }
+}
+$txt_AboutDataFolder.Text = "Data folder: $($global:DataDirectory)"
+$script:txt_ModuleUpdateCommand.Text = $script:InstallInfo.UpdateCommand
+if ($script:InstallInfo.InstallType -eq 'Module') {
+    $script:txt_ModuleUpdateMessage.Text = 'This copy is a PowerShell module that was not installed from the PowerShell Gallery, so it is not updated in place. Install the Gallery version in an elevated PowerShell, then restart the tool:'
+}
+
+$Window.FindName('btn_OpenDataFolder').Add_Click({
+    $dataFolder = $global:DataDirectory
+    if (-not [string]::IsNullOrEmpty($dataFolder) -and (Test-Path -LiteralPath $dataFolder)) {
+        Start-Process explorer.exe -ArgumentList "`"$dataFolder`""
+    } else {
+        Show-DATInfoDialog -Title 'Data Folder Not Found' -Type Warning -Message "The data folder was not found at:`n`n$dataFolder`n`nIt is created the next time the tool starts as administrator."
+    }
+})
+
+$Window.FindName('btn_CopyModuleUpdateCommand').Add_Click({
+    try {
+        [System.Windows.Clipboard]::SetText($script:txt_ModuleUpdateCommand.Text)
+        Write-DATActivityLog "Copied to the clipboard: $($script:txt_ModuleUpdateCommand.Text)" -Level Info
+    } catch {
+        Write-DATActivityLog "Could not copy the update command: $($_.Exception.Message)" -Level Warn
+    }
+})
+
+function Show-DATModuleUpdateNotice {
+    <#
+    .SYNOPSIS
+        Tells the administrator how to update a PowerShell Gallery install.
+    .DESCRIPTION
+        The in-place self-update would overwrite a versioned module folder PowerShellGet manages,
+        so it is never offered for a module install. The About page shows the command to run
+        instead (with a Copy button), and the activity log and the log file record it.
+    #>
+    param ([Parameter(Mandatory)]$UpdateInfo)
+
+    $script:btn_ApplyUpdate.Visibility = 'Collapsed'
+    $script:txt_ModuleUpdateCommand.Text = [string]$UpdateInfo.UpdateCommand
+    $script:pnl_ModuleUpdate.Visibility = 'Visible'
+    Write-DATActivityLog "Update available: v$($UpdateInfo.LatestVersion). This copy was installed as a PowerShell module, so it is not updated in place -- run '$($UpdateInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Level Info
+}
+
 function Start-DATSelfUpdate {
     <#
     .SYNOPSIS
@@ -31365,7 +31423,18 @@ function Start-DATSelfUpdate {
         About page, so a progress dialog covers the run and a failure is reported in a dialog. The
         main window stays disabled meanwhile, so a build cannot start while the module files are
         being replaced. Startup holds its model refresh for the same reason, and this runs it.
+
+        Standalone installs only: a PowerShell Gallery install is pointed at Update-Module
+        (Show-DATModuleUpdateNotice) and its files are never overwritten.
     #>
+    if ($script:InstallInfo -and -not $script:InstallInfo.CanSelfUpdate) {
+        Show-DATModuleUpdateNotice -UpdateInfo ([pscustomobject]@{ LatestVersion = 'newer'; UpdateCommand = $script:InstallInfo.UpdateCommand })
+        if ($script:AutoRefreshPending -and -not $script:WindowClosing) {
+            $script:AutoRefreshPending = $false
+            Invoke-DATRefreshModelsClick
+        }
+        return
+    }
     $script:btn_ApplyUpdate.IsEnabled = $false
     $btn_CheckUpdate.IsEnabled = $false
     $script:txt_UpdateProgress.Visibility = 'Visible'
@@ -31467,8 +31536,8 @@ function Start-DATSelfUpdate {
             $sourceContents = (Get-ChildItem -Path $sourceDir | Select-Object -ExpandProperty Name) -join ', '
             Write-UpdateLog "Source contents: $sourceContents"
 
-            # Back up Modules and UI folders as a ZIP to the install directory's Backup folder
-            $backupRoot = Join-Path $InstallDir 'Backup'
+            # Back up Modules and UI folders as a ZIP to the Backup folder in the data directory
+            $backupRoot = (Get-DATApplicationPath -ProgramDirectory $InstallDir -DataDirectory $global:DataDirectory).BackupDirectory
             if (-not (Test-Path $backupRoot)) { New-Item -Path $backupRoot -ItemType Directory -Force | Out-Null }
             $backupZip = Join-Path $backupRoot "DATBackup_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
             Write-UpdateLog "Backing up Modules and UI to: $backupZip"
@@ -33115,7 +33184,7 @@ try {
             $txt_TempStorage.Text = $savedConfig.TempStoragePath
             Update-DATDiskFreeSpace -Path $savedConfig.TempStoragePath -ProgressBar $progress_TempFreeSpace -Label $txt_TempFreeSpace -Container $grid_TempFreeSpace
         } else {
-            $defaultTempPath = Join-Path $global:ScriptDirectory 'Temp'
+            $defaultTempPath = (Get-DATApplicationPath -DataDirectory $global:DataDirectory).TempDirectory
             Write-Host "  Temp Storage  : " -NoNewline -ForegroundColor DarkGray
             Write-Host "$defaultTempPath (default)" -ForegroundColor DarkYellow
             $txt_TempStorage.Text = $defaultTempPath
@@ -33134,7 +33203,7 @@ try {
         }
 
         # Restore Backup path
-        $defaultBackupPath = Join-Path $global:ScriptDirectory 'Backup'
+        $defaultBackupPath = (Get-DATApplicationPath -DataDirectory $global:DataDirectory).BackupDirectory
         if (-not [string]::IsNullOrEmpty($savedConfig.BackupPath)) {
             Write-Host "  Backup Path   : " -NoNewline -ForegroundColor DarkGray
             Write-Host $savedConfig.BackupPath -ForegroundColor White
@@ -34174,7 +34243,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.0"
+$script:versionString = "v10.5.2"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -35462,11 +35531,27 @@ $Window.Add_ContentRendered({
             Write-DATActivityLog "Update available: v$($startupUpdateInfo.LatestVersion) (current: $($global:ScriptRelease.ToString(3)))" -Level Info
             # Ready the About page first: a failed update is retried from there, and Later can still install from it
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($startupUpdateInfo.LatestVersion)"
-            $script:btn_ApplyUpdate.Visibility = 'Visible'
-            $updateConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to update now? You will be asked to restart when it finishes." `
-                -Type Info -ConfirmLabel 'Update Now' -CancelLabel 'Later'
-            if ($updateConfirm) { Start-DATSelfUpdate }
+            # A PowerShell Gallery install is updated with Update-Module, never in place
+            $moduleUpdate = ($startupUpdateInfo.CanSelfUpdate -eq $false)
+            if ($moduleUpdate) {
+                Show-DATModuleUpdateNotice -UpdateInfo $startupUpdateInfo
+            } else {
+                $script:btn_ApplyUpdate.Visibility = 'Visible'
+            }
+            if ($moduleUpdate) {
+                # Say how to update it, and offer to copy the command
+                $copyConfirm = Show-DATConfirmDialog -Title 'Update Available' `
+                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nThis copy was installed from the PowerShell Gallery, so it is updated by PowerShellGet rather than in place. Close the tool, run this command in an elevated PowerShell, then start the tool again:`n`n    $($startupUpdateInfo.UpdateCommand)" `
+                    -Type Info -ConfirmLabel 'Copy Command' -CancelLabel 'Later'
+                if ($copyConfirm) {
+                    try { [System.Windows.Clipboard]::SetText([string]$startupUpdateInfo.UpdateCommand) } catch { }
+                }
+            } else {
+                $updateConfirm = Show-DATConfirmDialog -Title 'Update Available' `
+                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to update now? You will be asked to restart when it finishes." `
+                    -Type Info -ConfirmLabel 'Update Now' -CancelLabel 'Later'
+                if ($updateConfirm) { Start-DATSelfUpdate }
+            }
         }
     } catch {
         Write-DATActivityLog "Startup update check failed: $($_.Exception.Message)" -Level Warn
@@ -35577,6 +35662,9 @@ $script:WhatsNewFeatures = @(
     # 10.5.0: the Build Wizard sets up a build in five questions, and the Build Progress page follows
     # a running build (its sidebar item appears once a build starts)
     [pscustomobject]@{ Id = 'build-wizard-10.5.0';             Dot = 'dot_BuildWizard';        Parent = '';                   Pill = 'pill_BuildWizard';                Zone = 'zone_BuildWizard';                Controls = @('btn_WizNext') }
+    # 10.5.2: the About page shows the install type and the data folder (settings, logs and downloads
+    # now live under %ProgramData%), and a PowerShell Gallery install is told to run Update-Module
+    [pscustomobject]@{ Id = 'data-folder-gallery-10.5.2';      Dot = 'dot_About';              Parent = '';                   Pill = 'pill_InstallInfo';                Zone = 'zone_InstallInfo';                Controls = @('btn_OpenDataFolder', 'btn_CopyModuleUpdateCommand') }
     # 10.5.0: the tool and its scripts are licensed under the PolyForm Shield License 1.0.0 (About page)
     [pscustomobject]@{ Id = 'license-polyform-10.5.0';         Dot = 'dot_About';              Parent = '';                   Pill = 'pill_License';                    Zone = 'zone_License';                    Controls = @('link_ViewLicense') }
 )
@@ -35678,22 +35766,16 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.0.0'
+$script:WhatsNewReleaseVersion = '10.5.2.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Dark Theme Branding'; Text = 'Custom Branding on the Toast Notifications page takes a second, optional banner for dark themes. Notifications show it instead of the banner image when they use the Dark theme, a custom theme with a dark background, or the System theme on a device set to dark mode. Leave it empty to keep one banner on every theme. The toast previews show the banner for the theme you have selected.' }
-    [pscustomobject]@{ Category = 'Scheduled Builds'; Text = 'Scheduled builds now use your custom branding banners. The schedule never saved the banner image, so notifications from scheduled builds always showed the default banner. Save the schedule again to pick up your banners.' }
-    [pscustomobject]@{ Category = 'PowerShell 7.7'; Text = 'The tool now starts in PowerShell 7.7 and later, which Microsoft ships only as a Microsoft Store package. On first launch it stopped with "Requested registry access is not allowed", because the Store package cannot create the tool''s registry key the usual way, even when run as administrator.' }
-    [pscustomobject]@{ Category = 'Panasonic Task Sequences'; Text = 'Panasonic driver packages now match in the task sequence (Invoke-CMApplyDriverPackage.ps1 4.3.9). The script named the device Panasonic Corporation while the packages are stamped Panasonic, so every package was filtered out. A board such as FZ55-3H now matches its model ID. Panasonic BIOS matching is still not supported in task sequences.' }
-    [pscustomobject]@{ Category = 'Models Without a Driver Pack'; Text = 'Model Selection now lists HP models that HP supports on a Windows 11 release but publishes no driver pack for, and ThinkCentre neo models that Lenovo leaves out of its driver pack catalog. They are built from the OEM''s individual drivers in Latest Drivers mode, whatever build type you have chosen, and Package Details shows where their drivers come from. They are listed only when the DAT API is the catalog source.' }
-    [pscustomobject]@{ Category = 'Defender Scanning'; Text = 'Every download, and everything extracted from it, is scanned with Microsoft Defender before it is packaged. When a threat is found, the item is stopped and its download deleted, or the whole build is stopped if you choose. Defender''s security intelligence is updated first when it is more than 24 hours old. Set it up in Common Settings, under Security. Scheduled builds use the same settings.' }
-    [pscustomobject]@{ Category = 'Vulnerability Checks'; Text = 'Drivers and BIOS are checked against known vulnerabilities (CVEs) from NVD and CISA''s Known Exploited Vulnerabilities catalog. Findings are scored by CVSS, and by default a finding of Medium or above adds a warning. You can also hold a package from a chosen level, or when a vulnerability is known to be exploited: it is built but not distributed or uploaded, and kept in the Held folder of the package path for review. The advisory data is downloaded when DAT starts, once the last copy is a day old. Common Settings, under Security, sets the levels and sources.' }
-    [pscustomobject]@{ Category = 'Build Wizard'; Text = 'A new Build Wizard in the sidebar sets up a build in five steps: where the packages go, which models (including just the models with updates, or everything in your inventory), how they are made, where they are distributed, and a review of what will happen to each model. Everything else comes from your saved settings, and the security checks, distribution point groups and logic package can be changed for one build. Model Selection is unchanged, and a saved profile fills in the wizard.' }
-    [pscustomobject]@{ Category = 'License'; Text = 'The Driver Automation Tool and its scripts are now licensed under the PolyForm Shield License 1.0.0. Its main condition is that they are not used to provide a product that competes with them, or with any product the author provides using them. View License on the About page shows the full terms, and each script carries its copyright notice.' }
-    [pscustomobject]@{ Category = 'Build Progress'; Text ='A new Build Progress window, nearly as large as DAT, replaces the old build progress window: the current item''s steps across the top, including the Defender scan and CVE check, the activity for that item grouped by step with warning and error filters, and the queue of what is next and what has finished, with each item''s security result. It shows what is downloading right now, with the file count, size and speed. Hide it to keep working; Show progress opens it again.' }
+    [pscustomobject]@{ Category = 'Data Folder'; Text = 'Settings, logs, downloads, tools and update backups are now kept in %ProgramData%\Driver Automation Tool instead of the tool''s own folder, so they survive updates. On first start the tool copies them from the old folder (nothing newer is overwritten and the old folder is not changed); temporary files and packages are left where they are. The About page shows the data folder and opens it.' }
+    # The PowerShell Gallery item is held until the DriverAutomationTool package ID on the Gallery
+    # is ours (another account owns it as of 10.5.1): announcing Install-Module before then could
+    # point users at a package someone else publishes.
 )
 
 function Get-DATWhatsNewModalShownVersion {

@@ -1,10 +1,10 @@
 <#
     ===========================================================================
      Created by:    Maurice Daly
-     Organization:  MSEndpointMgr / Patch My PC
+     Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.0.0
+     Version:       10.5.2.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,7 +40,7 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.0.0"
+[version]$global:ScriptRelease = "10.5.2.0"
 $global:ScriptBuildDate = "06-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
@@ -61,17 +61,267 @@ function Get-DATScriptDirectory {
     }
 }
 
-# Determine install directory
-if ([boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $true) {
-    $global:ScriptDirectory = (Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue).InstallDirectory
-}
-if ([string]::IsNullOrEmpty($global:ScriptDirectory) -or $global:ScriptDirectory -like "C:\Windows\Temp*") {
-    [string]$global:ScriptDirectory = Join-Path -Path $env:SystemDrive -ChildPath "Program Files\MSEndpointMgr\Driver Automation Tool"
+#region Program and data directories
+
+# The tool keeps two roots apart:
+#   Program directory -- the shipped, read-only files: UI, Scripts, Branding, Data, Modules and the
+#                        entry scripts. A standalone (ZIP) install, a PowerShell Gallery module
+#                        folder or a development checkout.
+#   Data directory    -- everything written at run time: Settings, Logs, Temp, Tools, Packages,
+#                        Downloads and Backup. Always %ProgramData%\Driver Automation Tool,
+#                        whatever the install type, so a Gallery install (whose module folder
+#                        is versioned and replaced by Update-Module) and a ZIP install keep their
+#                        state in the same place and survive an upgrade or a switch between them.
+# Get-DATApplicationPath is the one place both are turned into folder paths; Set-DATApplicationPath
+# publishes them as the $global: variables the rest of the tool reads.
+
+[string]$script:DATGalleryModuleName = 'DriverAutomationTool'
+
+function Get-DATDefaultDataDirectory {
+    <#
+    .SYNOPSIS
+        Returns the data directory: %ProgramData%\Driver Automation Tool.
+    .DESCRIPTION
+        Falls back to the CommonApplicationData special folder when the ProgramData variable is
+        missing (a stripped service environment, or a non-Windows test host). Returns an empty
+        string when neither can be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $programData = $env:ProgramData
+    if ([string]::IsNullOrEmpty($programData)) {
+        try { $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData) } catch { $programData = '' }
+    }
+    if ([string]::IsNullOrEmpty($programData)) { return '' }
+    return (Join-Path -Path $programData -ChildPath 'Driver Automation Tool')
 }
 
-[string]$global:TempDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Temp"
-[string]$global:LogDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Logs"
-[string]$global:ToolsDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Tools"
+function Resolve-DATProgramDirectory {
+    <#
+    .SYNOPSIS
+        Works out the program directory: where the tool's shipped files are.
+    .DESCRIPTION
+        In order:
+          1. The folder two levels above this module, when it holds Start-DriverAutomationTool.ps1.
+             That is the ZIP layout, the PowerShell Gallery module layout (the core module is
+             nested at the same relative path) and a development checkout, so the module always
+             finds the files it shipped with -- even when several Gallery versions sit side by
+             side and the registry names a different one.
+          2. The InstallDirectory registry value the launcher records, unless it is under
+             C:\Windows\Temp.
+          3. %ProgramFiles%\Driver Automation Tool.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$ModuleDirectory = $PSScriptRoot,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath
+    )
+
+    if (-not [string]::IsNullOrEmpty($ModuleDirectory)) {
+        $candidate = Split-Path -Path (Split-Path -Path $ModuleDirectory -Parent) -Parent
+        if (-not [string]::IsNullOrEmpty($candidate) -and (Test-Path -LiteralPath (Join-Path -Path $candidate -ChildPath 'Start-DriverAutomationTool.ps1'))) {
+            return $candidate
+        }
+    }
+
+    $registered = $null
+    if (-not [string]::IsNullOrEmpty($RegistryPath)) {
+        try { $registered = (Get-ItemProperty -Path $RegistryPath -Name 'InstallDirectory' -ErrorAction Stop).InstallDirectory } catch { $registered = $null }
+    }
+    if (-not [string]::IsNullOrEmpty($registered) -and $registered -notlike 'C:\Windows\Temp*') {
+        return [string]$registered
+    }
+
+    # A string, not Join-Path: Join-Path needs the drive to exist, which C: does not off Windows
+    $systemDrive = if ([string]::IsNullOrEmpty($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
+    return "$($systemDrive.TrimEnd('\'))\Program Files\Driver Automation Tool"
+}
+
+function Get-DATApplicationPath {
+    <#
+    .SYNOPSIS
+        Returns every folder the tool uses, from the program directory and the data directory.
+    .DESCRIPTION
+        The single source of the folder layout. Read-only shipped content resolves under
+        ProgramDirectory; everything the tool writes resolves under DataDirectory. An empty
+        -DataDirectory means the default (Get-DATDefaultDataDirectory).
+
+        The user-configurable TempStoragePath and PackageStoragePath settings still win where
+        they are read; TempDirectory and PackagesDirectory here are the defaults behind them.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$DataDirectory
+    )
+
+    if ([string]::IsNullOrEmpty($DataDirectory)) { $DataDirectory = Get-DATDefaultDataDirectory }
+
+    [pscustomobject]@{
+        ProgramDirectory   = $ProgramDirectory
+        DataDirectory      = $DataDirectory
+        SettingsDirectory  = Join-Path -Path $DataDirectory -ChildPath 'Settings'
+        LogDirectory       = Join-Path -Path $DataDirectory -ChildPath 'Logs'
+        TempDirectory      = Join-Path -Path $DataDirectory -ChildPath 'Temp'
+        ToolsDirectory     = Join-Path -Path $DataDirectory -ChildPath 'Tools'
+        PackagesDirectory  = Join-Path -Path $DataDirectory -ChildPath 'Packages'
+        DownloadsDirectory = Join-Path -Path $DataDirectory -ChildPath 'Downloads'
+        BackupDirectory    = Join-Path -Path $DataDirectory -ChildPath 'Backup'
+    }
+}
+
+function Set-DATApplicationPath {
+    <#
+    .SYNOPSIS
+        Publishes the program and data folders as the $global: variables the tool reads.
+    .DESCRIPTION
+        Sets $global:ScriptDirectory (program directory) and $global:DataDirectory,
+        $global:SettingsDirectory, $global:LogDirectory, $global:TempDirectory,
+        $global:ToolsDirectory, $global:PackagesDirectory and $global:BackupDirectory (all under
+        the data directory). Returns the Get-DATApplicationPath object.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$DataDirectory
+    )
+
+    $paths = Get-DATApplicationPath -ProgramDirectory $ProgramDirectory -DataDirectory $DataDirectory
+    $global:ScriptDirectory   = [string]$paths.ProgramDirectory
+    $global:DataDirectory     = [string]$paths.DataDirectory
+    $global:SettingsDirectory = [string]$paths.SettingsDirectory
+    $global:LogDirectory      = [string]$paths.LogDirectory
+    $global:TempDirectory     = [string]$paths.TempDirectory
+    $global:ToolsDirectory    = [string]$paths.ToolsDirectory
+    $global:PackagesDirectory = [string]$paths.PackagesDirectory
+    $global:BackupDirectory   = [string]$paths.BackupDirectory
+    return $paths
+}
+
+function Get-DATSettingsDirectory {
+    <#
+    .SYNOPSIS
+        Returns the Settings folder in the data directory, creating it when it is missing.
+    .DESCRIPTION
+        Resolved at call time from $global:SettingsDirectory, falling back to the data directory,
+        so a caller (or a test) that points the data directory elsewhere is followed.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $dir = $global:SettingsDirectory
+    if ([string]::IsNullOrEmpty($dir)) {
+        $dir = (Get-DATApplicationPath -DataDirectory $global:DataDirectory).SettingsDirectory
+    }
+    if (-not (Test-Path -LiteralPath $dir)) {
+        try { New-Item -Path $dir -ItemType Directory -Force | Out-Null } catch { }
+    }
+    return $dir
+}
+
+function Get-DATInstallInfo {
+    <#
+    .SYNOPSIS
+        Describes how this copy of the tool was installed.
+    .DESCRIPTION
+        InstallType is one of:
+          Gallery    -- installed from the PowerShell Gallery (Install-Module, Install-PSResource
+                        or Save-Module). The program directory holds the DriverAutomationTool.psd1
+                        module manifest and the PSGetModuleInfo.xml that PowerShellGet and
+                        PSResourceGet write beside it.
+          Module     -- the DriverAutomationTool module layout without PSGetModuleInfo.xml: a
+                        staged build or a module folder copied by hand.
+          Standalone -- the ZIP / GitHub layout (no DriverAutomationTool.psd1 at the root).
+
+        The standalone build never carries DriverAutomationTool.psd1 at its root: the Gallery
+        manifest lives under Build\Gallery and is only copied in by the Gallery build, so its
+        presence reliably marks a module install.
+
+        A module install is managed by PowerShellGet, so it must never be overwritten in place:
+        CanSelfUpdate is $false and UpdateCommand is what the administrator runs instead.
+        ModuleRoot is the unversioned DriverAutomationTool folder above a versioned module
+        folder; importing it loads the newest version installed, which is what shortcuts and the
+        scheduled build start so they keep working after Update-Module.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory
+    )
+
+    $moduleName = $script:DATGalleryModuleName
+    $installType = 'Standalone'
+    $moduleRoot = ''
+    if (-not [string]::IsNullOrEmpty($ProgramDirectory) -and
+        (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath "$moduleName.psd1"))) {
+        $installType = if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath 'PSGetModuleInfo.xml')) { 'Gallery' } else { 'Module' }
+
+        # <...>\DriverAutomationTool\<version> -> <...>\DriverAutomationTool
+        $moduleRoot = $ProgramDirectory.TrimEnd('\', '/')
+        $leaf = Split-Path -Path $moduleRoot -Leaf
+        $parent = Split-Path -Path $moduleRoot -Parent
+        $parsedVersion = $null
+        if (-not [string]::IsNullOrEmpty($parent) -and [version]::TryParse($leaf, [ref]$parsedVersion) -and
+            (Split-Path -Path $parent -Leaf) -eq $moduleName) {
+            $moduleRoot = $parent
+        }
+    }
+
+    $updateCommand = switch ($installType) {
+        'Gallery' { "Update-Module $moduleName" }
+        'Module'  { "Install-Module $moduleName -Scope AllUsers -Force" }
+        default   { '' }
+    }
+
+    [pscustomobject]@{
+        InstallType      = $installType
+        IsModuleInstall  = ($installType -ne 'Standalone')
+        CanSelfUpdate    = ($installType -eq 'Standalone')
+        ModuleName       = $moduleName
+        ModuleRoot       = $moduleRoot
+        ProgramDirectory = $ProgramDirectory
+        DataDirectory    = if ([string]::IsNullOrEmpty($global:DataDirectory)) { Get-DATDefaultDataDirectory } else { $global:DataDirectory }
+        UpdateCommand    = $updateCommand
+    }
+}
+
+function Get-DATModuleLaunchCommand {
+    <#
+    .SYNOPSIS
+        Builds the -Command text that starts a command from the DriverAutomationTool module.
+    .DESCRIPTION
+        Used for a module install, where the module folder is versioned and Update-Module adds a
+        new one: a shortcut or scheduled task that named a versioned folder would keep starting the
+        old version, or nothing once it is removed. The module is imported from its unversioned
+        root (the newest version installed is loaded), or by name when there is no root, and the
+        command's exit code is passed back to the caller so Task Scheduler records it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$ModuleRoot,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Command,
+        [AllowEmptyString()][string]$Arguments = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Command)) { throw 'Get-DATModuleLaunchCommand needs the command to run.' }
+
+    $moduleTarget = if ([string]::IsNullOrEmpty($ModuleRoot)) { $script:DATGalleryModuleName } else { "'$($ModuleRoot.Replace("'", "''"))'" }
+    $invocation = if ([string]::IsNullOrEmpty($Arguments)) { $Command } else { "$Command $Arguments" }
+    return "& { Import-Module $moduleTarget -ErrorAction Stop; $invocation; exit `$LASTEXITCODE }"
+}
+
+# Resolve both roots now; Initialize-DATDataDirectory (end of this file) creates and protects the
+# data directory once every function it needs is defined.
+Set-DATApplicationPath -ProgramDirectory (Resolve-DATProgramDirectory) | Out-Null
+
+#endregion Program and data directories
 
 #endregion Variables
 
@@ -540,17 +790,17 @@ function New-DATRegistryKey {
     }
 }
 
-# Create Registry Key
-if ([boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $false) {
+# Create Registry Key. Windows only: there is no HKLM elsewhere, and skipping it lets the module
+# load on a non-Windows host (CI, the Gallery package check), where only the platform-neutral
+# functions can be exercised.
+if (([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) -and
+    [boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $false) {
     New-DATRegistryKey -Path $global:RegPath
 }
 
-# Create required directories
-foreach ($dir in @($global:TempDirectory, $global:LogDirectory)) {
-    if ([boolean](Test-Path -Path $dir -ErrorAction SilentlyContinue) -eq $false) {
-        New-Item -Path $dir -ItemType dir -Force | Out-Null
-    }
-}
+# The data directory and its Logs and Temp folders are created by Initialize-DATDataDirectory,
+# called at the end of this file: it needs New-DATProtectedDirectory and the logging functions,
+# which are defined further down.
 
 #endregion Bootstrap
 
@@ -599,7 +849,8 @@ function global:Write-DATLogEntry {
     if ($tzBiasString -match "^-") { $tzBiasString = $tzBiasString.Replace("-", "+") } else { $tzBiasString = "-" + $tzBiasString }
     $Time = -join @((Get-Date -Format "HH:mm:ss.fff"), $tzBiasString)
     $Date = (Get-Date -Format "MM-dd-yyyy")
-    $Context = $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    # WindowsIdentity is Windows-only; elsewhere (a non-Windows CI host) log the user name instead
+    $Context = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { [Environment]::UserName }
     $LogText = "<![LOG[$($Value)]LOG]!><time=""$($Time)"" date=""$($Date)"" component=""$global:ProductName"" context=""$($Context)"" type=""$($Severity)"" thread=""$($PID)"" file="""">"
 
     try {
@@ -5037,12 +5288,22 @@ function New-DATProtectedDirectory {
         Returns $true when the ACL was applied. A filesystem that cannot carry one (a UNC share or
         non-NTFS volume, both legitimate package destinations) logs and returns $false rather than
         throwing, leaving the caller to decide what that means.
+
+        -GrantUsersRead adds Read & Execute for the local Users group, as Program Files has. The
+        data directory uses it so the logs stay readable from an unelevated CMTrace or Explorer
+        (an administrator's unelevated token holds the Administrators group as deny-only) and the
+        desktop shortcut icon kept there renders. Read gives no way to replace a file.
+
+        -Quiet writes nothing to the log. Initialize-DATDataDirectory uses it while the Logs
+        folder it would write to may not exist yet, and logs the outcome itself.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param (
         [Parameter(Mandatory)][string]$Path,
-        [string]$Context = 'Staging'
+        [string]$Context = 'Staging',
+        [switch]$GrantUsersRead,
+        [switch]$Quiet
     )
 
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -5083,14 +5344,20 @@ function New-DATProtectedDirectory {
         foreach ($p in $principals) {
             $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($p, $full, $inherit, $propagate, $allow)))
         }
+        if ($GrantUsersRead) {
+            $usersSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinUsersSid, $null)
+            $readExecute = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($usersSid, $readExecute, $inherit, $propagate, $allow)))
+        }
 
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
         $grantedTo = if ($isElevated) { 'SYSTEM and Administrators' } else { "SYSTEM, Administrators and $($identity.Name)" }
-        Write-DATLogEntry -Value "[Integrity] [$Context] Restricted '$Path' to $grantedTo" -Severity 1
+        if ($GrantUsersRead) { $grantedTo += ' (Users: read)' }
+        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Restricted '$Path' to $grantedTo" -Severity 1 }
         return $true
     }
     catch {
-        Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on a UNC share or non-NTFS volume -- content staged there can be replaced by anyone who can write to it." -Severity 2
+        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on a UNC share or non-NTFS volume -- content staged there can be replaced by anyone who can write to it." -Severity 2 }
         return $false
     }
 }
@@ -7332,9 +7599,10 @@ function Start-DATModelProcessing {
         [hashtable]$SecurityOverride
     )
     $global:ScriptDirectory = $ScriptDirectory
-    $global:LogDirectory = Join-Path $ScriptDirectory "Logs"
-    $global:TempDirectory = if ([string]::IsNullOrEmpty($StoragePath)) { Join-Path $ScriptDirectory "Temp" } else { $StoragePath }
-    $global:ToolsDirectory = Join-Path $ScriptDirectory "Tools"
+    # Logs, Temp and Tools are in the data directory, not beside the program files
+    # (Get-DATApplicationPath); a configured storage path still replaces the default Temp.
+    $runPaths = Set-DATApplicationPath -ProgramDirectory $ScriptDirectory -DataDirectory $global:DataDirectory
+    if (-not [string]::IsNullOrEmpty($StoragePath)) { $global:TempDirectory = $StoragePath }
 
     # Parse per-notification-type custom toast texts from JSON
     $customToastTexts = @{}
@@ -7470,9 +7738,9 @@ function Start-DATModelProcessing {
         }
     }
 
-    # Use user-configured paths if provided, otherwise default to ScriptDirectory sub-folders
-    if ([string]::IsNullOrEmpty($StoragePath)) { $StoragePath = Join-Path $ScriptDirectory "Downloads" }
-    if ([string]::IsNullOrEmpty($PackagePath)) { $PackagePath = Join-Path $ScriptDirectory "Packages" }
+    # Use user-configured paths if provided, otherwise default to data directory sub-folders
+    if ([string]::IsNullOrEmpty($StoragePath)) { $StoragePath = $runPaths.DownloadsDirectory }
+    if ([string]::IsNullOrEmpty($PackagePath)) { $PackagePath = $runPaths.PackagesDirectory }
 
     foreach ($dir in @($global:LogDirectory, $global:TempDirectory, $global:ToolsDirectory)) {
         if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
@@ -10231,11 +10499,23 @@ function Register-DATScheduledBuild {
         throw "Build config not found: $ConfigPath"
     }
 
+    # A PowerShell Gallery install lives in a versioned module folder that Update-Module replaces,
+    # so the task imports the module from its unversioned root (the newest version installed)
+    # instead of naming a script inside one version. A standalone install runs the script.
+    $installInfo = Get-DATInstallInfo -ProgramDirectory $ScriptDirectory
+    $dataPaths = Get-DATApplicationPath -ProgramDirectory $ScriptDirectory -DataDirectory $global:DataDirectory
+
     # The task runs as SYSTEM and executes the script below from the install directory, so that
     # directory has to be one only administrators can write to. Otherwise any local user can swap
     # the script (or the module next to it) and have it run with full privilege at the next
     # scheduled build. Checked at registration because that is the point the privilege is granted.
-    foreach ($guardedPath in @($ScriptDirectory, (Join-Path $ScriptDirectory 'Modules'))) {
+    # The data directory is checked too: the task reads its Settings and runs the Tools kept there.
+    $guardedPaths = @($ScriptDirectory, (Join-Path $ScriptDirectory 'Modules'))
+    if ($installInfo.IsModuleInstall -and -not [string]::IsNullOrEmpty($installInfo.ModuleRoot) -and $installInfo.ModuleRoot -ne $ScriptDirectory) {
+        $guardedPaths += $installInfo.ModuleRoot
+    }
+    $guardedPaths += @($dataPaths.DataDirectory, $dataPaths.SettingsDirectory, $dataPaths.ToolsDirectory)
+    foreach ($guardedPath in $guardedPaths) {
         if (-not (Test-Path $guardedPath)) { continue }
         # @() is load-bearing: a single offending ACE unrolls to a scalar on PS 5.1, whose .Count
         # is empty, and the refusal below would silently not fire -- on the engine the scheduled
@@ -10260,9 +10540,19 @@ function Register-DATScheduledBuild {
     }
 
     $ps64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    if ($installInfo.IsModuleInstall) {
+        $launch = Get-DATModuleLaunchCommand -ModuleRoot $installInfo.ModuleRoot -Command 'Start-DATHeadlessBuild' `
+            -Arguments "-ConfigPath '$($ConfigPath.Replace("'", "''"))'"
+        $taskArguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`""
+        $taskWorkingDirectory = $dataPaths.DataDirectory
+        Write-DATLogEntry -Value "[Schedule] Module install ($($installInfo.InstallType)): the task imports the module from '$($installInfo.ModuleRoot)', so it runs the newest version installed" -Severity 1
+    } else {
+        $taskArguments = "-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`""
+        $taskWorkingDirectory = $ScriptDirectory
+    }
     $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`"" `
-        -WorkingDirectory $ScriptDirectory
+        -Argument $taskArguments `
+        -WorkingDirectory $taskWorkingDirectory
 
     $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit $executionLimit -MultipleInstances IgnoreNew
@@ -10276,8 +10566,8 @@ function Register-DATScheduledBuild {
         $safeDayOfMonth = [Math]::Min([Math]::Max($DayOfMonth, 1), 28)
         $startBoundary  = ([datetime]::Today).Add([timespan]::Parse($Time)).ToString('yyyy-MM-ddTHH:mm:ss')
         $cmdEsc = [System.Security.SecurityElement]::Escape($ps64)
-        $argEsc = [System.Security.SecurityElement]::Escape("-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`"")
-        $wdEsc  = [System.Security.SecurityElement]::Escape($ScriptDirectory)
+        $argEsc = [System.Security.SecurityElement]::Escape($taskArguments)
+        $wdEsc  = [System.Security.SecurityElement]::Escape($taskWorkingDirectory)
         $allMonths = '<January/><February/><March/><April/><May/><June/><July/><August/><September/><October/><November/><December/>'
         $taskXml = @"
 <?xml version="1.0" encoding="UTF-16"?>
@@ -10558,11 +10848,21 @@ function Get-DATAvailableUpdate {
     .SYNOPSIS
         Checks GitHub for a newer version of the Driver Automation Tool.
         Returns a hashtable with UpdateAvailable, CurrentVersion, LatestVersion.
+    .DESCRIPTION
+        Also returns InstallType, CanSelfUpdate and UpdateCommand (Get-DATInstallInfo). A
+        PowerShell Gallery install is told about a newer version the same way, but is updated
+        with UpdateCommand (Update-Module DriverAutomationTool), never by overwriting its files.
     #>
     [CmdletBinding()]
     param ()
 
-    $result = @{ UpdateAvailable = $false; CurrentVersion = $global:ScriptRelease; LatestVersion = $null; Error = $null }
+    $installInfo = Get-DATInstallInfo
+    $result = @{
+        UpdateAvailable = $false; CurrentVersion = $global:ScriptRelease; LatestVersion = $null; Error = $null
+        InstallType     = $installInfo.InstallType
+        CanSelfUpdate   = $installInfo.CanSelfUpdate
+        UpdateCommand   = $installInfo.UpdateCommand
+    }
     try {
         $proxyParams = Get-DATWebRequestProxy
         $versionText = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolRev.txt" -UseBasicParsing -TimeoutSec 15 @proxyParams).Content.Trim()
@@ -10570,6 +10870,9 @@ function Get-DATAvailableUpdate {
         $result.LatestVersion = $latestVersion
         if ($latestVersion -gt $global:ScriptRelease) {
             $result.UpdateAvailable = $true
+            if (-not $installInfo.CanSelfUpdate) {
+                Write-DATLogEntry -Value "[Update] Version $latestVersion is available. This copy was installed as a PowerShell module ($($installInfo.InstallType)), so it is not updated in place: run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Severity 2
+            }
         }
     } catch {
         $result.Error = $_.Exception.Message
@@ -10584,11 +10887,35 @@ function Update-DATApplication {
         Downloads and applies the latest Driver Automation Tool release from GitHub.
         Downloads the master branch ZIP, extracts it over the current install directory,
         and relaunches the application.
+    .DESCRIPTION
+        Standalone (ZIP) installs only. A PowerShell Gallery install is managed by PowerShellGet:
+        overwriting its versioned module folder would leave PowerShellGet's record of it wrong, so
+        nothing is changed and the result's Error and UpdateCommand say to run
+        Update-Module DriverAutomationTool instead.
+
+        The backup ZIP of Modules and UI goes to the Backup folder in the data directory.
     #>
     [CmdletBinding()]
     param (
-        [string]$InstallDirectory = $global:ScriptDirectory
+        [string]$InstallDirectory = $global:ScriptDirectory,
+        [string]$BackupDirectory = $global:BackupDirectory
     )
+
+    $installInfo = Get-DATInstallInfo -ProgramDirectory $InstallDirectory
+    if (-not $installInfo.CanSelfUpdate) {
+        $message = "This copy of the Driver Automation Tool was installed as a PowerShell module ($($installInfo.InstallType)) and is not updated in place. Run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool."
+        Write-DATLogEntry -Value "[Update] $message" -Severity 2
+        return @{
+            Success         = $false
+            BackupDir       = $null
+            Error           = $message
+            ManagedByModule = $true
+            UpdateCommand   = $installInfo.UpdateCommand
+        }
+    }
+    if ([string]::IsNullOrEmpty($BackupDirectory)) {
+        $BackupDirectory = (Get-DATApplicationPath -ProgramDirectory $InstallDirectory -DataDirectory $global:DataDirectory).BackupDirectory
+    }
 
     $downloadUrl = "https://github.com/maurice-daly/DriverAutomationTool/archive/refs/heads/master.zip"
     $tempDir = Join-Path $env:TEMP "DATUpdate_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
@@ -10660,8 +10987,8 @@ function Update-DATApplication {
             }
         }
 
-        # Back up Modules and UI folders as a ZIP to the install directory's Backup folder
-        $backupRoot = Join-Path $InstallDirectory 'Backup'
+        # Back up Modules and UI folders as a ZIP to the Backup folder in the data directory
+        $backupRoot = $BackupDirectory
         if (-not (Test-Path $backupRoot)) { New-Item -Path $backupRoot -ItemType Directory -Force | Out-Null }
         $backupZip = Join-Path $backupRoot "DATBackup_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
         Write-DATLogEntry -Value "[Update] Backing up Modules and UI to $backupZip..." -Severity 1
@@ -25716,11 +26043,19 @@ function Get-DATTelemetryConfig {
     }
 
     $configUrl = $global:DATConfigUrl
-    $localPath = Join-Path $global:ScriptDirectory 'Data\DATAPIConfig.json'
+    # The last-known-good copy is cached in the data directory (Settings); the copy shipped in the
+    # program directory's Data folder is read-only (a Gallery module folder is replaced by
+    # Update-Module) and is the fallback behind it.
+    $localPath = Join-Path (Get-DATSettingsDirectory) 'DATAPIConfig.json'
+    $shippedPath = Join-Path $global:ScriptDirectory 'Data\DATAPIConfig.json'
+    $localCandidates = @($localPath, $shippedPath)
 
     if ($LocalOnly) {
-        if (-not (Test-Path -LiteralPath $localPath)) { return $null }
-        try { return (Get-Content -LiteralPath $localPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
+        foreach ($candidate in $localCandidates) {
+            if (-not (Test-Path -LiteralPath $candidate)) { continue }
+            try { return (Get-Content -LiteralPath $candidate -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) } catch { }
+        }
+        return $null
     }
 
     # 1. Prefer the remote copy. On success, cache it locally as the last-known-good fallback.
@@ -25745,18 +26080,19 @@ function Get-DATTelemetryConfig {
         Write-DATLogEntry -Value "[Telemetry] Failed to fetch remote config from $configUrl : $($_.Exception.Message) -- falling back to local copy" -Severity 2
     }
 
-    # 2. Fall back to the cached/bundled local copy so a GitHub outage cannot break the tool.
-    if (Test-Path -LiteralPath $localPath) {
+    # 2. Fall back to the cached, then the bundled, local copy so a GitHub outage cannot break the tool.
+    foreach ($candidate in $localCandidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
-            $localRaw = Get-Content -LiteralPath $localPath -Raw -ErrorAction Stop
+            $localRaw = Get-Content -LiteralPath $candidate -Raw -ErrorAction Stop
             $local = $localRaw | ConvertFrom-Json -ErrorAction Stop
             if ($null -ne $local -and -not [string]::IsNullOrEmpty($local.apiBaseUrl)) {
                 $script:DATTelemetryConfig = $local
-                Write-DATLogEntry -Value "[Telemetry] Using local fallback config: $localPath (apiBaseUrl: $($local.apiBaseUrl))" -Severity 2
+                Write-DATLogEntry -Value "[Telemetry] Using local fallback config: $candidate (apiBaseUrl: $($local.apiBaseUrl))" -Severity 2
                 return $script:DATTelemetryConfig
             }
         } catch {
-            Write-DATLogEntry -Value "[Telemetry] Local fallback config unreadable ($localPath): $($_.Exception.Message)" -Severity 2
+            Write-DATLogEntry -Value "[Telemetry] Local fallback config unreadable ($candidate): $($_.Exception.Message)" -Severity 2
         }
     }
 
@@ -26435,10 +26771,7 @@ function Get-DATHPSoftPaqManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'HPSoftPaqManifest.json')
 }
 
@@ -26450,10 +26783,7 @@ function Get-DATDellLatestManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'DellLatestManifest.json')
 }
 
@@ -26676,10 +27006,7 @@ function Get-DATLenovoLatestManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'LenovoLatestManifest.json')
 }
 
@@ -27207,10 +27534,7 @@ function Get-DATDriverManifestSentPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'DriverManifestSent.json')
 }
 
@@ -29323,6 +29647,417 @@ function Read-DATConfigMgrDriverPackage {
 
 #endregion Driver Pack Explorer
 
+#region Data Directory
+
+function Copy-DATDataFolder {
+    <#
+    .SYNOPSIS
+        Copies a folder tree into another without overwriting anything newer.
+    .DESCRIPTION
+        A file is copied when it is missing from -Destination, or when the copy in -Source was
+        changed more recently than the one already there. A destination file that is newer, or
+        exactly as old, is never overwritten -- so state the tool has already written in the data
+        directory always wins over an older install's copy. Nothing in -Source is changed or
+        removed.
+
+        Junctions and symbolic links are never followed or copied: the source can be a folder an
+        ordinary user could write to (a ZIP extracted to C:\Temp), and following a link planted
+        there would copy whatever it points at into the data directory.
+
+        Returns Copied, Skipped (destination newer or same age), Links (links not followed) and
+        Failed counts, with Errors holding one message per failure.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Source,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Destination
+    )
+
+    $result = [pscustomobject]@{ Copied = 0; Skipped = 0; Links = 0; Failed = 0; Errors = @() }
+    $reparse = [System.IO.FileAttributes]::ReparsePoint
+    if ([string]::IsNullOrWhiteSpace($Source) -or [string]::IsNullOrWhiteSpace($Destination)) { return $result }
+
+    $sourceItem = Get-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
+    if ($null -eq $sourceItem -or -not $sourceItem.PSIsContainer) { return $result }
+    if (($sourceItem.Attributes -band $reparse) -ne 0) { $result.Links++; return $result }
+
+    $sourceRoot = $sourceItem.FullName.TrimEnd('\', '/')
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($sourceRoot)
+    while ($pending.Count -gt 0) {
+        $folder = $pending.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+            if (($item.Attributes -band $reparse) -ne 0) { $result.Links++; continue }
+            if ($item.PSIsContainer) { $pending.Push($item.FullName); continue }
+
+            $relative = $item.FullName.Substring($sourceRoot.Length).TrimStart('\', '/')
+            $target = Join-Path -Path $Destination -ChildPath $relative
+            try {
+                $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                if ($null -ne $existing -and $item.LastWriteTimeUtc -le $existing.LastWriteTimeUtc) {
+                    $result.Skipped++
+                    continue
+                }
+                $targetFolder = Split-Path -Path $target -Parent
+                if (-not (Test-Path -LiteralPath $targetFolder)) {
+                    New-Item -Path $targetFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                }
+                Copy-Item -LiteralPath $item.FullName -Destination $target -Force -ErrorAction Stop
+                $result.Copied++
+            } catch {
+                $result.Failed++
+                $result.Errors += "$($item.FullName): $($_.Exception.Message)"
+            }
+        }
+    }
+    return $result
+}
+
+function Invoke-DATDataMigration {
+    <#
+    .SYNOPSIS
+        Copies the state of an older install into the data directory, once.
+    .DESCRIPTION
+        Before the data directory existed, the tool wrote Settings, Logs, Tools and Backup beside
+        its own files. This copies those folders from each -SourceDirectory into -DataDirectory
+        with Copy-DATDataFolder, so nothing newer in the data directory is overwritten and nothing
+        in the old folder is changed or removed: the old install keeps working and can be deleted
+        by hand once the administrator is happy.
+
+        Temp, Downloads and Packages are not copied. Temp and Downloads are caches the tool
+        rebuilds, and Packages can hold many gigabytes that package sources may still point at.
+        They are left where they are and listed in the result and the log.
+
+        The TempStoragePath and BackupPath settings are cleared when they name exactly the old
+        install's Temp or Backup folder. The UI saved the default it displayed as a setting, so
+        that value means "the default location" rather than a choice; clearing it moves the
+        default to the data directory. Any other value is a real choice and is left alone.
+
+        A DataMigration.json record in the data directory marks the migration done; it is not
+        repeated unless -Force is given. Returns the outcome, including Messages (each with a
+        Severity) for the caller to log.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyCollection()][AllowEmptyString()][string[]]$SourceDirectory = @(),
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DataDirectory,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath,
+        [switch]$Force
+    )
+
+    if ([string]::IsNullOrWhiteSpace($DataDirectory)) { throw 'Invoke-DATDataMigration needs the data directory to copy into.' }
+
+    $markerPath = Join-Path -Path $DataDirectory -ChildPath 'DataMigration.json'
+    $outcome = [pscustomobject]@{
+        Status        = 'NothingToMigrate'
+        Sources       = @()
+        Copied        = 0
+        Skipped       = 0
+        Failed        = 0
+        LeftInPlace   = @()
+        ClearedValues = @()
+        MarkerPath    = $markerPath
+        Messages      = New-Object System.Collections.Generic.List[object]
+    }
+    $note = { param ([string]$Text, [int]$Severity = 1) $outcome.Messages.Add([pscustomobject]@{ Text = "[Data Migration] $Text"; Severity = $Severity }) }
+
+    if ((Test-Path -LiteralPath $markerPath) -and -not $Force) {
+        $outcome.Status = 'AlreadyDone'
+        return $outcome
+    }
+
+    $normalise = {
+        param ([string]$Path)
+        try { return ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\', '/') } catch { return $Path.TrimEnd('\', '/') }
+    }
+    $dataFull = & $normalise $DataDirectory
+    $sources = New-Object System.Collections.Generic.List[string]
+    foreach ($candidate in @($SourceDirectory)) {
+        if ([string]::IsNullOrWhiteSpace($candidate) -or -not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+        $full = & $normalise $candidate
+        # Never migrate the data directory into itself, nor a folder inside it
+        if ($full -ieq $dataFull -or $full.StartsWith("$dataFull\", [System.StringComparison]::OrdinalIgnoreCase) -or
+            $full.StartsWith("$dataFull/", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (@($sources | Where-Object { $_ -ieq $full }).Count -gt 0) { continue }
+        $sources.Add($full)
+    }
+
+    foreach ($source in $sources) {
+        $found = $false
+        foreach ($folder in @('Settings', 'Logs', 'Tools', 'Backup')) {
+            $from = Join-Path -Path $source -ChildPath $folder
+            if (-not (Test-Path -LiteralPath $from -PathType Container)) { continue }
+            $found = $true
+            $to = Join-Path -Path $DataDirectory -ChildPath $folder
+            $copy = Copy-DATDataFolder -Source $from -Destination $to
+            $outcome.Copied += $copy.Copied
+            $outcome.Skipped += $copy.Skipped
+            $outcome.Failed += $copy.Failed
+            & $note "$from -> ${to}: $($copy.Copied) copied, $($copy.Skipped) kept (the data directory copy is newer or the same)$(if ($copy.Links -gt 0) { ", $($copy.Links) link(s) not followed" })"
+            foreach ($err in @($copy.Errors)) { & $note "Could not copy $err" 2 }
+        }
+        foreach ($folder in @('Temp', 'Downloads', 'Packages')) {
+            $left = Join-Path -Path $source -ChildPath $folder
+            if (Test-Path -LiteralPath $left -PathType Container) {
+                $found = $true
+                $outcome.LeftInPlace += $left
+                & $note "$left was left in place, not copied: the tool now uses the data directory. Move or delete it by hand when it is no longer needed." 1
+            }
+        }
+        if ($found) { $outcome.Sources += $source }
+    }
+
+    # Settings that only hold the old default location
+    if ($outcome.Sources.Count -gt 0 -and -not [string]::IsNullOrEmpty($RegistryPath) -and (Test-Path -Path $RegistryPath -ErrorAction SilentlyContinue)) {
+        $reg = Get-ItemProperty -Path $RegistryPath -ErrorAction SilentlyContinue
+        foreach ($setting in @(@{ Name = 'TempStoragePath'; Folder = 'Temp' }, @{ Name = 'BackupPath'; Folder = 'Backup' })) {
+            $value = [string]$reg.($setting.Name)
+            if ([string]::IsNullOrWhiteSpace($value)) { continue }
+            $valueFull = & $normalise $value
+            foreach ($source in $outcome.Sources) {
+                if ($valueFull -ieq (Join-Path -Path $source -ChildPath $setting.Folder)) {
+                    try {
+                        Remove-ItemProperty -Path $RegistryPath -Name $setting.Name -ErrorAction Stop
+                        $outcome.ClearedValues += $setting.Name
+                        & $note "$($setting.Name) named the old install's default folder ($value) and was cleared, so the default in the data directory is used" 1
+                    } catch {
+                        & $note "Could not clear $($setting.Name) ($value): $($_.Exception.Message)" 2
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    if ($outcome.Sources.Count -gt 0) {
+        $outcome.Status = if ($outcome.Failed -gt 0) { 'CompletedWithErrors' } else { 'Completed' }
+    }
+
+    try {
+        if (-not (Test-Path -LiteralPath $DataDirectory)) { New-Item -Path $DataDirectory -ItemType Directory -Force | Out-Null }
+        [pscustomobject]@{
+            Status        = $outcome.Status
+            CompletedUtc  = (Get-Date).ToUniversalTime().ToString('o')
+            Sources       = @($outcome.Sources)
+            Copied        = $outcome.Copied
+            Skipped       = $outcome.Skipped
+            Failed        = $outcome.Failed
+            LeftInPlace   = @($outcome.LeftInPlace)
+            ClearedValues = @($outcome.ClearedValues)
+        } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $markerPath -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        & $note "Could not record the migration in ${markerPath}: $($_.Exception.Message). It will run again at the next start." 2
+    }
+
+    if ($outcome.Sources.Count -gt 0) {
+        & $note "Finished ($($outcome.Status)): $($outcome.Copied) file(s) copied, $($outcome.Skipped) kept, $($outcome.Failed) failed. The old folders were not changed." $(if ($outcome.Failed -gt 0) { 2 } else { 1 })
+    }
+    return $outcome
+}
+
+function Initialize-DATDataDirectory {
+    <#
+    .SYNOPSIS
+        Creates and protects the data directory, and moves an older install's state into it once.
+    .DESCRIPTION
+        Runs at every module import. The data directory holds the Settings the SYSTEM scheduled
+        build reads and the Tools it runs, so only SYSTEM and administrators may write to it:
+
+          - A new data directory is created with inheritance switched off: SYSTEM and
+            Administrators get Full Control, Users get Read & Execute (New-DATProtectedDirectory
+            -GrantUsersRead). ProgramData itself lets every user create folders, so inheriting
+            from it would let any user drop files the scheduled build trusts.
+          - An existing one owned by anyone but SYSTEM, Administrators or TrustedInstaller was
+            not made by the tool (a standard user can create it first). It is renamed aside and
+            a fresh one created, so nothing planted in it is used. Write access for anyone else
+            on an existing one is removed.
+          - Settings (which can hold the Teams webhook and the Intune app secret) is closed to
+            Users entirely.
+          - A parent folder owned by an untrusted account is reported: its owner could rename
+            the data directory away.
+
+        All of this needs an elevated token. Unelevated (a plain Import-Module, a test run), the
+        data directory is not created; the paths are still set, so the tool reads what an
+        elevated run created.
+
+        Shipped tools are seeded from the program directory's Tools folder at every start (newer
+        files only), so a standalone build that ships a new curl or wimlib gets it into use.
+        The one-time migration (Invoke-DATDataMigration) reads the program directory and the
+        install folders the launcher recorded (InstallDirectory, PreviousInstallDirectory).
+
+        Messages are collected and logged at the end, once the Logs folder exists and the old
+        log has been migrated. Returns a summary object; never throws.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$DataDirectory = $global:DataDirectory,
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath,
+        [switch]$SkipMigration
+    )
+
+    $summary = [pscustomobject]@{
+        DataDirectory = $DataDirectory
+        Ready         = $false
+        Created       = $false
+        Protected     = $false
+        Migration     = $null
+        Messages      = New-Object System.Collections.Generic.List[object]
+    }
+    $note = { param ([string]$Text, [int]$Severity = 1) $summary.Messages.Add([pscustomobject]@{ Text = "[Data Directory] $Text"; Severity = $Severity }) }
+
+    try {
+        if ([string]::IsNullOrEmpty($DataDirectory)) {
+            & $note 'No data directory could be resolved (ProgramData is not set)' 3
+            return $summary
+        }
+
+        # Not $isWindows: PowerShell 7 has a read-only $IsWindows, and names are case-insensitive
+        $onWindows = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+        # Elevated on Windows; anywhere else (a non-Windows test host) there is no split token
+        $elevated = (-not $onWindows) -or (Test-DATProcessElevated)
+        if (-not $elevated) {
+            # Unelevated: never create it (it would be owned by this user) and never migrate
+            $summary.Ready = (Test-Path -LiteralPath $DataDirectory)
+            return $summary
+        }
+
+        # As Get-DATExtractWorkRoot: SYSTEM, Administrators, TrustedInstaller, and the elevated
+        # account running the tool (the owner of what it creates when the "default owner" policy
+        # names the creator rather than the Administrators group)
+        $trustedOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        if ($onWindows) {
+            try { $trustedOwners += [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { }
+        }
+
+        if ($onWindows -and (Test-Path -LiteralPath $DataDirectory)) {
+            $ownerSid = $null
+            try { $ownerSid = (Get-Acl -LiteralPath $DataDirectory -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+            # Another administrator who ran the tool first owns it legitimately: only an owner
+            # confirmed NOT to be a local administrator is treated as a squatter. One whose
+            # membership cannot be confirmed (domain controller unreachable) is reported only.
+            $ownerCheck = $null
+            if ($null -ne $ownerSid -and $trustedOwners -notcontains $ownerSid) {
+                $ownerCheck = Test-DATLocalAdministratorPrincipal -Sid $ownerSid
+                if (-not $ownerCheck.IsAdmin -and -not $ownerCheck.Resolved) {
+                    & $note "'$DataDirectory' is owned by $ownerSid, which could not be confirmed as a local administrator ($($ownerCheck.Reason)). It is used as it is; make SYSTEM or Administrators its owner if that account is not an administrator." 2
+                }
+            }
+            if ($null -ne $ownerCheck -and -not $ownerCheck.IsAdmin -and $ownerCheck.Resolved) {
+                $aside = "$DataDirectory.untrusted-$(Get-Date -Format 'yyyyMMddHHmmss')"
+                try {
+                    Rename-Item -LiteralPath $DataDirectory -NewName (Split-Path -Path $aside -Leaf) -ErrorAction Stop
+                    & $note "'$DataDirectory' was owned by $ownerSid, not by SYSTEM or Administrators, so it was not made by the tool. It was renamed to '$aside' and nothing in it is used; delete it once checked." 3
+                } catch {
+                    & $note "'$DataDirectory' is owned by $ownerSid, not by SYSTEM or Administrators, and could not be renamed aside: $($_.Exception.Message). Its contents cannot be trusted -- remove it by hand." 3
+                }
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $DataDirectory)) {
+            $parent = Split-Path -Path $DataDirectory -Parent
+            if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path -LiteralPath $parent)) {
+                New-Item -Path $parent -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            }
+            New-Item -Path $DataDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            $summary.Created = $true
+            if ($onWindows) {
+                $summary.Protected = New-DATProtectedDirectory -Path $DataDirectory -Context 'Data directory' -GrantUsersRead -Quiet
+            }
+            & $note "Created '$DataDirectory'$(if ($summary.Protected) { ' (SYSTEM and Administrators: full control, Users: read)' })" 1
+        } elseif ($onWindows) {
+            $exposure = @()
+            try { $exposure = @(Get-DATNonAdminWriteAccess -Path $DataDirectory) } catch { $exposure = @([pscustomobject]@{ Identity = 'unknown (the permissions could not be read)' }) }
+            if ($exposure.Count -gt 0) {
+                $summary.Protected = New-DATProtectedDirectory -Path $DataDirectory -Context 'Data directory' -GrantUsersRead -Quiet
+                & $note "'$DataDirectory' could be changed by $(($exposure | ForEach-Object { $_.Identity }) -join ', '); permissions reset: $($summary.Protected)" 2
+            } else {
+                $summary.Protected = $true
+            }
+        }
+        if ($onWindows -and -not $summary.Protected) {
+            & $note "Could not restrict permissions on '$DataDirectory'. Settings and tools kept there could be changed by other accounts." 3
+        }
+
+        if ($onWindows) {
+            $parent = Split-Path -Path $DataDirectory -Parent
+            try {
+                $parentOwner = (Get-Acl -LiteralPath $parent -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                if ($trustedOwners -notcontains $parentOwner) {
+                    & $note "'$parent' is owned by $parentOwner. Its owner could rename the data directory away; make SYSTEM or Administrators its owner." 2
+                }
+            } catch { }
+        }
+
+        # Settings can hold secrets, so it is closed to Users; the others inherit the root's ACL
+        $paths = Get-DATApplicationPath -ProgramDirectory $ProgramDirectory -DataDirectory $DataDirectory
+        if (-not (Test-Path -LiteralPath $paths.SettingsDirectory)) {
+            New-Item -Path $paths.SettingsDirectory -ItemType Directory -Force | Out-Null
+            if ($onWindows) { [void](New-DATProtectedDirectory -Path $paths.SettingsDirectory -Context 'Settings' -Quiet) }
+        }
+        foreach ($dir in @($paths.LogDirectory, $paths.TempDirectory, $paths.ToolsDirectory)) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+        }
+
+        if (-not $SkipMigration) {
+            $previous = @()
+            if (-not [string]::IsNullOrEmpty($RegistryPath)) {
+                $reg = Get-ItemProperty -Path $RegistryPath -ErrorAction SilentlyContinue
+                if ($reg) { $previous = @([string]$reg.InstallDirectory, [string]$reg.PreviousInstallDirectory) }
+            }
+            $summary.Migration = Invoke-DATDataMigration -SourceDirectory (@($ProgramDirectory) + $previous) -DataDirectory $DataDirectory -RegistryPath $RegistryPath
+            foreach ($m in $summary.Migration.Messages) { $summary.Messages.Add($m) }
+        }
+
+        # Shipped tools (standalone build): seed new or newer files at every start
+        if (-not [string]::IsNullOrEmpty($ProgramDirectory)) {
+            $shippedTools = Join-Path -Path $ProgramDirectory -ChildPath 'Tools'
+            if ((Test-Path -LiteralPath $shippedTools -PathType Container) -and
+                ($shippedTools.TrimEnd('\', '/') -ine $paths.ToolsDirectory.TrimEnd('\', '/'))) {
+                $toolCopy = Copy-DATDataFolder -Source $shippedTools -Destination $paths.ToolsDirectory
+                if ($toolCopy.Copied -gt 0 -or $toolCopy.Failed -gt 0) {
+                    & $note "Shipped tools from '$shippedTools': $($toolCopy.Copied) file(s) updated in '$($paths.ToolsDirectory)', $($toolCopy.Failed) failed" $(if ($toolCopy.Failed -gt 0) { 2 } else { 1 })
+                }
+            }
+
+            # The desktop shortcut of a module install shows this copy of the icon, because the
+            # module's own folder is versioned and removed by a later Update-Module clean-up
+            $shippedIcon = Join-Path -Path $ProgramDirectory -ChildPath 'Branding\DATLogo.ico'
+            $dataIcon = Join-Path -Path $DataDirectory -ChildPath 'DATLogo.ico'
+            $shippedIconItem = Get-Item -LiteralPath $shippedIcon -ErrorAction SilentlyContinue
+            if ($null -ne $shippedIconItem) {
+                $dataIconItem = Get-Item -LiteralPath $dataIcon -ErrorAction SilentlyContinue
+                if ($null -eq $dataIconItem -or $shippedIconItem.LastWriteTimeUtc -gt $dataIconItem.LastWriteTimeUtc) {
+                    try { Copy-Item -LiteralPath $shippedIcon -Destination $dataIcon -Force -ErrorAction Stop } catch { }
+                }
+            }
+        }
+
+        $summary.Ready = $true
+    } catch {
+        & $note "Could not prepare '$DataDirectory': $($_.Exception.Message)" 3
+    } finally {
+        foreach ($m in $summary.Messages) {
+            try { Write-DATLogEntry -Value $m.Text -Severity ([string]$m.Severity) } catch { }
+        }
+    }
+    return $summary
+}
+
+# Create the data directory now that every function it uses is defined (see "Program and data
+# directories" near the top). A failure here is logged and never stops the module loading.
+$script:DATDataDirectoryState = $null
+try {
+    $script:DATDataDirectoryState = Initialize-DATDataDirectory
+} catch {
+    Write-Warning "Driver Automation Tool data directory could not be prepared: $($_.Exception.Message)"
+}
+
+#endregion Data Directory
+
 #region Security Scanning
 
 # Checks run on downloaded content before it is packaged: a Microsoft Defender scan of the download
@@ -29535,8 +30270,11 @@ function Get-DATNvdApiKey {
 }
 
 function Get-DATSecurityDataDirectory {
-    # Cache for advisory data (DAT feed, NVD, CISA KEV); kept outside Temp so it survives temp cleanup
-    $dir = Join-Path $global:ScriptDirectory 'Data\Security'
+    # Cache for advisory data (DAT feed, NVD, CISA KEV); kept outside Temp so it survives temp cleanup.
+    # It lives in the data directory, not the program directory, which is read-only shipped content
+    # (and a versioned module folder on a PowerShell Gallery install).
+    $dataRoot = if ([string]::IsNullOrEmpty($global:DataDirectory)) { Get-DATDefaultDataDirectory } else { $global:DataDirectory }
+    $dir = Join-Path $dataRoot 'Security'
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
     return $dir
 }

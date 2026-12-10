@@ -176,46 +176,18 @@ function New-DATRegistryKey {
     }
 }
 
-function Copy-DATRegistryKey {
-    <#
-    .SYNOPSIS
-        Copies a registry key, its values and its subkeys to a new path.
-    .DESCRIPTION
-        Copy-Item -Recurse creates the destination itself, which fails directly below
-        HKLM\SOFTWARE in the Microsoft Store PowerShell (see New-DATRegistryKey). So the
-        destination is created first and the values and subkeys are copied into it.
-
-        Values are read raw with their type: Copy-ItemProperty would expand REG_EXPAND_SZ values
-        and cannot copy the default value.
-    #>
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory)][string]$Path,
-        [Parameter(Mandatory)][string]$Destination
-    )
-
-    New-DATRegistryKey -Path $Destination
-    $source = Get-Item -LiteralPath $Path
-    foreach ($valueName in $source.GetValueNames()) {
-        $propertyName = if ($valueName -eq '') { '(default)' } else { $valueName }
-        New-ItemProperty -LiteralPath $Destination -Name $propertyName -PropertyType $source.GetValueKind($valueName) -Force `
-            -Value $source.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) | Out-Null
-    }
-    Get-ChildItem -LiteralPath $Path | Copy-Item -Destination $Destination -Recurse -Force
-}
-
 # Set install directory in registry
-$OldRegPath = "HKLM:\SOFTWARE\MSEndpointMgr\DriverAutomationTool"
 $RegPath    = "HKLM:\SOFTWARE\DriverAutomationTool"
-
-# Migrate settings from the legacy registry path on first run after upgrade
-if ((Test-Path $OldRegPath) -and -not (Test-Path $RegPath)) {
-    Write-Host "Migrating registry settings from legacy path to new path..." -ForegroundColor Yellow
-    Copy-DATRegistryKey -Path $OldRegPath -Destination $RegPath
-}
 
 if (-not (Test-Path $RegPath)) {
     New-DATRegistryKey -Path $RegPath
+}
+# Keep the folder an earlier version ran from: the core module copies its Settings, Logs, Tools and
+# Backup into the data directory (%ProgramData%\Driver Automation Tool) once, and a
+# switch to the PowerShell Gallery install would otherwise lose track of it here.
+$recordedInstall = (Get-ItemProperty -Path $RegPath -Name 'InstallDirectory' -ErrorAction SilentlyContinue).InstallDirectory
+if (-not [string]::IsNullOrEmpty($recordedInstall) -and $recordedInstall -ne $AppRoot) {
+    New-ItemProperty -Path $RegPath -Name 'PreviousInstallDirectory' -Value $recordedInstall -PropertyType String -Force | Out-Null
 }
 New-ItemProperty -Path $RegPath -Name "InstallDirectory" -Value $AppRoot -PropertyType String -Force | Out-Null
 
@@ -422,6 +394,13 @@ function Update-DATDesktopShortcut {
         The desktops are parameters rather than looked up here so the move can be tested
         against temporary folders. Returns the path of the shortcut it maintains, or an empty
         string when the chosen desktop could not be found.
+
+        -LaunchCommand is for a PowerShell Gallery (module) install, whose folder is versioned and
+        replaced by Update-Module: the shortcut runs that -Command text (which imports the module
+        from its unversioned folder, see Get-DATShortcutLaunchCommand) instead of this launcher
+        script, and -IconPath and -WorkingDirectory point outside the versioned folder. A
+        shortcut that runs the same command but shows a different icon is rewritten, so the icon
+        moves to the data directory copy once the core module has put one there.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -430,11 +409,22 @@ function Update-DATDesktopShortcut {
         [ValidateSet('AllUsers', 'CurrentUser')][string]$Scope = 'AllUsers',
         [Parameter(Mandatory)][AllowEmptyString()][string]$AllUsersDesktop,
         [Parameter(Mandatory)][AllowEmptyString()][string]$UserDesktop,
-        [string]$ShortcutName = 'Driver Automation Tool.lnk'
+        [string]$ShortcutName = 'Driver Automation Tool.lnk',
+        [AllowEmptyString()][string]$LaunchCommand = '',
+        [AllowEmptyString()][string]$IconPath = '',
+        [AllowEmptyString()][string]$WorkingDirectory = ''
     )
 
     $launcherPath = Join-Path $AppRoot 'Start-DriverAutomationTool.ps1'
-    $iconPath = Join-Path $AppRoot 'Branding\DATLogo.ico'
+    $iconPath = if ([string]::IsNullOrEmpty($IconPath)) { Join-Path $AppRoot 'Branding\DATLogo.ico' } else { $IconPath }
+    if ([string]::IsNullOrEmpty($WorkingDirectory)) { $WorkingDirectory = $AppRoot }
+    if ([string]::IsNullOrEmpty($LaunchCommand)) {
+        $shortcutArguments = "-ExecutionPolicy Bypass -File `"$launcherPath`""
+        $ownerMarker = $launcherPath
+    } else {
+        $shortcutArguments = "-ExecutionPolicy Bypass -Command `"$LaunchCommand`""
+        $ownerMarker = $LaunchCommand
+    }
     $wshShell = New-Object -ComObject WScript.Shell
 
     # A plain substring test rather than -like: brackets in an install path are wildcard sets
@@ -442,7 +432,13 @@ function Update-DATDesktopShortcut {
     $startsThisLauncher = {
         param ([string]$Path)
         $lnk = $wshShell.CreateShortcut($Path)
-        return ("$($lnk.Arguments)".IndexOf($launcherPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+        return ("$($lnk.Arguments)".IndexOf($ownerMarker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+    }
+    # Module installs only: the icon kept in the data directory replaces the versioned one
+    $hasCurrentIcon = {
+        param ([string]$Path)
+        if ([string]::IsNullOrEmpty($LaunchCommand) -or -not (Test-Path -LiteralPath $iconPath)) { return $true }
+        return ("$($wshShell.CreateShortcut($Path).IconLocation)" -ieq "$iconPath,0")
     }
 
     if ($Scope -eq 'CurrentUser') {
@@ -460,11 +456,11 @@ function Update-DATDesktopShortcut {
     $shortcutPath = Join-Path $keepDesktop $ShortcutName
 
     # Idempotent -- only create if missing or pointing to a different launcher
-    if (-not ((Test-Path -LiteralPath $shortcutPath) -and (& $startsThisLauncher $shortcutPath))) {
+    if (-not ((Test-Path -LiteralPath $shortcutPath) -and (& $startsThisLauncher $shortcutPath) -and (& $hasCurrentIcon $shortcutPath))) {
         $shortcut = $wshShell.CreateShortcut($shortcutPath)
         $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $shortcut.Arguments = "-ExecutionPolicy Bypass -File `"$launcherPath`""
-        $shortcut.WorkingDirectory = $AppRoot
+        $shortcut.Arguments = $shortcutArguments
+        $shortcut.WorkingDirectory = $WorkingDirectory
         $shortcut.Description = 'Driver Automation Tool'
         if (Test-Path -LiteralPath $iconPath) {
             $shortcut.IconLocation = "$iconPath,0"
@@ -494,6 +490,39 @@ function Update-DATDesktopShortcut {
     return $shortcutPath
 }
 
+function Get-DATShortcutLaunchCommand {
+    <#
+    .SYNOPSIS
+        Returns the -Command text a desktop shortcut runs for a PowerShell Gallery install, or an
+        empty string for a standalone (ZIP) install.
+    .DESCRIPTION
+        A module install has DriverAutomationTool.psd1 beside this launcher; the standalone build
+        never does. Its folder is <Modules>\DriverAutomationTool\<version>, which Update-Module
+        replaces, so the shortcut imports the module from the unversioned DriverAutomationTool
+        folder -- PowerShell loads the newest version in it -- and runs Start-DriverAutomationTool.
+        A path rather than the bare module name, because Windows PowerShell (which the shortcut
+        starts) does not search the PowerShell 7 module folders.
+
+        Matches Get-DATModuleLaunchCommand in the core module, which the scheduled build uses;
+        the launcher has its own copy because it runs before the module is loaded.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$AppRoot
+    )
+
+    if ([string]::IsNullOrEmpty($AppRoot) -or -not (Test-Path -LiteralPath (Join-Path $AppRoot 'DriverAutomationTool.psd1'))) { return '' }
+    $moduleRoot = $AppRoot.TrimEnd('\', '/')
+    $parent = Split-Path -Path $moduleRoot -Parent
+    $parsedVersion = $null
+    if (-not [string]::IsNullOrEmpty($parent) -and [version]::TryParse((Split-Path -Path $moduleRoot -Leaf), [ref]$parsedVersion) -and
+        (Split-Path -Path $parent -Leaf) -eq 'DriverAutomationTool') {
+        $moduleRoot = $parent
+    }
+    return "& { Import-Module '$($moduleRoot.Replace("'", "''"))' -ErrorAction Stop; Start-DriverAutomationTool; exit `$LASTEXITCODE }"
+}
+
 # Maintain the desktop shortcut. DesktopShortcutCurrentUserOnly (Common Settings > General)
 # chooses the running user's desktop over the Public one. Honors the CreateDesktopShortcut
 # registry toggle (default on) and the -NoShortcut switch for admins who manage shortcuts
@@ -506,9 +535,21 @@ if ($shortcutDisabled) {
 } else {
     try {
         $shortcutScope = if ($shortcutSettings.DesktopShortcutCurrentUserOnly -eq 1) { 'CurrentUser' } else { 'AllUsers' }
+        # A PowerShell Gallery install starts the module by command, with the icon and working
+        # folder in the data directory, so nothing names the versioned module folder.
+        $shortcutCommand = Get-DATShortcutLaunchCommand -AppRoot $AppRoot
+        $shortcutIcon = ''
+        $shortcutWorkingDirectory = ''
+        if (-not [string]::IsNullOrEmpty($shortcutCommand) -and -not [string]::IsNullOrEmpty($env:ProgramData)) {
+            $dataRoot = Join-Path $env:ProgramData 'Driver Automation Tool'
+            $dataIcon = Join-Path $dataRoot 'DATLogo.ico'
+            if (Test-Path -LiteralPath $dataIcon) { $shortcutIcon = $dataIcon }
+            $shortcutWorkingDirectory = if (Test-Path -LiteralPath $dataRoot) { $dataRoot } else { $env:ProgramData }
+        }
         Update-DATDesktopShortcut -AppRoot $AppRoot -Scope $shortcutScope `
             -AllUsersDesktop ([Environment]::GetFolderPath('CommonDesktopDirectory')) `
-            -UserDesktop ([Environment]::GetFolderPath('Desktop')) | Out-Null
+            -UserDesktop ([Environment]::GetFolderPath('Desktop')) `
+            -LaunchCommand $shortcutCommand -IconPath $shortcutIcon -WorkingDirectory $shortcutWorkingDirectory | Out-Null
     } catch {
         Write-Host "Desktop shortcut could not be updated: $($_.Exception.Message)" -ForegroundColor DarkYellow
     }

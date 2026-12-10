@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.0" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.2" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -9848,7 +9848,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.0" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.2" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -9857,6 +9857,26 @@
                                             updates for Dell, HP, Lenovo, Microsoft, and Acer devices. Supports
                                             Configuration Manager, Intune, and standalone deployments.
                                         </TextBlock>
+
+                                        <!-- Installation: how this copy was installed and where its settings, logs and downloads are kept -->
+                                        <StackPanel x:Name="zone_InstallInfo" Background="Transparent" Margin="0,0,0,16">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                <TextBlock Text="Installation" FontSize="13" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
+                                                <Border x:Name="pill_InstallInfo" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock x:Name="txt_AboutInstallType" Text="Standalone" FontSize="12" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,2"/>
+                                            <TextBlock x:Name="txt_AboutDataFolder" Text="" FontSize="12" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource InputPlaceholder}"
+                                                       ToolTip="Settings, logs, downloads, tools and backups are kept here for every install type, so they survive updates."/>
+                                            <Button x:Name="btn_OpenDataFolder" Style="{StaticResource RoundedButton}"
+                                                    HorizontalAlignment="Left" Height="32" Margin="0,8,0,0">
+                                                <TextBlock><Run Text="&#xE838;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Open Data Folder"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
 
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                             <TextBlock FontSize="13" Foreground="{DynamicResource InputPlaceholder}"
@@ -9911,6 +9931,25 @@
                                                    FontSize="12" Foreground="{DynamicResource InputPlaceholder}"
                                                    Margin="0,6,0,0" TextWrapping="Wrap"
                                                    Visibility="Collapsed"/>
+                                        <!-- PowerShell Gallery installs are updated by PowerShellGet, not in place -->
+                                        <Border x:Name="pnl_ModuleUpdate" Visibility="Collapsed" Margin="0,8,0,0" Padding="12,10"
+                                                CornerRadius="6" BorderThickness="1"
+                                                Background="{DynamicResource InputBackground}" BorderBrush="{DynamicResource InputBorder}">
+                                            <StackPanel>
+                                                <TextBlock x:Name="txt_ModuleUpdateMessage" FontSize="12" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource WindowForeground}"
+                                                           Text="This copy was installed from the PowerShell Gallery. To update it, run this command in an elevated PowerShell, then restart the tool:"/>
+                                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                    <TextBox x:Name="txt_ModuleUpdateCommand" Style="{StaticResource RoundedTextBox}"
+                                                             IsReadOnly="True" Height="32" MinWidth="280" FontFamily="Consolas"
+                                                             Text="Update-Module DriverAutomationTool"/>
+                                                    <Button x:Name="btn_CopyModuleUpdateCommand" Style="{StaticResource RoundedButton}"
+                                                            Height="32" Margin="8,0,0,0" ToolTip="Copy the command to the clipboard">
+                                                        <TextBlock><Run Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Copy"/></TextBlock>
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </Border>
 
@@ -10269,8 +10308,8 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                         <TextBox x:Name="txt_ScheduleConfigPath"
                                  Style="{StaticResource RoundedTextBox}"
                                  IsReadOnly="True" Height="36" Margin="0,0,0,4"/>
-                        <TextBlock Text="Uses Settings\BuildConfig.json by default."
-                                   Foreground="{DynamicResource InputPlaceholder}"
+                        <TextBlock Text="Uses Settings\BuildConfig.json in the data folder by default."
+                                   Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap"
                                    FontSize="11" Margin="0,0,0,16"/>
 
                         <!-- Info banner -->
@@ -10279,7 +10318,7 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                             <TextBlock TextWrapping="Wrap" FontSize="11"
                                        Foreground="{DynamicResource WindowForeground}">
                                 <Run FontWeight="SemiBold" Text="Note:"/>
-                                <Run Text="The scheduled task runs as SYSTEM with elevated privileges. Models from Settings\BuildConfig.json will be used."/>
+                                <Run Text="The scheduled task runs as SYSTEM with elevated privileges. Models from Settings\BuildConfig.json in the data folder will be used."/>
                             </TextBlock>
                         </Border>
 
