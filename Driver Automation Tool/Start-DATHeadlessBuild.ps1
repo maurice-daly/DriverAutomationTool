@@ -239,12 +239,14 @@ if ($null -ne $config.DownloadOnlyExtractContent -and -not $config.DownloadOnlyE
 if ($config.ToastTimeoutAction -ne 'RemindMeLater') { $processingParams['ToastTimeoutAction'] = $config.ToastTimeoutAction }
 if ($config.MaxDeferrals -gt 0) { $processingParams['MaxDeferrals'] = $config.MaxDeferrals }
 if ($config.BIOSRestartDelayMinutes -gt 0) { $processingParams['RestartDelaySeconds'] = $config.BIOSRestartDelayMinutes * 60 }
+# BIOS restart deadline (Import-DATBuildConfig fills in 24 for configs written before the option existed)
+if ($null -ne $config.BIOSRestartDeadlineHours) { $processingParams['RestartDeadlineHours'] = [int]$config.BIOSRestartDeadlineHours }
 # Dell BIOS boot logo switch (issue #990) -- Import-DATBuildConfig has already rejected an invalid value
 if ($config.DellBIOSLogoAction -and $config.DellBIOSLogoAction -ne 'None') { $processingParams['DellBIOSLogoAction'] = $config.DellBIOSLogoAction }
 
 # Defender scan and CVE check. A Security block in the build config applies to this run; settings it
-# leaves out, or a config with no block, use the settings saved in the UI. A held package is built
-# into <PackagePath>\Held and not distributed; the failures report and Teams card name the findings.
+# leaves out, or a config with no block, use the settings saved in the UI. A Defender threat stops the
+# item (or the build); the CVE check only reports the CVEs each update addresses and never stops one.
 if ($config.Security -and $config.Security.Count -gt 0) {
     $processingParams['SecurityOverride'] = $config.Security
     Write-Host "[Headless] Security settings from build config: $((@($config.Security.Keys) | Sort-Object | ForEach-Object { "$_=$($config.Security[$_])" }) -join ', ')"

@@ -1,6 +1,6 @@
 @{
     RootModule        = 'DriverAutomationToolCore.psm1'
-    ModuleVersion     = '10.5.4.0'
+    ModuleVersion     = '10.5.5.0'
     GUID              = 'a3e0e746-8e3a-4c5b-b8d0-3b2e4f6a9c1d'
     Author            = 'Maurice Daly'
     CompanyName       = 'Maurice Daly'
@@ -78,6 +78,8 @@
         'New-DATIntuneWinPackage',
         'Get-DATIntuneWinEncryptionInfo',
         'Invoke-DATIntuneWin32AppUpload',
+        'Get-DATIntunePendingApproval',
+        'Complete-DATIntunePendingApproval',
         'Invoke-DATIntunePackageCreation',
         'Invoke-DATToastTestPackageCreation',
         'New-DATToastTestScript',
@@ -200,6 +202,18 @@
         'Get-DATSettingsDirectory',
         'Get-DATInstallInfo',
         'Get-DATModuleLaunchCommand',
+        'Get-DATWindowsPowerShellModulePath',
+        'Get-DATWindowsPowerShellModulePathScript',
+        'Start-DATWindowsPowerShell',
+        'Get-DATGalleryModuleVersion',
+        'Get-DATGalleryInstallTarget',
+        'Start-DATGalleryModuleInstall',
+        'Complete-DATGalleryModuleInstall',
+        'Install-DATGalleryModule',
+        'Get-DATGalleryMigrationState',
+        'Set-DATGalleryMigrationReminder',
+        'Update-DATScheduledBuildLaunch',
+        'Update-DATDesktopShortcutLaunch',
         'Initialize-DATDataDirectory',
         'Invoke-DATDataMigration',
         'Repair-DATBiosPackageNames',

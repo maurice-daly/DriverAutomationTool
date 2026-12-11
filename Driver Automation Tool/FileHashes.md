@@ -5,8 +5,8 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | | |
 |---|---|
-| Version | `10.5.4.0` |
-| Generated (UTC) | 2026-12-10 19:01:01 |
+| Version | `10.5.5.0` |
+| Generated (UTC) | 2026-12-11 19:00:50 |
 | Files | 22 |
 | Algorithm | SHA256 |
 
@@ -15,18 +15,18 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
 | Start-DriverAutomationTool.ps1 | `Start-DriverAutomationTool.ps1` | 26.7 | `E2C7DEFA335E6891E5D4BF82DC23BD66BDCFAE323D5AB833D6C5E632863BDAD0` |
-| Start-DATHeadlessBuild.ps1 | `Start-DATHeadlessBuild.ps1` | 48.3 | `1DD7807B5623D2A99B2F8468225049BF26C29CC428FA4AF785EB2C94841D6F37` |
+| Start-DATHeadlessBuild.ps1 | `Start-DATHeadlessBuild.ps1` | 48.5 | `543C0FD64316FA13FA077CC339402BD8B6BA6B824A40294C2F775F44849FA850` |
 
 ## Core Module
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| DriverAutomationToolCore.psd1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | 8.4 | `570D080357CD4572BF3ED08F8D1C79BD3B4F2FFFA829C940A48F1C960887B52B` |
-| DriverAutomationToolCore.psm1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | 1757.6 | `D3C58879ABB8CA2EFF46ECB2D3EE30E10C5EAA2293776652BD419B8E3A48D911` |
+| DriverAutomationToolCore.psd1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | 9 | `7DB25B446089D8D02ECB58968106BD145EE033EE426C1F6C71564F74CF494D21` |
+| DriverAutomationToolCore.psm1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | 1878.8 | `84153046CDA1B215A69D205F0A24F170E9C6BB35BB586FD9E2952A04A6A03CA9` |
 | Deploy-BIOSPassword-Detection.ps1 | `Modules/DriverAutomationToolCore/Templates/Deploy-BIOSPassword-Detection.ps1` | 1.8 | `84E55B09DA36DC923479C4284B17161D169B11621F91E79F48985DCAD36697C0` |
 | Deploy-BIOSPassword-Remediation.ps1 | `Modules/DriverAutomationToolCore/Templates/Deploy-BIOSPassword-Remediation.ps1` | 3.1 | `25AD02B790EED413AA5A6ECE454F2E7F7DB56059D854D59DA6456DDA9A7A05DF` |
 | Import-CMOfflinePackages.ps1 | `Modules/DriverAutomationToolCore/Templates/Import-CMOfflinePackages.ps1` | 10.1 | `0CEAEA94C1FDEA9899E1ECB59E32CC46363474DF3CB235CE2834578A8057B9DA` |
-| Install-BIOS.ps1 | `Modules/DriverAutomationToolCore/Templates/Install-BIOS.ps1` | 112 | `09FB233177A8478A3EC926618B8786CBBF3003D77FBA82E88514DE0CE843E162` |
+| Install-BIOS.ps1 | `Modules/DriverAutomationToolCore/Templates/Install-BIOS.ps1` | 150.3 | `0749B15F03240E1F23DECBE48643E5D67A540AF8CA4B7166E50010344D32778D` |
 | Install-Drivers.ps1 | `Modules/DriverAutomationToolCore/Templates/Install-Drivers.ps1` | 67.6 | `A397B37D3B2BE27CA53FE6D15832CB6D7A5D733081C181ED1B97D5A724335CB4` |
 | Invoke-DATToastTest.ps1 | `Modules/DriverAutomationToolCore/Templates/Invoke-DATToastTest.ps1` | 29.8 | `0B42D375C21E3D77EE0E59DD4333AC2610359EE8A26F8214096EAA6F8D5A8D81` |
 | Test-DATMaintenanceWindow.ps1 | `Modules/DriverAutomationToolCore/Templates/Test-DATMaintenanceWindow.ps1` | 7.1 | `490BEF37597DDDB75DDDC05DE6BA9A66056A97DAAEA832881E6DBEC49F737495` |
@@ -35,7 +35,7 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| MainApplication.ps1 | `UI/MainApplication.ps1` | 1913 | `4BCAE04E9083BEA446E5B003D6731503B2E1FF57E9FCD930BD2D1F39BB316202` |
+| MainApplication.ps1 | `UI/MainApplication.ps1` | 1980.6 | `0386A3C2E85F6568657772227A69CBE10762A288D7F4DF6BDB9DF33BD0BD6E23` |
 | ThemeDefinitions.ps1 | `UI/Themes/ThemeDefinitions.ps1` | 9.7 | `B7BC9E63C71CA7C752272D9A77B94522C77C116B12668DBAA7735F6DFCF4840F` |
 
 ## Deployment Scripts
@@ -54,7 +54,7 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| DriverAutomationTool-Official.psd1 | `Build/Gallery/DriverAutomationTool-Official.psd1` | 3.2 | `3F1E41BCC23479B5FF4FE7B09BE799F500B0EFCA40FACEF18E4861BAD080E055` |
+| DriverAutomationTool-Official.psd1 | `Build/Gallery/DriverAutomationTool-Official.psd1` | 3.2 | `D39EF53921D3B4EDA20868F4B8BC260528670353EC317BBF676EEC0CF901E06F` |
 | DriverAutomationTool-Official.psm1 | `Build/Gallery/DriverAutomationTool-Official.psm1` | 5.9 | `7818D536D8A9D70ADB5C4E5D1B32847DFBA5620312FF2B911BE9B00198BD5DE1` |
 
 ---

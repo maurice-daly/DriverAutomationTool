@@ -1954,7 +1954,10 @@ function Show-DATConfirmDialog {
         [ValidateSet('Success', 'Error', 'Warning', 'Info')]
         [string]$Type = 'Info',
         [string]$ConfirmLabel = 'Yes',
-        [string]$CancelLabel = 'No'
+        [string]$CancelLabel = 'No',
+        # Return $true (confirm), $false (cancel) or $null (closed without a choice) instead of a
+        # bool, for a prompt where closing it must not count as the cancel choice
+        [switch]$ReturnChoice
     )
 
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
@@ -2113,6 +2116,10 @@ function Show-DATConfirmDialog {
     $border.Child = $panel
     Set-DATDialogCard -Dialog $dlg -Card $border
     $dlg.ShowDialog() | Out-Null
+    if ($ReturnChoice) {
+        if ($dlg.Tag -is [bool]) { return $dlg.Tag }
+        return $null
+    }
     return ($dlg.Tag -eq $true)
 }
 
@@ -2297,6 +2304,12 @@ function Show-DATLoadingSourcesModal {
         [switch]$UseAPICatalog
     )
 
+    # One Loading Sources modal at a time. A refresh started while the last one's modal was waiting
+    # to auto-close replaced the reference to it: that modal's close timer then closed the new one,
+    # and the old one stayed on screen with an X that could not close it.
+    if ($null -ne $script:SourceCloseTimer) { $script:SourceCloseTimer.Stop() }
+    Close-DATLoadingSourcesModal
+
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
     $bgColor = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
 
@@ -2351,7 +2364,8 @@ function Show-DATLoadingSourcesModal {
     $closeBtn.Foreground = [System.Windows.Media.SolidColorBrush]::new(
         [System.Windows.Media.ColorConverter]::ConvertFromString($theme['InputPlaceholder']))
     $closeBtn.Add_Click({
-        Close-DATLoadingSourcesModal
+        # Closes the modal this button is on, which is not necessarily the newest one
+        Close-DATLoadingSourcesModal -Dialog ([System.Windows.Window]::GetWindow($this))
     })
 
     # Spinner icon
@@ -2532,12 +2546,17 @@ function Update-DATLoadingSourceStatus {
 function Close-DATLoadingSourcesModal {
     <#
     .SYNOPSIS
-        Closes the Loading Sources modal if it is open.
+        Closes a Loading Sources modal: the one given, or the current one.
+    .DESCRIPTION
+        The close button and a refresh's auto-close timer pass the modal they belong to, so neither
+        can close a newer refresh's modal or leave their own open. The current-modal reference is
+        cleared only when that modal is the one closed.
     #>
-    if ($null -ne $script:LoadingSourcesDlg) {
-        try { $script:LoadingSourcesDlg.Close() } catch { }
-        $script:LoadingSourcesDlg = $null
-    }
+    param ($Dialog = $script:LoadingSourcesDlg)
+
+    if ($null -eq $Dialog) { return }
+    try { $Dialog.Close() } catch { }
+    if ([object]::ReferenceEquals($Dialog, $script:LoadingSourcesDlg)) { $script:LoadingSourcesDlg = $null }
 }
 
 function Show-DATLenovoFlashKilledModal {
@@ -3076,10 +3095,16 @@ function Show-DATBuildSummaryDialog {
         [string]$PackageType = 'Drivers',
         [string]$Elapsed = '',
         [bool]$HadErrors = $false,
-        # Every model finished, but a Latest Drivers package was incomplete (CompletedWithWarnings)
+        # Every model finished, but at least one completed with warnings (CompletedWithWarnings):
+        # an incomplete Latest Drivers package, a CVE warning or hold, or an approval wait.
         [bool]$HadWarnings = $false,
+        # Per-model rows from Get-DATLastBuildResultData (#957), each with the model's Warning text.
+        [object[]]$Results = @(),
         [bool]$UploadSkipped = $false
     )
+
+    # Without this the table below never rendered: the rows were passed in but never bound.
+    $summaryRows = @($Results | Where-Object { $null -ne $_ })
 
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
     $bgColor = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
@@ -3349,6 +3374,7 @@ function Show-DATBuildSummaryDialog {
             $label = switch ("$Status") {
                 'Updated'    { 'Updated' }
                 'Current'    { 'Current' }
+                'Retained'   { 'Kept (update cadence)' }
                 'Incomplete' { 'Kept (incomplete build)' }
                 'Partial'    { 'Updated (incomplete)' }
                 'Failed'     { 'Failed' }
@@ -3470,8 +3496,30 @@ function Show-DATBuildSummaryDialog {
         $panel.Children.Add($elapsedText) | Out-Null
     }
 
-    # Incomplete Latest Drivers build: say what was done with it, since the counts above cannot.
+    # Completed with warnings: say what each warning was, since the counts above cannot. This note
+    # used to describe an incomplete Latest Drivers package whatever the warning was, so a CVE
+    # warning or an Intune approval wait read as drivers missing from the package.
     if ($HadWarnings) {
+        $bullet = [string][char]0x2022
+        $warnRows = @($summaryRows | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.Warning)") })
+        $noteLines = New-Object System.Collections.Generic.List[string]
+        if ($warnRows.Count -gt 0) {
+            $maxWarnLines = 5
+            foreach ($wr in @($warnRows | Select-Object -First $maxWarnLines)) {
+                $noteLines.Add("$bullet $($wr.OEM) $($wr.Model): $($wr.Warning)")
+            }
+            if ($warnRows.Count -gt $maxWarnLines) {
+                $moreWarn = $warnRows.Count - $maxWarnLines
+                $noteLines.Add("$bullet $moreWarn more model$(if ($moreWarn -ne 1) { 's' }) with warnings -- the log lists every one.")
+            }
+            if (@($summaryRows | Where-Object { "$($_.DriverStatus)" -in @('Incomplete', 'Partial') }).Count -gt 0) {
+                $noteLines.Add("The next run retries the driver components that staged no drivers -- View Failures lists them and why.")
+            }
+        } else {
+            # No rows to read: the summary file could not be written or read, but the log has the reason.
+            $noteLines.Add("Every model finished, but at least one needs attention. The log says why: search it for 'completed with warnings'.")
+        }
+
         $warnNoteBorder = [System.Windows.Controls.Border]::new()
         $warnNoteBorder.CornerRadius = [System.Windows.CornerRadius]::new(8)
         $warnNoteBorder.Padding = [System.Windows.Thickness]::new(12, 10, 12, 10)
@@ -3481,7 +3529,7 @@ function Show-DATBuildSummaryDialog {
         $warnNoteBorder.BorderThickness = [System.Windows.Thickness]::new(1)
         $warnNoteBorder.BorderBrush = $warnBrush
         $warnNoteText = [System.Windows.Controls.TextBlock]::new()
-        $warnNoteText.Text = "Some driver components staged no drivers, so a driver package was incomplete. Where a package was already deployed it was kept rather than replaced; otherwise the partial package was published. The next run retries the failed components -- View Failures lists them and why."
+        $warnNoteText.Text = ($noteLines -join "`n")
         $warnNoteText.TextWrapping = 'Wrap'
         $warnNoteText.FontSize = 12
         $warnNoteText.Foreground = $warnBrush
@@ -9485,8 +9533,28 @@ $ctx_ForcePackageUpdate.Add_Click({
 
     $selectedPlatform = if ($null -ne $cmb_Platform.SelectedItem) { $cmb_Platform.SelectedItem.Content } else { 'Download Only' }
 
-    $confirmMsg = "Force update will replace the existing package for:`n`n$($selectedItem.OEM) $($selectedItem.Model)`n`nPlatform: $selectedPlatform`n`nThis will overwrite the current package content and redistribute."
-    $result = Show-DATConfirmDialog -Title "Confirm Force Package Update" -Message $confirmMsg -ConfirmLabel "Yes, Continue"
+    # Force only rebuilds a package already at the catalog version. A newer catalog version is a
+    # new package with or without Force, and the older one stays (#963): say so here, because the
+    # old wording read as if Force would upgrade the existing package in place.
+    $sameVersionAction = switch ($selectedPlatform) {
+        'Configuration Manager'           { 'has its content replaced and redistributed' }
+        'Configuration Manager (Offline)' { 'is built and exported again' }
+        'Intune'                          { 'is deleted and created again, so check its assignments afterwards' }
+        default                           { 'is downloaded and built again' }
+    }
+    # Name only the packages the build makes: the Package Type picked on the Make & Model page.
+    $selectedPackageType = if ($null -ne $cmb_PackageType.SelectedItem) { [string]$cmb_PackageType.SelectedItem.Content } else { 'Drivers' }
+    $packageNoun = switch -Regex ($selectedPackageType) {
+        '^BIOS' { 'BIOS package' }
+        '^All'  { 'driver and BIOS packages' }
+        default { 'driver package' }
+    }
+    if ($selectedPackageType -match 'Pilot$') { $packageNoun = "pilot $packageNoun" }
+    $confirmMsg = "Force update will rebuild the $packageNoun for:`n`n$($selectedItem.OEM) $($selectedItem.Model)`n`nPlatform: $selectedPlatform`n`nA package already at the catalog version $sameVersionAction."
+    if ($selectedPlatform -in @('Configuration Manager', 'Intune')) {
+        $confirmMsg += "`n`nIf the catalog has a newer version, a new package is created as usual and the older one is kept. To remove superseded packages automatically, turn on Package Retention in Common Settings."
+    }
+    $result = Show-DATConfirmDialog -Title "Confirm Force Rebuild" -Message $confirmMsg -ConfirmLabel "Yes, Continue"
     if (-not $result) { return }
 
     # Tag the model for force update
@@ -9527,10 +9595,12 @@ $grid_Models.ContextMenu.Add_Opened({
 
     # Enable Force Update when a model is selected (works on any platform)
     $ctx_ForcePackageUpdate.IsEnabled = ($null -ne $selectedItem)
+    # Named for what it does (#963): it rebuilds a package already at the catalog version, and
+    # does not upgrade an older package to a newer one.
     if ($selectedItem -and $selectedItem.ForceUpdate -eq $true) {
-        $ctx_ForcePackageUpdate.Header = "Force Existing Package Update (queued)"
+        $ctx_ForcePackageUpdate.Header = "Force Rebuild of Current Version (queued)"
     } else {
-        $ctx_ForcePackageUpdate.Header = "Force Existing Package Update"
+        $ctx_ForcePackageUpdate.Header = "Force Rebuild of Current Version"
     }
 
     # Driver Pack Explorer reads driver packs, so a BIOS-only model, or a manufacturer the
@@ -9561,6 +9631,8 @@ $grid_Models.ContextMenu.Add_Opened({
 
 # Suppress auto-refresh during initial load/restore
 $script:SuppressModelRefresh = $true
+# Set when the selection changes during a model refresh; that refresh's completion runs another
+$script:ModelRefreshQueued = $false
 
 # Save Package Type immediately on change so the selection persists across restarts.
 # Refresh the model list because BIOS / All shows additional BIOS-only models from
@@ -9573,6 +9645,13 @@ $cmb_PackageType.Add_SelectionChanged({
 
 # Helper to programmatically invoke the Refresh Models button click
 function Invoke-DATRefreshModelsClick {
+    # A change made while a refresh is still loading (switching OS builds back and forth, say) is
+    # queued, and the refresh's completion runs it. Invoking the button then failed, as it is
+    # disabled during a refresh, so the grid kept the models for the selection before the change.
+    if (Test-DATModelRefreshRunning) {
+        $script:ModelRefreshQueued = $true
+        return
+    }
     $peer = New-Object System.Windows.Automation.Peers.ButtonAutomationPeer($btn_RefreshModels)
     $invokeProvider = $peer.GetPattern([System.Windows.Automation.Peers.PatternInterface]::Invoke)
     $invokeProvider.Invoke()
@@ -10933,14 +11012,29 @@ $btn_RefreshModels.Add_Click({
                 $progress_Job.IsIndeterminate = $false
                 $btn_RefreshModels.IsEnabled = $true
                 Update-DATBuildButtonState
-                # Auto-close the Loading Sources modal after a brief delay so users can see final status
+                # Auto-close the Loading Sources modal after a brief delay so users can see final
+                # status. The timer carries the modal this refresh opened: closing "the current one"
+                # closed a newer refresh's modal when the selection changed within the delay.
+                if ($null -ne $script:SourceCloseTimer) { $script:SourceCloseTimer.Stop() }
                 $script:SourceCloseTimer = [System.Windows.Threading.DispatcherTimer]::new()
                 $script:SourceCloseTimer.Interval = [TimeSpan]::FromMilliseconds(1200)
+                $script:SourceCloseTimer.Tag = $script:LoadingSourcesDlg
                 $script:SourceCloseTimer.Add_Tick({
-                    $script:SourceCloseTimer.Stop()
-                    Close-DATLoadingSourcesModal
+                    $this.Stop()
+                    Close-DATLoadingSourcesModal -Dialog $this.Tag
                 })
                 $script:SourceCloseTimer.Start()
+
+                # The selection changed while this refresh was loading: refresh again so the grid
+                # matches what is selected now.
+                if ($script:ModelRefreshQueued -and -not $script:WindowClosing) {
+                    $script:ModelRefreshQueued = $false
+                    Write-DATActivityLog "The selection changed while models were loading -- refreshing again to match it." -Level Info
+                    $Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{
+                        if ($script:ModelData.Count -gt 0) { Save-DATModelSelections }
+                        Invoke-DATRefreshModelsClick
+                    }) | Out-Null
+                }
             }
         }
     })
@@ -12296,13 +12390,6 @@ $script:WizardStepText = @(
     @{ Title = 'Distribution';     Hint = 'Where the content is sent';   Question = 'Where should the content be distributed?'; Help = '' }
     @{ Title = 'Review and build'; Hint = 'Check, then start';           Question = 'Ready to build';                          Help = '' }
 )
-# "If something is found" choices for the CVE check: warn from / hold from
-$script:WizardCvePolicies = @(
-    @{ Label = 'Warn on Medium, never hold';               Warn = 'Medium'; Hold = 'Never' }
-    @{ Label = 'Warn on Medium, hold on High or Critical'; Warn = 'Medium'; Hold = 'High' }
-    @{ Label = 'Warn on Medium, hold on Critical only';    Warn = 'Medium'; Hold = 'Critical' }
-    @{ Label = 'Warn on Low and above, hold on High or Critical'; Warn = 'Low'; Hold = 'High' }
-)
 
 function Get-DATWizardTarget {
     foreach ($rb in @($rb_WizTargetCM, $rb_WizTargetIntune, $rb_WizTargetCMOffline, $rb_WizTargetWim, $rb_WizTargetDownload)) {
@@ -12390,12 +12477,6 @@ function Get-DATWizardSecurityOverride {
     $cve = $chk_WizCve.IsChecked -eq $true
     if ($defender -ne [bool]$saved.DefenderScanEnabled) { $override['DefenderScanEnabled'] = $defender }
     if ($cve -ne [bool]$saved.CveCheckEnabled) { $override['CveCheckEnabled'] = $cve }
-    $policy = $cmb_WizCvePolicy.SelectedItem
-    if ($cve -and $null -ne $policy -and -not [string]::IsNullOrEmpty([string]$policy.Tag)) {
-        $warn, $hold = ([string]$policy.Tag) -split '\|'
-        if ($warn -ne [string]$saved.CveWarnSeverity) { $override['CveWarnSeverity'] = $warn }
-        if ($hold -ne [string]$saved.CveHoldSeverity) { $override['CveHoldSeverity'] = $hold }
-    }
     return $override
 }
 
@@ -12403,26 +12484,6 @@ function Set-DATWizardSecurityFromSaved {
     $saved = Get-DATSecuritySettings -SavedOnly
     $chk_WizDefender.IsChecked = [bool]$saved.DefenderScanEnabled
     $chk_WizCve.IsChecked = [bool]$saved.CveCheckEnabled
-    $cmb_WizCvePolicy.Items.Clear()
-    $savedTag = "$($saved.CveWarnSeverity)|$($saved.CveHoldSeverity)"
-    $known = @($script:WizardCvePolicies | ForEach-Object { "$($_.Warn)|$($_.Hold)" })
-    if ($known -notcontains $savedTag) {
-        $holdText = if ($saved.CveHoldSeverity -eq 'Never') { 'never hold' } else { "hold from $($saved.CveHoldSeverity)" }
-        $item = [System.Windows.Controls.ComboBoxItem]::new()
-        $item.Content = "Saved: warn from $($saved.CveWarnSeverity), $holdText"
-        $item.Tag = $savedTag
-        [void]$cmb_WizCvePolicy.Items.Add($item)
-    }
-    foreach ($p in $script:WizardCvePolicies) {
-        $item = [System.Windows.Controls.ComboBoxItem]::new()
-        $item.Content = $p.Label
-        $item.Tag = "$($p.Warn)|$($p.Hold)"
-        [void]$cmb_WizCvePolicy.Items.Add($item)
-    }
-    foreach ($item in $cmb_WizCvePolicy.Items) {
-        if ([string]$item.Tag -eq $savedTag) { $cmb_WizCvePolicy.SelectedItem = $item; break }
-    }
-    $cmb_WizCvePolicy.IsEnabled = ($chk_WizCve.IsChecked -eq $true)
 }
 
 function Set-DATWizardDistributionFromSaved {
@@ -12967,7 +13028,6 @@ function Update-DATWizardPackaging {
             Add-DATWizardSummaryRow -Label 'Extract after download' -Value $(if ($null -ne $extract -and $extract -eq 0) { 'Off (the security checks need extracted content and are skipped)' } else { 'On' }) -Attention:($null -ne $extract -and $extract -eq 0)
         }
     }
-    $cmb_WizCvePolicy.IsEnabled = ($chk_WizCve.IsChecked -eq $true)
 }
 
 function Update-DATWizardDistribution {
@@ -13176,8 +13236,6 @@ $cmb_WizOEMFilter.Add_SelectionChanged({ if (-not $script:Wizard.Suppress) { Upd
 $grid_WizModels.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [System.Windows.RoutedEventHandler]{ Update-DATWizardModelCounts; Update-DATBuildButtonState })
 $grid_WizModels.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [System.Windows.RoutedEventHandler]{ Update-DATWizardModelCounts; Update-DATBuildButtonState })
 
-$chk_WizCve.Add_Checked({ $cmb_WizCvePolicy.IsEnabled = $true })
-$chk_WizCve.Add_Unchecked({ $cmb_WizCvePolicy.IsEnabled = $false })
 $chk_WizSaveProfile.Add_Checked({ $txt_WizProfileName.IsEnabled = $true; $txt_WizProfileName.Focus() | Out-Null })
 $chk_WizSaveProfile.Add_Unchecked({ $txt_WizProfileName.IsEnabled = $false })
 # Checkbox column sorting, as on Model Selection: checked models first on the first click
@@ -13248,7 +13306,8 @@ $script:BPVStepIcons = @{
 
 function Get-DATBPVStepList {
     param ([string]$Platform)
-    $steps = @('Download', 'Extract', 'Defender', 'CVE')
+    # Defender scans the downloads before they are extracted (they are run to unpack them)
+    $steps = @('Download', 'Defender', 'Extract', 'CVE')
     if ($Platform -ne 'Download Only') { $steps += 'Package' }
     if ($Platform -eq 'Configuration Manager') { $steps += 'Distribute' }
     if ($Platform -eq 'Intune') { $steps += 'Upload' }
@@ -13259,7 +13318,9 @@ function Get-DATBPVStage {
     # Maps the build's RunningMode (and message, to tell packaging from the import) to a step
     param ([AllowEmptyString()][string]$Mode, [AllowEmptyString()][string]$Message, [string]$Platform)
     switch -Wildcard ($Mode) {
-        'Download Completed' { return 'Extract' }
+        # Still the download step: the Defender scan of the downloads comes next, before extraction,
+        # and a step never moves back
+        'Download Completed' { return 'Download' }
         'Download*' { return 'Download' }
         'Extracting' { return 'Extract' }
         'Extract Ready' { return 'Package' }
@@ -13573,10 +13634,8 @@ function Update-DATBPVItemStates {
         $item = Find-DATBPVItemMatch -Entry $sec -Kind ([string]$sec.Kind)
         if ($null -eq $item) { continue }
         $item.Security = $sec
-        if ($item.Status -ne 'Running') {
-            if ($sec.Outcome -eq 'Hold') { $item.Status = 'Held' }
-            elseif ($sec.Outcome -eq 'Threat') { $item.Status = 'Stopped' }
-        }
+        # Only a Defender threat stops an item; the CVE check never does
+        if ($item.Status -ne 'Running' -and $sec.Outcome -eq 'Threat') { $item.Status = 'Stopped' }
     }
 
     # Steps of the current item. A step only moves forward: the build can go back to download and
@@ -13740,9 +13799,10 @@ function Get-DATBPVSecurityText {
         'Skipped' { $parts += 'Scan skipped' }
     }
     if ([string]$Sec.Cve -eq 'Checked') {
-        if ($Sec.Hold -gt 0) { $parts += "$($Sec.Hold) held" }
-        if ($Sec.Warn -gt 0) { $parts += "$($Sec.Warn) warning$(if ($Sec.Warn -ne 1) { 's' })" }
-        if ($Sec.Hold -eq 0 -and $Sec.Warn -eq 0) { $parts += '0 CVEs' }
+        # What the update addresses; the CVE check reports, it does not warn
+        $addressed = 0
+        $null = [int]::TryParse([string]$Sec.Addressed, [ref]$addressed)
+        $parts += "$addressed CVE$(if ($addressed -ne 1) { 's' }) addressed"
     }
     return ($parts -join $script:WizSep)
 }
@@ -13816,7 +13876,6 @@ function Update-DATBPVQueue {
         $resultText, $resource = switch ($item.Status) {
             'Failed' { "Failed$(if ($item.Detail) { ": $($item.Detail)" })", 'StatusErrorText' }
             'Skipped' { "Skipped: $($item.Detail)", 'TextSecondary' }
-            'Held' { 'Held for security review', 'InfoBoxAmber' }
             'Stopped' { 'Threat found, item stopped', 'StatusErrorText' }
             default { 'Done', 'TextSecondary' }
         }
@@ -13841,11 +13900,9 @@ function Update-DATBPVQueue {
     $panel_BPRules.Children.Clear()
     $s = Get-DATBPVEffectiveSecurity
     $rules = @()
-    $rules += if ($s.DefenderScanEnabled) { "Defender: scan every download; $(if ($s.DefenderThreatAction -eq 'StopBuild') { 'stop the build' } else { 'stop the item' }) if anything is found" } else { 'Defender scan: off' }
+    $rules += if ($s.DefenderScanEnabled) { "Defender: scan every download before it is extracted; $(if ($s.DefenderThreatAction -eq 'StopBuild') { 'stop the build' } else { 'stop the item' }) if anything is found" } else { 'Defender scan: off' }
     if ($s.CveCheckEnabled) {
-        $hold = if ($s.CveHoldSeverity -eq 'Never') { 'never hold' } else { "hold on $($s.CveHoldSeverity) and above" }
-        $kev = if ($s.CveHoldOnKev) { ', and hold anything CISA lists as exploited' } else { '' }
-        $rules += "CVE: warn on $($s.CveWarnSeverity) and above, $hold$kev"
+        $rules += 'CVE: list the CVEs each update addresses, for your information (never stops a build)'
         $sources = @()
         if ($s.CveSourceOem) { $sources += 'OEM bulletins' }
         if ($s.CveSourceNvd) { $sources += 'NVD' }
@@ -13864,6 +13921,18 @@ function Update-DATBPVQueue {
     }
 }
 
+function Get-DATBPVAddressedTooltip {
+    # The CVEs an item's new versions address, one per line, for the CVE step's tooltip
+    param ($Security)
+    $count = 0
+    $null = [int]::TryParse([string]$Security.Addressed, [ref]$count)
+    if ($count -le 0) { return $null }
+    $ids = @($Security.AddressedIds | Where-Object { $_ })
+    $lines = @("CVEs addressed by the new versions ($count):") + $ids
+    if ($count -gt $ids.Count) { $lines += "and $($count - $ids.Count) more -- see DATSecurityReport.json" }
+    return ($lines -join [Environment]::NewLine)
+}
+
 function Get-DATBPVStepOutcome {
     # How a finished step went: Failed (red), Warning (amber) or Success (green). Uses the step's
     # security result, the worst line logged while it ran, and where a failed item stopped.
@@ -13873,10 +13942,7 @@ function Get-DATBPVStepOutcome {
     if ($Step -eq 'Defender' -and $null -ne $sec) {
         switch ([string]$sec.Defender) { 'ThreatFound' { return 'Failed' } 'Error' { $outcome = 'Warning' } }
     }
-    if ($Step -eq 'CVE' -and $null -ne $sec -and [string]$sec.Cve -eq 'Checked') {
-        if ($sec.Hold -gt 0) { return 'Failed' }
-        if ($sec.Warn -gt 0) { $outcome = 'Warning' }
-    }
+    # The CVE check reports what an update addresses; its findings never colour the step as a problem
     if ($Item.Status -in @('Failed', 'Stopped')) {
         # The item failed in the furthest step it reached
         $lastIdx = if ($Item.StageIdx -ge 0) { $Item.StageIdx } else { $script:BPV.Steps.Count - 1 }
@@ -13899,6 +13965,7 @@ function Update-DATBPVSteps {
         $state = if ($null -ne $Item -and $Item.StepState[$step]) { $Item.StepState[$step] } else { 'Waiting' }
         $off = ($step -eq 'Defender' -and -not $s.DefenderScanEnabled) -or ($step -eq 'CVE' -and -not $s.CveCheckEnabled)
         $resultText = ''
+        $addressedTip = $null
         if ($null -ne $Item) {
             $sec = $Item.Security
             if ($step -eq 'Defender' -and $null -ne $sec) {
@@ -13911,8 +13978,11 @@ function Update-DATBPVSteps {
                 }
             } elseif ($step -eq 'CVE' -and $null -ne $sec -and [string]$sec.Cve -eq 'Checked') {
                 $resultText = "$($sec.Components) checked"
-                if ($sec.Hold -gt 0) { $resultText += "$($script:WizSep)$($sec.Hold) held" }
-                if ($sec.Warn -gt 0) { $resultText += "$($script:WizSep)$($sec.Warn) warning$(if ($sec.Warn -ne 1) { 's' })" }
+                # What the update fixes comes first; the tooltip names them
+                $addressedCount = 0
+                $null = [int]::TryParse([string]$sec.Addressed, [ref]$addressedCount)
+                if ($addressedCount -gt 0) { $resultText += "$($script:WizSep)$addressedCount CVE$(if ($addressedCount -ne 1) { 's' }) addressed" }
+                $addressedTip = Get-DATBPVAddressedTooltip -Security $sec
             } elseif ($Item.StepText[$step]) {
                 $resultText = $Item.StepText[$step]
             }
@@ -13924,8 +13994,15 @@ function Update-DATBPVSteps {
             $state = 'NotReached'
             $resultText = ''
         }
-        if (-not $resultText) { $resultText = switch ($state) { 'Done' { 'Done' } 'Running' { 'Running' } 'Off' { 'Off for this build' } 'NotReached' { 'Not reached' } default { 'Waiting' } } }
+        # A skipped item (already current, kept by the update cadence, waiting for approval) built
+        # nothing. Its steps showed Done, which read as a download, build and upload that never ran.
+        if ($null -ne $Item -and $Item.Status -eq 'Skipped' -and $state -ne 'Off') {
+            $state = 'Skipped'
+            $resultText = ''
+        }
+        if (-not $resultText) { $resultText = switch ($state) { 'Done' { 'Done' } 'Running' { 'Running' } 'Off' { 'Off for this build' } 'NotReached' { 'Not reached' } 'Skipped' { 'Skipped' } default { 'Waiting' } } }
         $ui.Result.Text = $resultText
+        $ui.Result.ToolTip = $addressedTip
         $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(0)
         $ui.Circle.Opacity = 1
         $ui.Circle.ToolTip = $null
@@ -13956,9 +14033,9 @@ function Update-DATBPVSteps {
                 $ui.Circle.Background = [System.Windows.Media.Brushes]::Transparent
                 $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(1.5)
                 $ui.Circle.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'ScrollThumbHover')
-                $ui.Glyph.Text = if ($state -eq 'Off') { [string][char]0xE738 } else { $ui.Icon }
+                $ui.Glyph.Text = if ($state -in @('Off', 'Skipped')) { [string][char]0xE738 } else { $ui.Icon }
                 $ui.Glyph.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
-                $ui.Circle.ToolTip = "Step $($ui.Number) of $($script:BPV.Steps.Count)"
+                $ui.Circle.ToolTip = if ($state -eq 'Skipped' -and $Item.Detail) { "Skipped: $($Item.Detail)" } else { "Step $($ui.Number) of $($script:BPV.Steps.Count)" }
                 $ui.Glyph.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
                 $ui.Label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
                 if ($state -eq 'Off') { $ui.Circle.Opacity = 0.6 }
@@ -14025,11 +14102,9 @@ function Update-DATBuildProgressView {
     $doneCount = @($items | Where-Object { $_.Status -notin @('Queued', 'Running') }).Count
     $queuedCount = @($items | Where-Object { $_.Status -eq 'Queued' }).Count
     $failedCount = @($items | Where-Object { $_.Status -in @('Failed', 'Stopped') }).Count
-    $heldCount = @($items | Where-Object { $_.Status -eq 'Held' }).Count
     $running = if ($null -ne $current) { 1 } else { 0 }
     $counts = "$doneCount done$($script:WizSep)$running running$($script:WizSep)$queuedCount queued"
     if ($failedCount -gt 0) { $counts += "$($script:WizSep)$failedCount failed" }
-    if ($heldCount -gt 0) { $counts += "$($script:WizSep)$heldCount held" }
     $txt_BPJobCounts.Text = $counts
     $progress_BPJob.Maximum = [Math]::Max(1, $items.Count)
     $progress_BPJob.Value = $doneCount
@@ -14069,7 +14144,7 @@ function Update-DATBuildProgressView {
         }
         # Whole job: the average time of the packages completed so far, times what is left. TBC until
         # the first package completes (a failed or skipped item says nothing about how long one takes)
-        $finishedItems = @($items | Where-Object { $_.Status -in @('Done', 'Held') -and $_.Started -and $_.Ended })
+        $finishedItems = @($items | Where-Object { $_.Status -eq 'Done' -and $_.Started -and $_.Ended })
         if ($finishedItems.Count -gt 0) {
             $avg = ($finishedItems | ForEach-Object { ($_.Ended - $_.Started).TotalSeconds } | Measure-Object -Average).Average
             $left = [TimeSpan]::FromSeconds([Math]::Max(0, $avg * ($queuedCount + $running)))
@@ -14560,7 +14635,7 @@ $btn_Build.Add_Click({
     $script:BuildPS.Runspace = $script:BuildRunspace
     Add-DATCoreRunspaceBootstrap -PowerShell $script:BuildPS -IntuneAuthContext $intuneAuthContext -ModulePath $resolvedModulePath
     [void]$script:BuildPS.AddScript({
-        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $DellBIOSLogoAction, $SecurityOverride, $CustomBrandingDarkPath)
+        param($ScriptDir, $RegPath, $RunningMode, $SelectedModels, $StoragePath, $PackagePath, $DisableToast, $DisableRestart, $SiteServer, $SiteCode, $PackageType, $DPGroups, $DPs, $DistPriority, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $HPPasswordBinPath, $ToastTimeoutAction, $MaxDeferrals, $BIOSRestartDelayMinutes, $TeamsWebhookUrl, $TeamsNotificationsEnabled, $TeamsCustomText, $CustomToastTextsJson, $ConsoleFolderID, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly, $GenerateXmlLogicPackage, $ExtractDownloadOnlyContent, $ShowBrandingBannerAllToasts, $CreateConfigMgrApplication, $ConfigMgrReminderIntervalHours, $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $DellBIOSLogoAction, $SecurityOverride, $RestartDeadlineHours, $CustomBrandingDarkPath)
         try {
             $procParams = @{
                 ScriptDirectory = $ScriptDir
@@ -14585,6 +14660,7 @@ $btn_Build.Add_Click({
             if ($ToastTimeoutAction -ne 'RemindMeLater') { $procParams['ToastTimeoutAction'] = $ToastTimeoutAction }
             if ($MaxDeferrals -gt 0) { $procParams['MaxDeferrals'] = $MaxDeferrals }
             if ($BIOSRestartDelayMinutes -gt 0 -and $BIOSRestartDelayMinutes -ne 10) { $procParams['RestartDelaySeconds'] = $BIOSRestartDelayMinutes * 60 }
+            $procParams['RestartDeadlineHours'] = [int]$RestartDeadlineHours
             if ($DellBIOSLogoAction -and $DellBIOSLogoAction -ne 'None') { $procParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
             if (-not [string]::IsNullOrEmpty($DebugBuildPath)) { $procParams['DebugBuildPath'] = $DebugBuildPath }
             if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $procParams['CustomBrandingPath'] = $CustomBrandingPath }
@@ -14765,6 +14841,9 @@ $btn_Build.Add_Click({
     # Security checks for this build only (Build Wizard step 3); none means the saved settings
     $buildSecurityOverride = if ($wizardOverrides.Security -is [hashtable]) { $wizardOverrides.Security } else { @{} }
     [void]$script:BuildPS.AddArgument($buildSecurityOverride)
+
+    # BIOS restart deadline in hours, 0 when off (Toast Notifications > Toast Behaviour)
+    [void]$script:BuildPS.AddArgument([int](Get-DATBIOSRestartDeadlineHours))
 
     # Toast banner for dark notification themes (Toast Notifications > Custom Branding, issue #1000).
     # Keep this argument last (Tests\ToastBrandingDarkBanner.Tests.ps1).
@@ -19799,8 +19878,9 @@ function Get-DATLongPathsEnabled {
 }
 
 # Updates the temp-path advisories: a left-aligned long-paths status line (matching the free
-# space text on the right) and a warning shown when the path is long (>120 chars) while long
-# path support is disabled -- deep driver folders can then exceed MAX_PATH and fail extraction.
+# space text on the right) and a warning, with the Enable Long Path Support button, shown while
+# long path support is disabled -- deep driver folders can then exceed MAX_PATH and fail
+# extraction. The warning text is stronger when the path itself is long (>120 chars).
 function Update-DATTempPathAdvisories {
     param([AllowEmptyString()][string]$Path)
 
@@ -19819,9 +19899,19 @@ function Update-DATTempPathAdvisories {
         }
     }
 
+    # Shown whenever long path support is off, not only for a long temp path: graphics driver
+    # payloads nest deep enough to pass 260 characters from a short root such as F:\Temp, and the
+    # build's advisory pointed the admin here to a panel that was not shown.
     if ($null -ne $panel_TempPathWarning) {
         $isLong = (-not [string]::IsNullOrEmpty($Path)) -and ($Path.Length -gt 120)
-        $panel_TempPathWarning.Visibility = if ($isLong -and -not $longPathsOn) { 'Visible' } else { 'Collapsed' }
+        $panel_TempPathWarning.Visibility = if (-not $longPathsOn) { 'Visible' } else { 'Collapsed' }
+        if ($null -ne $txt_TempPathWarning) {
+            $txt_TempPathWarning.Text = if ($isLong) {
+                'This temporary path is over 120 characters and Windows long path support is turned off. Deeply nested driver files may exceed the 260-character MAX_PATH limit and fail to extract. Enable long path support below, or use a shorter path such as C:\Temp.'
+            } else {
+                'Windows long path support is turned off on this machine. Some driver packages, graphics drivers especially, nest files deeper than the 260-character MAX_PATH limit even from a short temporary path, and without long path support those files can fail to extract or be left out of the package. Enable it below; it is a one-time change to this machine.'
+            }
+        }
     }
 }
 
@@ -19883,6 +19973,8 @@ function Invoke-DATEnableLongPaths {
 
 # Refresh the long-path status/warning whenever the temp path changes (typed, browsed or restored).
 $txt_TempStorage.Add_TextChanged({ Update-DATTempPathAdvisories -Path $txt_TempStorage.Text })
+# And once now, so the warning shows even when no saved temp path is restored to fire TextChanged
+try { Update-DATTempPathAdvisories -Path $txt_TempStorage.Text } catch { }
 
 $btn_EnableLongPaths = $Window.FindName('btn_EnableLongPaths')
 if ($null -ne $btn_EnableLongPaths) {
@@ -20668,14 +20760,11 @@ $script:SecurityCheckSettings = @{
     chk_SecSourceOem      = 'CveSourceOem'
     chk_SecSourceNvd      = 'CveSourceNvd'
     chk_SecSourceKev      = 'CveSourceKev'
-    chk_SecHoldOnKev      = 'CveHoldOnKev'
     chk_SecReport         = 'ReportEnabled'
-    chk_SecTeamsFindings  = 'TeamsFindings'
 }
+# The CVE check only reports what each update addresses, so it has no warn or hold levels to choose
 $script:SecurityComboSettings = @{
     cmb_SecThreatAction = 'DefenderThreatAction'
-    cmb_SecWarnSeverity = 'CveWarnSeverity'
-    cmb_SecHoldSeverity = 'CveHoldSeverity'
 }
 # Set while the page is filled from the saved settings, so filling it does not save them back
 $script:SecuritySettingsLoading = $false
@@ -20688,8 +20777,8 @@ function Update-DATSecurityControlState {
     $chk_SecDefenderUpdate.IsEnabled = $defenderOn
     $cmb_SecThreatAction.IsEnabled = $defenderOn
     $cveOn = $chk_SecCveCheck.IsChecked -eq $true
-    foreach ($control in @($chk_SecSourceOem, $chk_SecSourceNvd, $chk_SecSourceKev, $cmb_SecWarnSeverity,
-            $cmb_SecHoldSeverity, $chk_SecHoldOnKev, $pwd_SecNvdApiKey, $btn_SecSaveNvdKey, $btn_SecClearNvdKey)) {
+    foreach ($control in @($chk_SecSourceOem, $chk_SecSourceNvd, $chk_SecSourceKev,
+            $pwd_SecNvdApiKey, $btn_SecSaveNvdKey, $btn_SecClearNvdKey)) {
         $control.IsEnabled = $cveOn
     }
 }
@@ -21136,6 +21225,7 @@ $btn_ScheduleSave.Add_Click({
     $schedTimeoutAction = if ($cmb_BIOSTimeoutAction.SelectedIndex -eq 1) { 'InstallNow' } else { 'RemindMeLater' }
     $schedMaxDeferrals = if (($chk_EnableMaxDeferrals.IsChecked -eq $true) -and ($txt_MaxDeferrals.Text -match '^\d+$')) { [int]$txt_MaxDeferrals.Text } else { 0 }
     $schedBIOSRestartDelay = if (($txt_BIOSRestartDelay.Text -match '^\d+$')) { [int]$txt_BIOSRestartDelay.Text } else { 10 }
+    $schedBIOSRestartDeadline = [int](Get-DATBIOSRestartDeadlineHours)
     $schedTeamsEnabled = $chk_TeamsNotifications.IsChecked -eq $true
     $schedTeamsUrl = $txt_TeamsWebhookUrl.Text
     $schedTeamsCustomText = if ($null -ne $txt_TeamsCustomText) { $txt_TeamsCustomText.Text } else { '' }
@@ -21185,6 +21275,7 @@ $btn_ScheduleSave.Add_Click({
             -DisableToast $schedDisableToast -DisableRestart $schedDisableRestart `
             -ToastTimeoutAction $schedTimeoutAction -MaxDeferrals $schedMaxDeferrals `
             -BIOSRestartDelayMinutes $schedBIOSRestartDelay `
+            -BIOSRestartDeadlineHours $schedBIOSRestartDeadline `
             -DellBIOSLogoAction (Get-DATDellBIOSLogoAction) `
             -TeamsWebhookUrl $schedTeamsUrl -TeamsNotificationsEnabled $schedTeamsEnabled `
             -TeamsCustomText $schedTeamsCustomText -ConfigMgr $schedCM `
@@ -21997,7 +22088,11 @@ $btn_InstallHpcmsl.Add_Click({
     # isolated runspaces (missing NuGet provider, module resolution failures, TLS not inherited).
     $script:hpcmslResultFile = Join-Path ([System.IO.Path]::GetTempPath()) "DATHPCMSLInstall_$([guid]::NewGuid().ToString('N').Substring(0,8)).json"
 
+    # The first line gives the child Windows PowerShell's own module path. Started from PowerShell 7
+    # it would inherit PowerShell 7's folders, and PackageManagement, PowerShellGet and
+    # Get-AuthenticodeSignature (the direct-download fallback) would all fail to load (#1014).
     $installScript = @"
+$(Get-DATWindowsPowerShellModulePathScript)
 `$ErrorActionPreference = 'Stop'
 `$ProgressPreference = 'SilentlyContinue'
 `$warnings = [System.Collections.Generic.List[string]]::new()
@@ -23169,9 +23264,25 @@ $btn_CustomBuild.Add_Click({
                 if ($AlarmMode) { $intuneCreateParams['AlarmMode'] = $true }
                 if ($AlarmSound) { $intuneCreateParams['AlarmSound'] = $true }
                 if ($CreateIntuneWinOnly) { $intuneCreateParams['CreateIntuneWinOnly'] = $true }
+                # As at the start of a model build: finish the approvals earlier runs submitted, so an
+                # approved app counts as existing and an expired one has been deleted.
+                if (-not $CreateIntuneWinOnly) {
+                    try { [void](Complete-DATIntunePendingApproval) } catch {
+                        Write-DATLogEntry -Value "- [Intune] - Checking the pending approvals failed: $($_.Exception.Message)" -Severity 2
+                    }
+                }
                 $packageResult = Invoke-DATIntunePackageCreation @intuneCreateParams
+                # Multi Admin Approval: the content commit waits for a second admin, and a later
+                # Intune build finishes it (Complete-DATIntunePendingApproval).
+                $awaitingApproval = ($null -ne $packageResult -and $packageResult.PendingApproval)
+                # Skipped as well: an earlier upload of this version still waits, so nothing was uploaded now.
+                $earlierAwaiting = ($awaitingApproval -and $packageResult.Skipped)
                 if ($CreateIntuneWinOnly) {
                     Write-DATLogEntry -Value "- [Intune] - IntuneWin file created (upload skipped)" -Severity 1
+                } elseif ($earlierAwaiting) {
+                    Write-DATLogEntry -Value "- [Intune] - Not uploaded: an earlier upload of this version is still waiting for Multi Admin Approval, and is finished by the first Intune build after the approval" -Severity 2
+                } elseif ($awaitingApproval) {
+                    Write-DATLogEntry -Value "- [Intune] - Package uploaded; its content commit is waiting for Multi Admin Approval and is finished by a later Intune build" -Severity 2
                 } else {
                     Write-DATLogEntry -Value "- [Intune] - Package uploaded successfully" -Severity 1
                 }
@@ -23180,9 +23291,14 @@ $btn_CustomBuild.Add_Click({
                     Remove-Item $pkgFolder -Recurse -Force -ErrorAction SilentlyContinue
                     Write-DATLogEntry -Value "- [Intune] - Removed staging WIM folder: $pkgFolder" -Severity 1
                 }
-                Set-Phase -Phase "Complete" -Percent 100 `
-                          -Message $(if ($CreateIntuneWinOnly) { "IntuneWin file created (upload skipped)" } else { "Intune package uploaded successfully" }) `
-                          -Step $(if ($CreateIntuneWinOnly) { "Step 3 of 3 -- IntuneWin file created (upload skipped)" } else { "Step 3 of 3 -- Package uploaded to Intune" })
+                $completeMessage = if ($CreateIntuneWinOnly) { "IntuneWin file created (upload skipped)" }
+                                   elseif ($earlierAwaiting) { "Not uploaded -- an earlier upload is waiting for Multi Admin Approval" }
+                                   elseif ($awaitingApproval) { "Uploaded -- waiting for Multi Admin Approval" }
+                                   else { "Intune package uploaded successfully" }
+                $completeStep = if ($CreateIntuneWinOnly) { "Step 3 of 3 -- IntuneWin file created (upload skipped)" }
+                                elseif ($awaitingApproval) { "Step 3 of 3 -- A second admin must approve the upload; an Intune build within 3 days of the approval finishes it" }
+                                else { "Step 3 of 3 -- Package uploaded to Intune" }
+                Set-Phase -Phase "Complete" -Percent 100 -Message $completeMessage -Step $completeStep
             } else {
                 # Configuration Manager
                 if (-not [string]::IsNullOrEmpty($SiteServer) -and -not [string]::IsNullOrEmpty($SiteCode)) {
@@ -23950,7 +24066,7 @@ $chk_DisableBIOSRestart.Add_Checked({
     # Skip confirmation dialog during settings restore (window not yet shown)
     if (-not $script:DisableBIOSRestartRestoringSettings) {
         $confirmed = Show-DATConfirmDialog -Title 'Security Warning' `
-            -Message "Disabling automatic BIOS restart means targeted devices will have BitLocker suspended pending the user's next manual restart. This is a security risk as the disk remains unprotected until the device is rebooted.`n`nAre you sure you want to enable this option?" `
+            -Message "Disabling automatic BIOS restart means targeted devices will have BitLocker suspended until the user restarts them, or until the BIOS Restart Deadline restarts them. This is a security risk as the disk remains unprotected until the device is rebooted. With the restart deadline turned off, that can be indefinitely.`n`nAre you sure you want to enable this option?" `
             -Type 'Warning' `
             -ConfirmLabel "I Understand, Enable"
         if (-not $confirmed) {
@@ -23986,9 +24102,11 @@ $chk_DisableBIOSRestart.Add_Checked({
         }
         if ($txt_CustomToastBody.Text -eq $defaults.Body) {
             $script:ToastTextLoading = $true
-            $txt_CustomToastBody.Text = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+            $txt_CustomToastBody.Text = Get-DATNoRestartToastBody -Kind Prestaged
             $script:ToastTextLoading = $false
         }
+        Update-DATToastPreview -Type $selectedType
+    } elseif ($selectedType -in @('BIOS Update', 'BIOS Deferral Expired')) {
         Update-DATToastPreview -Type $selectedType
     }
 })
@@ -24013,7 +24131,7 @@ $chk_DisableBIOSRestart.Add_Unchecked({
     if ($selectedType -eq 'BIOS Prestaged') {
         $defaults = $script:ToastDefaults['Toast_BIOSSuccess']
         $noRestartTitle = 'BIOS Update Pending Restart'
-        $noRestartBody = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+        $noRestartBody = Get-DATNoRestartToastBody -Kind Prestaged
         # Restore text fields to restart defaults if they still show the no-restart defaults
         if ($txt_CustomToastTitle.Text -eq $noRestartTitle) {
             $script:ToastTextLoading = $true
@@ -24026,7 +24144,133 @@ $chk_DisableBIOSRestart.Add_Unchecked({
             $script:ToastTextLoading = $false
         }
         Update-DATToastPreview -Type $selectedType
+    } elseif ($selectedType -in @('BIOS Update', 'BIOS Deferral Expired')) {
+        # The BIOS prompt text box shows the no-restart wording when it was selected with
+        # automatic restart off; put the restart wording back if it was not edited
+        if ($selectedType -eq 'BIOS Update' -and $txt_CustomToastBody.Text -eq (Get-DATNoRestartToastBody -Kind Prompt)) {
+            $script:ToastTextLoading = $true
+            $txt_CustomToastBody.Text = $script:ToastDefaults['Toast_BIOS'].Body
+            $script:ToastTextLoading = $false
+        }
+        Update-DATToastPreview -Type $selectedType
     }
+})
+
+# BIOS restart deadline: a staged BIOS update cannot wait for a restart, with BitLocker suspended,
+# for longer than this. The install script registers a task that restarts the device inside a
+# maintenance window once the deadline passes (Register-DATRestartDeadline in Install-BIOS.ps1).
+function Get-DATBIOSRestartDeadlineHours {
+    # The hours the next build uses: 0 when the deadline is off
+    if ($chk_BIOSRestartDeadline.IsChecked -ne $true) { return 0 }
+    $text = $txt_BIOSRestartDeadline.Text.Trim()
+    if ($text -notmatch '^\d+$') { return 24 }
+    return [math]::Max(1, [math]::Min(168, [int]$text))
+}
+function Get-DATNoRestartToastBody {
+    # The default BIOS texts used when automatic restart is disabled, as New-DATIntuneToastScript
+    # writes them. With the restart deadline on, the device texts also say when the device is
+    # restarted automatically (-WithDeadline, for the preview). The text boxes keep the stock
+    # wording without that sentence: a build treats it as the default text and adds the sentence
+    # for the deadline the build uses.
+    param(
+        [ValidateSet('Prompt', 'Prestaged', 'FinalNotice')][string]$Kind,
+        [switch]$WithDeadline
+    )
+    $hours = if ($WithDeadline) { Get-DATBIOSRestartDeadlineHours } else { 0 }
+    $note = if ($hours -gt 0) { " If it has not been restarted within $hours hour(s), it will be restarted automatically, with a warning first." } else { '' }
+    switch ($Kind) {
+        'Prompt'      { "Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart.$note DO NOT power off the device during the update process." }
+        'Prestaged'   { "Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience.$note Do NOT power off the device during the update process." }
+        'FinalNotice' { "You have reached the maximum number of allowed deferrals. This BIOS update is now being pre-staged and will be applied on your next restart.$note Please save your work. Do NOT power off the device during the update process." }
+    }
+}
+function Update-DATBIOSToastPreviewForDeadline {
+    # The no-restart BIOS previews include the deadline sentence, so redraw them when it changes
+    if ($null -eq $cmb_ToastPreviewType -or $null -eq $cmb_ToastPreviewType.SelectedItem) { return }
+    $selectedType = [string]$cmb_ToastPreviewType.SelectedItem.Content
+    if ($selectedType -in @('BIOS Update', 'BIOS Prestaged', 'BIOS Deferral Expired')) { Update-DATToastPreview -Type $selectedType }
+}
+function Show-DATRestartDeadlinePromptIfDue {
+    # Asked once, of an admin who turned automatic BIOS restart off before the deadline existed
+    # (10.5.5). The deadline is on unless saved off, so without this their next build would start
+    # restarting devices without them having chosen it. Closing the prompt keeps it on, and the
+    # answer is saved either way, so it is never asked again.
+    param ([string]$EulaAcceptedAtStartup)
+    if ($EulaAcceptedAtStartup -ne 'True') { return }
+    if ($chk_DisableBIOSRestart.IsChecked -ne $true) { return }
+    $saved = Get-ItemProperty -Path $global:RegPath -Name 'BIOSRestartDeadlineEnabled' -ErrorAction SilentlyContinue
+    if ($null -ne $saved) { return }
+
+    $hours = if ($txt_BIOSRestartDeadline.Text -match '^\d+$') { [int]$txt_BIOSRestartDeadline.Text } else { 24 }
+    $message = "Automatic BIOS restart is turned off in your settings.`n`n" +
+        "New in this release: when a staged BIOS update has waited $hours hour(s) for the user to restart, the device is restarted automatically, " +
+        "with a warning first and inside your maintenance windows. BitLocker stays suspended until that restart, so the deadline keeps it from staying suspended indefinitely.`n`n" +
+        "Keep the restart deadline on for your next BIOS packages? You can change it at any time under Toast Notifications."
+    $choice = Show-DATConfirmDialog -Title 'BIOS Restart Deadline' -Message $message -Type Info `
+        -ConfirmLabel 'Keep it on (recommended)' -CancelLabel 'Turn it off' -ReturnChoice
+    $keepOn = ($choice -ne $false)
+    $script:BIOSRestartDeadlineRestoringSettings = $true
+    $chk_BIOSRestartDeadline.IsChecked = $keepOn
+    $script:BIOSRestartDeadlineRestoringSettings = $false
+    Set-DATBIOSRestartDeadlineRowState
+    Set-DATRegistryValue -Name 'BIOSRestartDeadlineEnabled' -Value $(if ($keepOn) { 1 } else { 0 }) -Type DWord
+    $how = if ($null -eq $choice) { 'prompt closed, kept on' } elseif ($keepOn) { 'kept on' } else { 'turned off' }
+    $level = if ($keepOn) { 'Info' } else { 'Warn' }
+    Write-DATActivityLog "BIOS restart deadline: $(if ($keepOn) { "On ($hours hour(s))" } else { 'Off' }) -- one-time question for automatic restart being off ($how)" -Level $level
+    Update-DATBIOSToastPreviewForDeadline
+}
+function Set-DATBIOSRestartDeadlineRowState {
+    $on = ($chk_BIOSRestartDeadline.IsChecked -eq $true)
+    $panel_RestartDeadlineRow.IsEnabled = $on
+    $panel_RestartDeadlineRow.Opacity = if ($on) { 1.0 } else { 0.4 }
+}
+$chk_BIOSRestartDeadline.Add_Checked({
+    Set-DATBIOSRestartDeadlineRowState
+    if ($script:BIOSRestartDeadlineRestoringSettings) { return }
+    Set-DATRegistryValue -Name 'BIOSRestartDeadlineEnabled' -Value 1 -Type DWord
+    Write-DATActivityLog "BIOS restart deadline: On ($(Get-DATBIOSRestartDeadlineHours) hour(s))" -Level Info
+    Update-DATBIOSToastPreviewForDeadline
+})
+$chk_BIOSRestartDeadline.Add_Unchecked({
+    Set-DATBIOSRestartDeadlineRowState
+    if ($script:BIOSRestartDeadlineRestoringSettings) { return }
+    Set-DATRegistryValue -Name 'BIOSRestartDeadlineEnabled' -Value 0 -Type DWord
+    Write-DATActivityLog "BIOS restart deadline: Off -- a staged BIOS update waits for the user's restart, with BitLocker suspended until then" -Level Warn
+    Update-DATBIOSToastPreviewForDeadline
+})
+$btn_RestartDeadlineDown.Add_Click({
+    try {
+        $val = if ($txt_BIOSRestartDeadline.Text -match '^\d+$') { [int]$txt_BIOSRestartDeadline.Text } else { 24 }
+        if ($val -gt 1) {
+            $txt_BIOSRestartDeadline.Text = ($val - 1).ToString()
+            Set-DATRegistryValue -Name 'BIOSRestartDeadlineHours' -Value ($val - 1) -Type DWord
+            Update-DATBIOSToastPreviewForDeadline
+        }
+    } catch { }
+})
+$btn_RestartDeadlineUp.Add_Click({
+    try {
+        $val = if ($txt_BIOSRestartDeadline.Text -match '^\d+$') { [int]$txt_BIOSRestartDeadline.Text } else { 24 }
+        if ($val -lt 168) {
+            $txt_BIOSRestartDeadline.Text = ($val + 1).ToString()
+            Set-DATRegistryValue -Name 'BIOSRestartDeadlineHours' -Value ($val + 1) -Type DWord
+            Update-DATBIOSToastPreviewForDeadline
+        }
+    } catch { }
+})
+$txt_BIOSRestartDeadline.Add_PreviewTextInput({
+    param($textBox, $e)
+    $e.Handled = $e.Text -notmatch '^\d$'
+})
+$txt_BIOSRestartDeadline.Add_LostFocus({
+    $text = $txt_BIOSRestartDeadline.Text.Trim()
+    if ($text -notmatch '^\d+$' -or [int]$text -lt 1) {
+        $txt_BIOSRestartDeadline.Text = '1'
+    } elseif ([int]$text -gt 168) {
+        $txt_BIOSRestartDeadline.Text = '168'
+    }
+    Set-DATRegistryValue -Name 'BIOSRestartDeadlineHours' -Value ([int]$txt_BIOSRestartDeadline.Text) -Type DWord
+    Update-DATBIOSToastPreviewForDeadline
 })
 
 $cmb_BIOSTimeoutAction.Add_SelectionChanged({
@@ -25396,6 +25640,111 @@ $btn_ClearCustomBrandingDark.Add_Click({
     Write-DATActivityLog "Dark theme branding banner cleared" -Level Info
 })
 
+# Progress notification logo -- the company logo on the white tile of the installation progress
+# notification. Packages embed it at build time (Get-DATProgressToastIconPath reads ToastProgressLogoPath).
+$txt_ProgressLogoPath           = $Window.FindName('txt_ProgressLogoPath')
+$btn_BrowseProgressLogo         = $Window.FindName('btn_BrowseProgressLogo')
+$btn_ClearProgressLogo          = $Window.FindName('btn_ClearProgressLogo')
+$img_ProgressLogoPreview        = $Window.FindName('img_ProgressLogoPreview')
+$txt_ProgressLogoPlaceholder    = $Window.FindName('txt_ProgressLogoPlaceholder')
+$panel_ProgressLogoValidation   = $Window.FindName('panel_ProgressLogoValidation')
+$txt_ProgressLogoValidationIcon = $Window.FindName('txt_ProgressLogoValidationIcon')
+$txt_ProgressLogoValidationText = $Window.FindName('txt_ProgressLogoValidationText')
+
+function Get-DATProgressLogoCheck {
+    # Grades a progress logo for the picker: square and at least 64 x 64 is ideal; it is shown in a
+    # 40 px tile and embedded at 96 px, so a smaller or non-square image is accepted with a warning.
+    param([Parameter(Mandatory)][int]$Width, [Parameter(Mandatory)][int]$Height)
+    $square = ($Width -eq $Height)
+    $bigEnough = ([math]::Min($Width, $Height) -ge 64)
+    if ($square -and $bigEnough) {
+        return [pscustomobject]@{ State = 'Success'; Message = "Company logo active -- $Width x $Height pixels" }
+    }
+    $advice = @()
+    if (-not $square) { $advice += 'a square image is recommended, so it is fitted inside the tile' }
+    if (-not $bigEnough) { $advice += 'at least 64 x 64 pixels is recommended, so it may look blurred' }
+    return [pscustomobject]@{ State = 'Warning'; Message = "Image is $Width x $Height -- $($advice -join '; ')." }
+}
+
+function Set-DATProgressLogoPreview {
+    # Shows the chosen logo on the picker's white tile. Read from a byte copy so a replaced file is
+    # never served from WPF's cache and the file is not left locked (issue #896).
+    param([AllowEmptyString()][string]$Path)
+    $bitmap = $null
+    if (-not [string]::IsNullOrEmpty($Path) -and (Test-Path -LiteralPath $Path)) {
+        try {
+            $stream = New-Object System.IO.MemoryStream (, [System.IO.File]::ReadAllBytes($Path))
+            $bitmap = New-Object System.Windows.Media.Imaging.BitmapImage
+            $bitmap.BeginInit()
+            $bitmap.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+            $bitmap.StreamSource = $stream
+            $bitmap.EndInit(); $bitmap.Freeze()
+            $stream.Dispose()
+        } catch { $bitmap = $null }
+    }
+    $img_ProgressLogoPreview.Source = $bitmap
+    $img_ProgressLogoPreview.Visibility = if ($bitmap) { 'Visible' } else { 'Collapsed' }
+    $txt_ProgressLogoPlaceholder.Visibility = if ($bitmap) { 'Collapsed' } else { 'Visible' }
+}
+
+function Update-DATProgressMockupIfShown {
+    # Redraws the inline preview when it shows a progress notification, whose tile uses these images
+    if ($null -eq $cmb_ToastPreviewType -or $null -eq $cmb_ToastPreviewType.SelectedItem) { return }
+    $selectedType = [string]$cmb_ToastPreviewType.SelectedItem.Content
+    if (Test-DATProgressPreviewType -PreviewType $selectedType) { Update-DATToastPreview -Type $selectedType }
+}
+
+# Restore the saved logo
+$savedProgressLogoPath = (Get-ItemProperty -Path $global:RegPath -Name 'ToastProgressLogoPath' -ErrorAction SilentlyContinue).ToastProgressLogoPath
+if (-not [string]::IsNullOrEmpty($savedProgressLogoPath)) {
+    $txt_ProgressLogoPath.Text = $savedProgressLogoPath
+    if (Test-Path -LiteralPath $savedProgressLogoPath) {
+        Set-DATProgressLogoPreview -Path $savedProgressLogoPath
+        try {
+            $size = Get-DATBrandingImageSize -Path $savedProgressLogoPath
+            $check = Get-DATProgressLogoCheck -Width $size.Width -Height $size.Height
+            Set-DATBrandingValidation -Panel $panel_ProgressLogoValidation -Icon $txt_ProgressLogoValidationIcon -Text $txt_ProgressLogoValidationText `
+                -State $check.State -Message $check.Message
+        } catch { }
+    } else {
+        Set-DATBrandingValidation -Panel $panel_ProgressLogoValidation -Icon $txt_ProgressLogoValidationIcon -Text $txt_ProgressLogoValidationText `
+            -State Error -Message 'The logo file was not found. Packages built now use the custom Intune package icon, or the Driver Automation Tool logo.'
+    }
+}
+
+$btn_BrowseProgressLogo.Add_Click({
+    $ofd = [Microsoft.Win32.OpenFileDialog]::new()
+    $ofd.Title = 'Select company logo for the progress notification'
+    $ofd.Filter = 'Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg'
+    if ($ofd.ShowDialog() -ne $true) { return }
+    $filePath = $ofd.FileName
+    try {
+        $size = Get-DATBrandingImageSize -Path $filePath
+    } catch {
+        Set-DATBrandingValidation -Panel $panel_ProgressLogoValidation -Icon $txt_ProgressLogoValidationIcon -Text $txt_ProgressLogoValidationText `
+            -State Error -Message "Invalid image file: $($_.Exception.Message)"
+        return
+    }
+    $check = Get-DATProgressLogoCheck -Width $size.Width -Height $size.Height
+    $txt_ProgressLogoPath.Text = $filePath
+    Set-DATProgressLogoPreview -Path $filePath
+    Set-DATRegistryValue -Name 'ToastProgressLogoPath' -Value $filePath -Type String
+    Set-DATBrandingValidation -Panel $panel_ProgressLogoValidation -Icon $txt_ProgressLogoValidationIcon -Text $txt_ProgressLogoValidationText `
+        -State $check.State -Message $check.Message
+    Write-DATActivityLog "Progress notification logo set: $filePath" -Level Info
+    Update-DATProgressMockupIfShown
+})
+
+$btn_ClearProgressLogo.Add_Click({
+    $txt_ProgressLogoPath.Text = ''
+    Set-DATProgressLogoPreview -Path ''
+    Set-DATBrandingValidation -Panel $panel_ProgressLogoValidation -Icon $txt_ProgressLogoValidationIcon -Text $txt_ProgressLogoValidationText -State Hidden
+    Set-DATRegistryValue -Name 'ToastProgressLogoPath' -Value '' -Type String
+    Remove-ItemProperty -Path $global:RegPath -Name 'ToastProgressLogoPath' -ErrorAction SilentlyContinue
+    Write-DATActivityLog "Progress notification logo cleared" -Level Info
+    Update-DATProgressMockupIfShown
+})
+
 # Show branding banner on all notifications (status toasts) toggle
 $chk_ToastBrandingAllNotifications = $Window.FindName('chk_ToastBrandingAllNotifications')
 if ($null -ne $chk_ToastBrandingAllNotifications) {
@@ -25504,6 +25853,8 @@ $btn_BrowseIntunePackageIcon.Add_Click({
         } catch {
             Show-DATIntuneIconValidation -Glyph ([string][char]0xEA39) -Message "Invalid image file: $($_.Exception.Message)" -ColorHex '#E74C3C'
         }
+        # Without a company logo, the progress notification's tile shows this icon
+        Update-DATProgressMockupIfShown
     }
 })
 
@@ -25513,6 +25864,7 @@ $btn_ClearIntunePackageIcon.Add_Click({
     $panel_IntuneIconValidation.Visibility = 'Collapsed'
     Set-DATRegistryValue -Name 'IntuneCustomIconPath' -Value '' -Type String
     Remove-ItemProperty -Path $global:RegPath -Name 'IntuneCustomIconPath' -ErrorAction SilentlyContinue
+    Update-DATProgressMockupIfShown
 })
 
 #region Intune RBAC Scope Tags
@@ -25792,8 +26144,9 @@ function Get-DATProgressPreviewContext {
 }
 
 function Get-DATProgressPreviewIcon {
-    # The progress notification's tile icon, as packages embed it: the custom Intune package icon,
-    # else the DAT logo. Read from a byte copy so a replaced file is never served from the cache.
+    # The progress notification's tile icon, as packages embed it: the company logo, else the custom
+    # Intune package icon, else the DAT logo. Read from a byte copy so a replaced file is never
+    # served from the cache.
     $path = Get-DATProgressToastIconPath
     if ([string]::IsNullOrEmpty($path)) { return $null }
     try {
@@ -26040,9 +26393,9 @@ function Update-DATToastPreview {
             $panel_ToastUpdateMockup.Visibility = 'Visible'
             $panel_ToastStatusMockup.Visibility = 'Collapsed'
             $txt_ToastHeading.Text = if (-not [string]::IsNullOrEmpty($customTitle)) { $customTitle } else { $defaults.Title }
-            $isDefaultBody = [string]::IsNullOrEmpty($customBody) -or ($customBody -eq $defaults.Body)
+            $isDefaultBody = [string]::IsNullOrEmpty($customBody) -or ($customBody -eq $defaults.Body) -or ($customBody -eq (Get-DATNoRestartToastBody -Kind Prompt))
             if ($chk_DisableBIOSRestart.IsChecked -eq $true -and $isDefaultBody) {
-                $txt_ToastBody.Text = 'Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart. DO NOT power off the device during the update process.'
+                $txt_ToastBody.Text = Get-DATNoRestartToastBody -Kind Prompt -WithDeadline
             } else {
                 $txt_ToastBody.Text = if (-not [string]::IsNullOrEmpty($customBody)) { $customBody } else { $defaults.Body }
             }
@@ -26063,11 +26416,12 @@ function Update-DATToastPreview {
             $restartMins = if (($txt_BIOSRestartDelay.Text -match '^\d+$')) { [int]$txt_BIOSRestartDelay.Text } else { 10 }
             # Determine if user has customized the title/body or left the defaults
             $isDefaultTitle = [string]::IsNullOrEmpty($customTitle) -or ($customTitle -eq $defaults.Title)
-            $isDefaultBody  = [string]::IsNullOrEmpty($customBody)  -or ($customBody -eq $defaults.Body)
+            $isDefaultBody  = [string]::IsNullOrEmpty($customBody)  -or ($customBody -eq $defaults.Body) -or ($customBody -eq (Get-DATNoRestartToastBody -Kind Prestaged))
             if ($chk_DisableBIOSRestart.IsChecked -eq $true) {
-                # No-restart variant -- inform user the update will apply on next restart
+                # No-restart variant -- inform user the update will apply on next restart (and,
+                # with the restart deadline on, when the device is restarted automatically)
                 $noRestartHeading = 'BIOS Update Pending Restart'
-                $noRestartBody = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+                $noRestartBody = Get-DATNoRestartToastBody -Kind Prestaged -WithDeadline
                 $txt_ToastStatusHeading.Text = if ($isDefaultTitle) { $noRestartHeading } else { $customTitle }
                 $txt_ToastStatusBody.Text    = if ($isDefaultBody)  { $noRestartBody }    else { $customBody -replace '\{\{MINUTES\}\}', $restartMins }
             } else {
@@ -26107,7 +26461,8 @@ function Update-DATToastPreview {
             $statusKind = 'Warning'
             $txt_ToastStatusIcon.Text              = [char]0xE7BA   # Warning / final notice
             $txt_ToastStatusHeading.Text           = if (-not [string]::IsNullOrEmpty($customTitle)) { $customTitle } else { $defaults.Title }
-            $txt_ToastStatusBody.Text              = if (-not [string]::IsNullOrEmpty($customBody)) { $customBody } else { $defaults.Body }
+            $isDefaultBody = [string]::IsNullOrEmpty($customBody) -or ($customBody -eq $defaults.Body)
+            $txt_ToastStatusBody.Text              = if ($chk_DisableBIOSRestart.IsChecked -eq $true -and $isDefaultBody) { Get-DATNoRestartToastBody -Kind FinalNotice -WithDeadline } elseif (-not [string]::IsNullOrEmpty($customBody)) { $customBody } else { $defaults.Body }
         }
         'Driver Install Progress' { Set-DATProgressMockup -Bios $false }
         'BIOS Install Progress'   { Set-DATProgressMockup -Bios $true }
@@ -26157,10 +26512,10 @@ $cmb_ToastPreviewType.Add_SelectionChanged({
     $effectiveBody  = $defaults.Body
     if ($chk_DisableBIOSRestart.IsChecked -eq $true) {
         if ($selectedType -eq 'BIOS Update') {
-            $effectiveBody = 'Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart. DO NOT power off the device during the update process.'
+            $effectiveBody = Get-DATNoRestartToastBody -Kind Prompt
         } elseif ($selectedType -eq 'BIOS Prestaged') {
             $effectiveTitle = 'BIOS Update Pending Restart'
-            $effectiveBody  = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+            $effectiveBody  = Get-DATNoRestartToastBody -Kind Prestaged
         }
     }
     $script:ToastTextLoading = $true
@@ -31333,13 +31688,18 @@ $btn_CheckUpdate.Add_Click({
     try {
         $btn_CheckUpdate.IsEnabled = $false
         $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Checking..."
-        $updateInfo = Get-DATAvailableUpdate
+        $updateInfo = Invoke-DATResponsiveCall -ScriptBlock { Get-DATAvailableUpdate }
         if ($updateInfo.Error) {
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Unable to check for updates."
         } elseif ($updateInfo.UpdateAvailable) {
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($updateInfo.LatestVersion)"
-            if ($updateInfo.CanSelfUpdate -eq $false) {
-                # A PowerShell Gallery install is updated with Update-Module, never in place
+            if ($updateInfo.UpdateMethod -eq 'Gallery') {
+                # A PowerShell Gallery install is updated from the Gallery, beside the running version
+                $script:GalleryUpdateVersion = [string]$updateInfo.LatestVersion
+                $script:pnl_ModuleUpdate.Visibility = 'Collapsed'
+                $script:btn_ApplyUpdate.Visibility = 'Visible'
+            } elseif ($updateInfo.CanSelfUpdate -eq $false) {
+                # A module folder PowerShellGet did not install: show the command to run
                 Show-DATModuleUpdateNotice -UpdateInfo $updateInfo
             } else {
                 $btn_ApplyUpdate = $Window.FindName('btn_ApplyUpdate')
@@ -31414,6 +31774,578 @@ function Show-DATModuleUpdateNotice {
     Write-DATActivityLog "Update available: v$($UpdateInfo.LatestVersion). This copy was installed as a PowerShell module, so it is not updated in place -- run '$($UpdateInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Level Info
 }
 
+#region PowerShell Gallery migration and update
+
+# The Gallery install that is running, if any: the core job, what it is for, its timer and dialog.
+# Startup holds its model refresh while this is set, as it does for the in-place update.
+$script:GalleryInstall = $null
+# The version the last update check found on the Gallery, so the update can confirm it arrived
+$script:GalleryUpdateVersion = ''
+
+function Show-DATGalleryMigrationDialog {
+    <#
+    .SYNOPSIS
+        Offers a standalone (downloaded) copy the move to the PowerShell Gallery module.
+    .DESCRIPTION
+        Returns 'Migrate' or 'Later'. Closing the dialog any other way (Escape) is 'Later'. The
+        detail of what the move does sits in a section that is collapsed until it is asked for.
+    #>
+    param (
+        [string]$GalleryVersion = '',
+        [string]$ModuleName = 'DriverAutomationTool',
+        [int]$ReminderDays = 7
+    )
+
+    $theme = Get-DATTheme -ThemeName $script:CurrentTheme
+    $brush = { param ($Key) [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.ColorConverter]::ConvertFromString($theme[$Key])) }
+    $bgColor = [System.Windows.Media.ColorConverter]::ConvertFromString($theme['CardBackground'])
+
+    $dlg = [System.Windows.Window]::new()
+    $dlg.Title = 'Move to the PowerShell Gallery Version'
+    $dlg.WindowStyle = 'None'
+    $dlg.AllowsTransparency = $true
+    $dlg.Background = [System.Windows.Media.Brushes]::Transparent
+    if ($Window -and $Window.IsVisible) {
+        $dlg.WindowStartupLocation = 'CenterOwner'
+        $dlg.Owner = $Window
+    } else {
+        $dlg.WindowStartupLocation = 'CenterScreen'
+    }
+    $dlg.Width = 540
+    $dlg.SizeToContent = 'Height'
+    $dlg.Topmost = $false
+    $dlg.ResizeMode = 'NoResize'
+    $dlg.ShowInTaskbar = $false
+    $dlg.Tag = 'Later'
+
+    $border = [System.Windows.Controls.Border]::new()
+    $border.Background = [System.Windows.Media.SolidColorBrush]::new(
+        [System.Windows.Media.Color]::FromArgb(245, $bgColor.R, $bgColor.G, $bgColor.B))
+    $border.CornerRadius = [System.Windows.CornerRadius]::new(16)
+    $border.Padding = [System.Windows.Thickness]::new(28, 24, 28, 24)
+    $border.BorderBrush = & $brush 'CardBorder'
+    $border.BorderThickness = [System.Windows.Thickness]::new(1)
+    $shadow = [System.Windows.Media.Effects.DropShadowEffect]::new()
+    $shadow.BlurRadius = 30; $shadow.ShadowDepth = 0; $shadow.Opacity = 0.5
+    $shadow.Color = [System.Windows.Media.Colors]::Black
+    $border.Effect = $shadow
+
+    $panel = [System.Windows.Controls.StackPanel]::new()
+
+    $iconText = [System.Windows.Controls.TextBlock]::new()
+    $iconText.Text = [string][char]0xE896
+    $iconText.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+    $iconText.FontSize = 28
+    $iconText.Foreground = & $brush 'StatusInfo'
+    $iconText.HorizontalAlignment = 'Center'
+    $iconText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+    $panel.Children.Add($iconText) | Out-Null
+
+    $titleText = [System.Windows.Controls.TextBlock]::new()
+    $titleText.Text = 'Move to the PowerShell Gallery version?'
+    $titleText.FontSize = 16
+    $titleText.FontWeight = [System.Windows.FontWeights]::Bold
+    $titleText.Foreground = & $brush 'WindowForeground'
+    $titleText.HorizontalAlignment = 'Center'
+    $titleText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+    $panel.Children.Add($titleText) | Out-Null
+
+    $versionNote = if ([string]::IsNullOrWhiteSpace($GalleryVersion)) { '' } else { " (version $GalleryVersion)" }
+    $msgText = [System.Windows.Controls.TextBlock]::new()
+    $msgText.Text = "You are running a downloaded copy of the Driver Automation Tool. The tool is now published on the PowerShell Gallery$versionNote, and that is the recommended way to run it.`n`nWould you like to install it for all users and move your settings across?"
+    $msgText.FontSize = 13
+    $msgText.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $msgText.Foreground = & $brush 'InputPlaceholder'
+    $msgText.TextAlignment = [System.Windows.TextAlignment]::Center
+    $msgText.Margin = [System.Windows.Thickness]::new(0, 0, 0, 16)
+    $panel.Children.Add($msgText) | Out-Null
+
+    # Collapsible detail: a header that opens and closes the section below it
+    $chevron = [System.Windows.Controls.TextBlock]::new()
+    $chevron.Text = [string][char]0xE76C
+    $chevron.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+    $chevron.FontSize = 10
+    $chevron.Foreground = & $brush 'AccentColor'
+    $chevron.VerticalAlignment = 'Center'
+    $chevron.Margin = [System.Windows.Thickness]::new(0, 1, 8, 0)
+    $toggleLabel = [System.Windows.Controls.TextBlock]::new()
+    $toggleLabel.Text = 'Why move, and what happens?'
+    $toggleLabel.FontSize = 13
+    $toggleLabel.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $toggleLabel.Foreground = & $brush 'AccentColor'
+    $toggleContent = [System.Windows.Controls.StackPanel]::new()
+    $toggleContent.Orientation = 'Horizontal'
+    $toggleContent.Children.Add($chevron) | Out-Null
+    $toggleContent.Children.Add($toggleLabel) | Out-Null
+
+    $btnDetails = [System.Windows.Controls.Button]::new()
+    $btnDetails.Cursor = [System.Windows.Input.Cursors]::Hand
+    $btnDetails.HorizontalAlignment = 'Left'
+    $btnDetails.Template = [System.Windows.Markup.XamlReader]::Parse(@"
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button">
+    <Border Background="Transparent" Padding="0,4">
+        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+    </Border>
+</ControlTemplate>
+"@)
+    $btnDetails.Content = $toggleContent
+    $panel.Children.Add($btnDetails) | Out-Null
+
+    $detailsPanel = [System.Windows.Controls.StackPanel]::new()
+    $dataFolder = [string]$global:DataDirectory
+    $sections = @(
+        @{ Heading = 'Why the Gallery version'
+           Body    = "Updates come from the PowerShell Gallery and the tool installs them for you. A new version is installed beside the running one, so nothing is overwritten while the tool is open.`n`nIt is installed once for every administrator on this computer, in Program Files\WindowsPowerShell\Modules, a folder only administrators can change." }
+        @{ Heading = 'What Install and Migrate does'
+           Body    = "1. Installs $ModuleName from the PowerShell Gallery for all users (Install-Module -Scope AllUsers).`n2. Checks your settings. They are already kept outside this folder, in $dataFolder and the registry, and the Gallery version reads the same places. Anything still held in this folder is copied across.`n3. Points your desktop shortcut and your scheduled build, if you have one, at the Gallery version.`n4. Offers to restart in the Gallery version." }
+        @{ Heading = 'What stays the same'
+           Body    = "Your settings, logs, downloads and packages. This downloaded copy in $($global:ScriptDirectory) is not changed or removed: delete it once you are happy with the Gallery version." }
+        @{ Heading = 'Afterwards'
+           Body    = "Start the tool from the desktop shortcut, or run Start-DriverAutomationTool in an elevated PowerShell. This computer needs to reach powershellgallery.com for the install and for later updates." }
+    )
+    foreach ($section in $sections) {
+        $heading = [System.Windows.Controls.TextBlock]::new()
+        $heading.Text = $section.Heading
+        $heading.FontSize = 12
+        $heading.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $heading.Foreground = & $brush 'WindowForeground'
+        $heading.Margin = [System.Windows.Thickness]::new(0, $(if ($detailsPanel.Children.Count -eq 0) { 0 } else { 12 }), 0, 4)
+        $detailsPanel.Children.Add($heading) | Out-Null
+        $body = [System.Windows.Controls.TextBlock]::new()
+        $body.Text = $section.Body
+        $body.FontSize = 12
+        $body.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $body.Foreground = & $brush 'InputPlaceholder'
+        $detailsPanel.Children.Add($body) | Out-Null
+    }
+    $detailsScroll = [System.Windows.Controls.ScrollViewer]::new()
+    $detailsScroll.VerticalScrollBarVisibility = 'Auto'
+    # Tall enough to show every section on a normal screen; scrolls on a short one
+    $detailsScroll.MaxHeight = 440
+    $detailsScroll.Content = $detailsPanel
+    $detailsBorder = [System.Windows.Controls.Border]::new()
+    $detailsBorder.Background = & $brush 'InputBackground'
+    $detailsBorder.BorderBrush = & $brush 'InputBorder'
+    $detailsBorder.BorderThickness = [System.Windows.Thickness]::new(1)
+    $detailsBorder.CornerRadius = [System.Windows.CornerRadius]::new(8)
+    $detailsBorder.Padding = [System.Windows.Thickness]::new(14, 12, 14, 12)
+    $detailsBorder.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $detailsBorder.Visibility = 'Collapsed'
+    $detailsBorder.Child = $detailsScroll
+    $panel.Children.Add($detailsBorder) | Out-Null
+
+    $btnDetails.Add_Click({
+        if ($detailsBorder.Visibility -eq 'Visible') {
+            $detailsBorder.Visibility = 'Collapsed'
+            $chevron.Text = [string][char]0xE76C
+        } else {
+            $detailsBorder.Visibility = 'Visible'
+            $chevron.Text = [string][char]0xE70D
+        }
+    })
+
+    # Button row
+    $btnPanel = [System.Windows.Controls.Grid]::new()
+    $btnPanel.Margin = [System.Windows.Thickness]::new(0, 20, 0, 0)
+    foreach ($i in 0, 1) {
+        $col = [System.Windows.Controls.ColumnDefinition]::new()
+        $col.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $btnPanel.ColumnDefinitions.Add($col)
+    }
+    $buttonTemplate = {
+        param ([string]$Background, [string]$Hover)
+        [System.Windows.Markup.XamlReader]::Parse(@"
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+    <Border x:Name="bd" Background="$Background" CornerRadius="8" Padding="16,8">
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="bd" Property="Background" Value="$Hover"/>
+        </Trigger>
+    </ControlTemplate.Triggers>
+</ControlTemplate>
+"@)
+    }
+
+    $btnMigrate = [System.Windows.Controls.Button]::new()
+    $btnMigrate.Height = 36
+    $btnMigrate.Cursor = [System.Windows.Input.Cursors]::Hand
+    $btnMigrate.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+    $btnMigrate.Template = & $buttonTemplate $theme['ButtonPrimary'] $theme['ButtonPrimaryHover']
+    $btnMigrate.Foreground = & $brush 'ButtonPrimaryForeground'
+    $btnMigrate.FontSize = 13
+    $btnMigrate.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $btnMigrate.Content = 'Install and Migrate'
+    $btnMigrate.Add_Click({ $dlg.Tag = 'Migrate'; $dlg.Close() })
+    [System.Windows.Controls.Grid]::SetColumn($btnMigrate, 0)
+    $btnPanel.Children.Add($btnMigrate) | Out-Null
+
+    $btnLater = [System.Windows.Controls.Button]::new()
+    $btnLater.Height = 36
+    $btnLater.Cursor = [System.Windows.Input.Cursors]::Hand
+    $btnLater.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
+    $btnLater.Template = & $buttonTemplate $theme['ButtonSecondary'] $theme['ButtonSecondaryHover']
+    $btnLater.Foreground = & $brush 'ButtonSecondaryForeground'
+    $btnLater.FontSize = 13
+    $btnLater.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $btnLater.Content = 'Remind Me Later'
+    $btnLater.Add_Click({ $dlg.Tag = 'Later'; $dlg.Close() })
+    [System.Windows.Controls.Grid]::SetColumn($btnLater, 1)
+    $btnPanel.Children.Add($btnLater) | Out-Null
+    $panel.Children.Add($btnPanel) | Out-Null
+
+    $footnote = [System.Windows.Controls.TextBlock]::new()
+    $footnote.Text = "Remind Me Later asks again in $ReminderDays days. The About page can start the move at any time."
+    $footnote.FontSize = 11
+    $footnote.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $footnote.TextAlignment = [System.Windows.TextAlignment]::Center
+    $footnote.Foreground = & $brush 'InputPlaceholder'
+    $footnote.Margin = [System.Windows.Thickness]::new(0, 12, 0, 0)
+    $panel.Children.Add($footnote) | Out-Null
+
+    $dlg.Add_KeyDown({
+        param ($s, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Escape) { $dlg.Tag = 'Later'; $dlg.Close() }
+    })
+
+    $border.Child = $panel
+    Set-DATDialogCard -Dialog $dlg -Card $border
+    $dlg.ShowDialog() | Out-Null
+    if ($dlg.Tag -eq 'Migrate') { return 'Migrate' }
+    return 'Later'
+}
+
+function Test-DATBuildRunning {
+    # True while a build is running: the main build or a custom driver pack build
+    if ($script:BuildPS -and $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted) { return $true }
+    if ($script:CustomBuildPS -and $script:CustomBuildAsyncResult -and -not $script:CustomBuildAsyncResult.IsCompleted) { return $true }
+    return $false
+}
+
+function Confirm-DATNoBuildRunning {
+    <#
+    .SYNOPSIS
+        Returns $true when no build is running; otherwise says so and returns $false.
+    .DESCRIPTION
+        An install or update must not start under a running build: the in-place update replaces
+        the module files the build loads, and every install ends with an offer to restart the tool,
+        which would end the build.
+    #>
+    param ([Parameter(Mandatory)][string]$Action)
+    if (-not (Test-DATBuildRunning)) { return $true }
+    Write-DATActivityLog "A build is running, so the tool did not $Action. Try again when the build has finished." -Level Warn
+    Show-DATInfoDialog -Title 'Build in Progress' -Type Warning `
+        -Message "A build is running. Wait for it to finish, then $Action." | Out-Null
+    return $false
+}
+
+function Invoke-DATResponsiveCall {
+    <#
+    .SYNOPSIS
+        Runs a core module command that waits on the network in a background runspace, keeps the
+        window responding meanwhile, and returns what the command returned.
+    .DESCRIPTION
+        The PowerShell Gallery and GitHub version checks wait up to 15 seconds for a server that is
+        slow or cannot be reached. On the UI thread that froze the window. The runspace imports the
+        core module (the same copy this window loaded) and the window keeps pumping messages in a
+        DispatcherFrame, as the startup connectivity check does. Throws when the command throws or
+        has not finished within TimeoutSeconds.
+    #>
+    param (
+        [Parameter(Mandatory)][scriptblock]$ScriptBlock,
+        [hashtable]$Parameters = @{},
+        [int]$TimeoutSeconds = 45
+    )
+
+    $callState = [hashtable]::Synchronized(@{ Done = $false; Result = $null; Error = $null })
+    $callRunspace = [runspacefactory]::CreateRunspace()
+    $callRunspace.Open()
+    $callPS = [powershell]::Create()
+    $callPS.Runspace = $callRunspace
+    [void]$callPS.AddScript({
+        param ($State, $ModulePath, $ProgramDirectory, $Command, $CommandParameters)
+        try {
+            # Get-DATInstallInfo reads it to tell a Gallery install from a downloaded copy
+            $global:ScriptDirectory = $ProgramDirectory
+            Import-Module $ModulePath -Force -ErrorAction Stop -WarningAction SilentlyContinue
+            $State.Result = & ([scriptblock]::Create($Command)) @CommandParameters
+        } catch {
+            $State.Error = $_.Exception.Message
+        } finally {
+            $State.Done = $true
+        }
+    })
+    # A script block belongs to the runspace that made it, so it travels as text
+    [void]$callPS.AddArgument($callState).AddArgument($CoreModulePath).AddArgument([string]$global:ScriptDirectory).AddArgument($ScriptBlock.ToString()).AddArgument($Parameters)
+    $callAsync = $callPS.BeginInvoke()
+
+    $callFrame = [System.Windows.Threading.DispatcherFrame]::new()
+    $callTimer = [System.Windows.Threading.DispatcherTimer]::new()
+    $callTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $callDeadline = [Environment]::TickCount + ($TimeoutSeconds * 1000)
+    $callTimer.Add_Tick({
+        if ($callState.Done -or [Environment]::TickCount -ge $callDeadline) {
+            $callTimer.Stop()
+            $callFrame.Continue = $false
+        }
+    }.GetNewClosure())
+    $callTimer.Start()
+    [System.Windows.Threading.Dispatcher]::PushFrame($callFrame)
+
+    if (-not $callState.Done) {
+        # Stopping a runspace that is waiting on a request can itself wait, so it is not waited for
+        try { [void]$callPS.BeginStop($null, $null) } catch { }
+        throw "no answer within $TimeoutSeconds seconds"
+    }
+    try { [void]$callPS.EndInvoke($callAsync) } catch { }
+    try { $callPS.Dispose(); $callRunspace.Dispose() } catch { }
+    if ($callState.Error) { throw $callState.Error }
+    return $callState.Result
+}
+
+function Start-DATGalleryInstall {
+    <#
+    .SYNOPSIS
+        Installs the tool's module from the PowerShell Gallery in the background.
+    .DESCRIPTION
+        Migrate -- a standalone copy installs the Gallery module for all users, then has its
+                   settings checked and its scheduled build pointed at the module.
+        Update  -- a Gallery install installs the newest version beside the running one.
+
+        The install runs in a child PowerShell (Start-DATGalleryModuleInstall) that a timer
+        watches, under a progress dialog and with the main window disabled so a build cannot
+        start just before the restart it ends with. Returns $true when the install started.
+    #>
+    param (
+        [ValidateSet('Migrate', 'Update')][string]$Mode = 'Update',
+        [string]$MinimumVersion = ''
+    )
+
+    if ($script:GalleryInstall) { return $true }
+    $action = if ($Mode -eq 'Migrate') { 'install the PowerShell Gallery version' } else { 'install the update' }
+    if (-not (Confirm-DATNoBuildRunning -Action $action)) { return $false }
+    try {
+        $target = Get-DATGalleryInstallTarget -InstallInfo $script:InstallInfo
+        $job = Start-DATGalleryModuleInstall -Target $target -MinimumVersion $MinimumVersion
+    } catch {
+        Write-DATActivityLog "The PowerShell Gallery install could not start: $($_.Exception.Message)" -Level Error
+        Show-DATInfoDialog -Title 'PowerShell Gallery' -Type Error `
+            -Message "The install from the PowerShell Gallery could not start.`n`n$($_.Exception.Message)" | Out-Null
+        return $false
+    }
+
+    $script:GalleryInstall = @{ Job = $job; Mode = $Mode; Timer = $null; Dialog = $null; Deadline = (Get-Date).AddMinutes(15) }
+    $script:btn_ApplyUpdate.IsEnabled = $false
+    $btn_CheckUpdate.IsEnabled = $false
+    $script:btn_MigrateToGallery.IsEnabled = $false
+    Write-DATActivityLog "Installing $($target.ModuleName) from the PowerShell Gallery..." -Level Info
+
+    $Window.IsEnabled = $false
+    try {
+        if ($Mode -eq 'Migrate') {
+            $script:GalleryInstall.Dialog = Show-DATProgressDialog -Title 'Installing from the PowerShell Gallery' `
+                -Message "Installing $($target.ModuleName) for all users. This can take a few minutes."
+        } else {
+            $script:GalleryInstall.Dialog = Show-DATProgressDialog -Title 'Installing Update' `
+                -Message 'Installing the new version from the PowerShell Gallery. This can take a few minutes.'
+        }
+    } catch {
+        # Only the dialog failed, so let the install carry on
+        Write-DATActivityLog "Could not show the install progress dialog: $($_.Exception.Message)" -Level Warn
+    }
+
+    $timer = [System.Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(1)
+    $timer.Add_Tick({
+        $state = $script:GalleryInstall
+        if ($null -eq $state) { return }
+        if (-not $state.Job.Process.HasExited) {
+            # Past the deadline the child is stopped, and its missing result is reported as the failure
+            if ((Get-Date) -gt $state.Deadline) { try { $state.Job.Process.Kill() } catch { } }
+            return
+        }
+        $state.Timer.Stop()
+        Complete-DATGalleryInstall
+    })
+    $script:GalleryInstall.Timer = $timer
+    $timer.Start()
+    return $true
+}
+
+function Complete-DATGalleryInstall {
+    <#
+    .SYNOPSIS
+        Finishes a Gallery install: reports it, carries the settings over and offers the restart.
+    .DESCRIPTION
+        After a move from a standalone copy the data directory is checked again (anything still
+        held in the old folder is copied; nothing newer is overwritten) and the scheduled build is
+        and the desktop shortcut are pointed at the module, so Later on the restart offer does not
+        leave the shortcut starting the downloaded copy.
+
+        A failed update falls back to the command to run by hand (Show-DATModuleUpdateNotice).
+    #>
+    $state = $script:GalleryInstall
+    if ($null -eq $state) { return }
+
+    # Give the window back before any result dialog opens over it
+    $Window.IsEnabled = $true
+    try { if ($state.Dialog) { $state.Dialog.Close() } } catch { }
+
+    $result = $null
+    try {
+        $result = Complete-DATGalleryModuleInstall -Job $state.Job
+        if (-not $result.Success) { throw $result.Error }
+
+        $current = [version]$global:ScriptRelease
+        $launch = Get-DATModuleLaunchCommand -ModuleRoot $result.ModuleRoot -Command 'Start-DriverAutomationTool'
+        if ($state.Mode -eq 'Migrate') {
+            $settingsLine = "Nothing had to be copied: settings, logs and downloads are kept in $($global:DataDirectory) and the registry, which the Gallery version reads too."
+            try {
+                $data = Initialize-DATDataDirectory
+                if ($data.Migration -and $data.Migration.Status -like 'Completed*') {
+                    $settingsLine = "$($data.Migration.Copied) file(s) were copied from this folder to $($global:DataDirectory)."
+                    if ($data.Migration.Failed -gt 0) { $settingsLine += " $($data.Migration.Failed) could not be copied; the log names them." }
+                }
+            } catch {
+                $settingsLine = "The settings check did not finish ($($_.Exception.Message)). The Gallery version runs it again when it starts."
+            }
+            $task = Update-DATScheduledBuildLaunch -ModuleRoot $result.ModuleRoot
+            $shortcut = Update-DATDesktopShortcutLaunch -ModuleRoot $result.ModuleRoot
+            $keepNote = if ($task.ConfigInOldFolder) { ' Keep it until you have saved the scheduled build again: the build configuration is still in that folder.' } else { ' Once the Gallery version is running you can delete it.' }
+            Write-DATActivityLog "Moved to the PowerShell Gallery version: $($result.ModuleName) $($result.Version) is installed at $($result.ModuleBase)" -Level Success
+            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Gallery version installed. Restart to use it."
+
+            $restart = Show-DATConfirmDialog -Title 'Migration Complete' `
+                -Message "Version $($result.Version.ToString(3)) is installed from the PowerShell Gallery for all users.`n`nSettings: $settingsLine`n`nScheduled build: $($task.Message)`n`nDesktop shortcut: $($shortcut.Message)`n`nThis downloaded copy in $($global:ScriptDirectory) was not changed.$keepNote`n`nRestart now in the Gallery version?" `
+                -Type Success -ConfirmLabel 'Restart Now' -CancelLabel 'Later'
+        } else {
+            if ($result.Version -le $current) { throw "The PowerShell Gallery install finished, but the newest version in $($result.ModuleRoot) is $($result.Version), which is not newer than this one." }
+            Write-DATActivityLog "Update installed from the PowerShell Gallery: version $($result.Version) at $($result.ModuleBase)" -Level Success
+            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update installed. Restart required."
+            $script:btn_ApplyUpdate.Visibility = 'Collapsed'
+            $script:pnl_ModuleUpdate.Visibility = 'Collapsed'
+
+            $restart = Show-DATConfirmDialog -Title 'Update Complete' `
+                -Message "Version $($result.Version.ToString(3)) has been installed from the PowerShell Gallery, beside the version that is running.`n`nWould you like to restart now to use it?" `
+                -Type Success -ConfirmLabel 'Restart Now' -CancelLabel 'Later'
+        }
+        # Closing the window ends a build, so the restart waits for one (the About page restarts later)
+        if ($restart -and -not (Confirm-DATNoBuildRunning -Action 'restart the tool to use the new version')) { $restart = $false }
+        if ($restart) {
+            # Windows PowerShell's own module path, also when this session is PowerShell 7 (#1014)
+            [void](Start-DATWindowsPowerShell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`"")
+            $Window.Close()
+        }
+    } catch {
+        $errMsg = $_.Exception.Message
+        $manual = if ($result -and $result.ManualCommand) { [string]$result.ManualCommand } else { 'Install-Module DriverAutomationTool -Scope AllUsers -Force' }
+        Write-DATActivityLog "PowerShell Gallery install failed: $errMsg" -Level Error
+        if ($state.Mode -eq 'Update') {
+            Show-DATModuleUpdateNotice -UpdateInfo ([pscustomobject]@{ LatestVersion = 'newer'; UpdateCommand = $script:InstallInfo.UpdateCommand })
+            Show-DATInfoDialog -Title 'Update Failed' -Type Error `
+                -Message "The update could not be installed from the PowerShell Gallery.`n`n$errMsg`n`nYou can try again from the About page, or run this in an elevated PowerShell and restart the tool:`n`n    $($script:InstallInfo.UpdateCommand)" | Out-Null
+        } else {
+            # Without a reminder the failed move would be offered again at the next start
+            $retryNote = 'You can try again from the About page'
+            try {
+                $remindAfter = Set-DATGalleryMigrationReminder -Days 7
+                $retryNote = "It is offered again after $($remindAfter.ToString('d MMM yyyy')). You can try again sooner from the About page"
+            } catch {
+                Write-DATActivityLog "Could not save the reminder for the PowerShell Gallery move: $($_.Exception.Message)" -Level Warn
+            }
+            Show-DATInfoDialog -Title 'Migration Failed' -Type Error `
+                -Message "The PowerShell Gallery version could not be installed, so nothing was changed and this copy carries on as before.`n`n$errMsg`n`n$retryNote, or run this in an elevated PowerShell:`n`n    $manual" | Out-Null
+        }
+    } finally {
+        $script:GalleryInstall = $null
+        $script:btn_ApplyUpdate.IsEnabled = $true
+        $btn_CheckUpdate.IsEnabled = $true
+        $script:btn_MigrateToGallery.IsEnabled = $true
+        if ($script:AutoRefreshPending -and -not $script:WindowClosing) {
+            $script:AutoRefreshPending = $false
+            Invoke-DATRefreshModelsClick
+        }
+    }
+}
+
+function Show-DATGalleryMigrationPromptIfDue {
+    <#
+    .SYNOPSIS
+        Offers a standalone copy the move to the PowerShell Gallery module, when it is due.
+    .DESCRIPTION
+        At startup the offer is made when Get-DATGalleryMigrationState says it is due: a
+        downloaded copy, no reminder pending, and the Gallery has this version or newer.
+        "Remind Me Later" holds it for seven days. -OnDemand is the About page button: it ignores
+        a pending reminder and says why when the move cannot be offered.
+
+        Returns $true when the install started, so the caller skips the in-place update prompt.
+        UI only -- scheduled and headless builds never reach this file.
+    #>
+    param ([switch]$OnDemand)
+
+    $reminderDays = 7
+    # The checks on this machine first; the Gallery is asked only when they pass, and in the
+    # background (Invoke-DATResponsiveCall), so a slow Gallery does not freeze the window
+    $state = Get-DATGalleryMigrationState -InstallInfo $script:InstallInfo -IgnoreReminder:$OnDemand -LocalOnly
+    if ($state.NeedsGalleryCheck) {
+        try {
+            $galleryVersion = Invoke-DATResponsiveCall -ScriptBlock { param ($ModuleName) Get-DATGalleryModuleVersion -ModuleName $ModuleName } -Parameters @{ ModuleName = [string]$state.ModuleName }
+            $state = Get-DATGalleryMigrationState -InstallInfo $script:InstallInfo -IgnoreReminder:$OnDemand -GalleryVersion ([version]"$galleryVersion")
+        } catch {
+            $state.Reason = "the PowerShell Gallery could not be checked: $($_.Exception.Message)"
+        }
+    }
+    if (-not $state.Due) {
+        Write-DATLogEntry -Value "[Gallery] Move to the PowerShell Gallery version not offered -- $($state.Reason)" -Severity 1
+        if ($OnDemand) {
+            Show-DATInfoDialog -Title 'PowerShell Gallery' -Type Warning `
+                -Message "The move to the PowerShell Gallery version cannot be offered right now: $($state.Reason)." | Out-Null
+        }
+        return $false
+    }
+
+    Write-DATLogEntry -Value "[Gallery] Offering the move to the PowerShell Gallery version -- $($state.Reason)" -Severity 1
+    $galleryVersion = if ($state.GalleryVersion) { $state.GalleryVersion.ToString(3) } else { '' }
+    $choice = Show-DATGalleryMigrationDialog -GalleryVersion $galleryVersion -ModuleName $state.ModuleName -ReminderDays $reminderDays
+    if ($choice -eq 'Migrate') {
+        return (Start-DATGalleryInstall -Mode Migrate)
+    }
+    try {
+        $remindAfter = Set-DATGalleryMigrationReminder -Days $reminderDays
+        Write-DATActivityLog "The move to the PowerShell Gallery version will be offered again after $($remindAfter.ToString('d MMM yyyy')). The About page can start it at any time." -Level Info
+    } catch {
+        Write-DATActivityLog "Could not save the reminder for the PowerShell Gallery move: $($_.Exception.Message)" -Level Warn
+    }
+    return $false
+}
+
+# About page: what the Gallery means for this copy, and the button that starts the move
+$script:btn_MigrateToGallery = $Window.FindName('btn_MigrateToGallery')
+$txt_GalleryStatus = $Window.FindName('txt_GalleryStatus')
+$txt_GalleryStatus.Text = switch ($script:InstallInfo.InstallType) {
+    'Gallery' { 'Updates are checked on the PowerShell Gallery and installed by the tool: a new version is installed beside this one and used after a restart.' }
+    'Module'  { 'This module folder was not installed by PowerShellGet, so the tool cannot update it from the PowerShell Gallery.' }
+    default   {
+        # No Gallery request here: only whether this copy is one that can move
+        if ((Get-DATGalleryMigrationState -InstallInfo $script:InstallInfo -GalleryVersion $null).Eligible) {
+            $script:btn_MigrateToGallery.Visibility = 'Visible'
+            'This is a downloaded copy. The PowerShell Gallery version is the recommended way to run the tool: it is installed for all users and updates from the Gallery. Your settings are kept.'
+        } else {
+            'This is a development checkout, so the move to the PowerShell Gallery version is not offered.'
+        }
+    }
+}
+$script:btn_MigrateToGallery.Add_Click({
+    try {
+        [void](Show-DATGalleryMigrationPromptIfDue -OnDemand)
+    } catch {
+        Write-DATActivityLog "The move to the PowerShell Gallery version could not be offered: $($_.Exception.Message)" -Level Warn
+    }
+})
+
+#endregion PowerShell Gallery migration and update
+
 function Start-DATSelfUpdate {
     <#
     .SYNOPSIS
@@ -31424,10 +32356,16 @@ function Start-DATSelfUpdate {
         main window stays disabled meanwhile, so a build cannot start while the module files are
         being replaced. Startup holds its model refresh for the same reason, and this runs it.
 
-        Standalone installs only: a PowerShell Gallery install is pointed at Update-Module
-        (Show-DATModuleUpdateNotice) and its files are never overwritten.
+        Standalone installs only. A PowerShell Gallery install is updated from the Gallery
+        (Start-DATGalleryInstall): the new version is installed beside the running one and its
+        files are never overwritten. A module folder PowerShellGet did not install, or a Gallery
+        update that could not start, is pointed at the command to run (Show-DATModuleUpdateNotice).
     #>
+    # The in-place update replaces the module files a running build loaded
+    if (-not (Confirm-DATNoBuildRunning -Action 'install the update')) { return }
     if ($script:InstallInfo -and -not $script:InstallInfo.CanSelfUpdate) {
+        # A Gallery update that starts runs the held model refresh itself when it finishes
+        if ($script:InstallInfo.InstallType -eq 'Gallery' -and (Start-DATGalleryInstall -Mode Update -MinimumVersion ([string]$script:GalleryUpdateVersion))) { return }
         Show-DATModuleUpdateNotice -UpdateInfo ([pscustomobject]@{ LatestVersion = 'newer'; UpdateCommand = $script:InstallInfo.UpdateCommand })
         if ($script:AutoRefreshPending -and -not $script:WindowClosing) {
             $script:AutoRefreshPending = $false
@@ -31701,7 +32639,8 @@ function Start-DATSelfUpdate {
                     if ($restartConfirmed) {
                         $launcherPath = Join-Path $global:ScriptDirectory 'Start-DriverAutomationTool.ps1'
                         if (Test-Path $launcherPath) {
-                            Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$launcherPath`""
+                            # Windows PowerShell's own module path, also when this session is PowerShell 7 (#1014)
+                            [void](Start-DATWindowsPowerShell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$launcherPath`"")
                         }
                         $Window.Close()
                     }
@@ -33585,14 +34524,29 @@ try {
                 }
                 if ($txt_CustomToastBody.Text -eq $defaults.Body) {
                     $script:ToastTextLoading = $true
-                    $txt_CustomToastBody.Text = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+                    $txt_CustomToastBody.Text = Get-DATNoRestartToastBody -Kind Prestaged
                     $script:ToastTextLoading = $false
                 }
                 Update-DATToastPreview -Type $restoreType
             }
-            Write-Host "Yes (BitLocker suspended until manual restart)" -ForegroundColor Yellow
+            Write-Host "Yes (BitLocker suspended until the restart)" -ForegroundColor Yellow
         } else {
             Write-Host "No" -ForegroundColor DarkYellow
+        }
+
+        # Restore the BIOS restart deadline (on, 24 hours, when never saved)
+        Write-Host "  Restart Deadline: " -NoNewline -ForegroundColor DarkGray
+        if ($null -ne $savedConfig.BIOSRestartDeadlineHours -and [int]$savedConfig.BIOSRestartDeadlineHours -ge 1 -and [int]$savedConfig.BIOSRestartDeadlineHours -le 168) {
+            $txt_BIOSRestartDeadline.Text = [string][int]$savedConfig.BIOSRestartDeadlineHours
+        }
+        $script:BIOSRestartDeadlineRestoringSettings = $true
+        $chk_BIOSRestartDeadline.IsChecked = -not ($null -ne $savedConfig.BIOSRestartDeadlineEnabled -and $savedConfig.BIOSRestartDeadlineEnabled -eq 0)
+        $script:BIOSRestartDeadlineRestoringSettings = $false
+        Set-DATBIOSRestartDeadlineRowState
+        if ($chk_BIOSRestartDeadline.IsChecked -eq $true) {
+            Write-Host "$($txt_BIOSRestartDeadline.Text) hour(s)" -ForegroundColor White
+        } else {
+            Write-Host "Off" -ForegroundColor DarkYellow
         }
 
         # Restore BIOS password from DPAPI-encrypted registry store
@@ -33756,7 +34710,7 @@ try {
             Update-DATSecuritySettingsPage
             $securitySaved = Get-DATSecuritySettings -SavedOnly
             Write-Host "  Security      : " -NoNewline -ForegroundColor DarkGray
-            Write-Host "Defender scan $(if ($securitySaved.DefenderScanEnabled) { 'on' } else { 'off' }), CVE check $(if ($securitySaved.CveCheckEnabled) { "on (hold from $($securitySaved.CveHoldSeverity))" } else { 'off' })" -ForegroundColor White
+            Write-Host "Defender scan $(if ($securitySaved.DefenderScanEnabled) { 'on' } else { 'off' }), CVE report $(if ($securitySaved.CveCheckEnabled) { 'on (lists the CVEs each update addresses)' } else { 'off' })" -ForegroundColor White
         } catch {
             Write-DATActivityLog "Security settings could not be loaded: $($_.Exception.Message)" -Level Warn
         }
@@ -34243,7 +35197,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.4"
+$script:versionString = "v10.5.5"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -35282,6 +36236,13 @@ $Window.Add_ContentRendered({
         Write-DATActivityLog "Telemetry consent modal failed to display: $($_.Exception.Message)" -Level Warn
     }
 
+    # One-time question about the BIOS restart deadline, for admins with automatic restart off
+    try {
+        Show-DATRestartDeadlinePromptIfDue -EulaAcceptedAtStartup $eulaAtStartup
+    } catch {
+        Write-DATActivityLog "BIOS restart deadline question failed to display: $($_.Exception.Message)" -Level Warn
+    }
+
     # Connectivity check on startup with progress overlay
     try {
         Write-DATActivityLog "Running startup connectivity check..." -Level Info
@@ -35524,32 +36485,46 @@ $Window.Add_ContentRendered({
         try { if ($null -ne $connDlg) { $connDlg.Close() } } catch { }
     }
 
-    # Check for updates on startup
+    # A downloaded copy is offered the move to the PowerShell Gallery version first. The Gallery
+    # install brings the newest version with it, so once it starts the update check is skipped.
+    $galleryMoveStarted = $false
     try {
-        $startupUpdateInfo = Get-DATAvailableUpdate
+        $galleryMoveStarted = [bool](Show-DATGalleryMigrationPromptIfDue)
+    } catch {
+        Write-DATActivityLog "The move to the PowerShell Gallery version could not be offered: $($_.Exception.Message)" -Level Warn
+    }
+
+    # Check for updates on startup, in the background so a slow server does not freeze the window
+    try {
+        $startupUpdateInfo = if ($galleryMoveStarted) { $null } else { Invoke-DATResponsiveCall -ScriptBlock { Get-DATAvailableUpdate } }
         if ($startupUpdateInfo -and -not $startupUpdateInfo.Error -and $startupUpdateInfo.UpdateAvailable) {
             Write-DATActivityLog "Update available: v$($startupUpdateInfo.LatestVersion) (current: $($global:ScriptRelease.ToString(3)))" -Level Info
             # Ready the About page first: a failed update is retried from there, and Later can still install from it
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($startupUpdateInfo.LatestVersion)"
-            # A PowerShell Gallery install is updated with Update-Module, never in place
-            $moduleUpdate = ($startupUpdateInfo.CanSelfUpdate -eq $false)
+            # A PowerShell Gallery install is updated from the Gallery, beside the running version.
+            # A module folder PowerShellGet did not install is only told the command to run.
+            $galleryUpdate = ($startupUpdateInfo.UpdateMethod -eq 'Gallery')
+            $moduleUpdate = (-not $galleryUpdate -and $startupUpdateInfo.CanSelfUpdate -eq $false)
             if ($moduleUpdate) {
                 Show-DATModuleUpdateNotice -UpdateInfo $startupUpdateInfo
             } else {
                 $script:btn_ApplyUpdate.Visibility = 'Visible'
             }
+            if ($galleryUpdate) { $script:GalleryUpdateVersion = [string]$startupUpdateInfo.LatestVersion }
             if ($moduleUpdate) {
                 # Say how to update it, and offer to copy the command
                 $copyConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nThis copy was installed from the PowerShell Gallery, so it is updated by PowerShellGet rather than in place. Close the tool, run this command in an elevated PowerShell, then start the tool again:`n`n    $($startupUpdateInfo.UpdateCommand)" `
+                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nThis copy is a PowerShell module that PowerShellGet did not install, so the tool cannot update it. Close the tool, run this command in an elevated PowerShell, then start the tool again:`n`n    $($startupUpdateInfo.UpdateCommand)" `
                     -Type Info -ConfirmLabel 'Copy Command' -CancelLabel 'Later'
                 if ($copyConfirm) {
                     try { [System.Windows.Clipboard]::SetText([string]$startupUpdateInfo.UpdateCommand) } catch { }
                 }
             } else {
+                $updateHow = if ($galleryUpdate) { 'It is installed from the PowerShell Gallery, beside the version that is running. ' } else { '' }
                 $updateConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to update now? You will be asked to restart when it finishes." `
+                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nWould you like to update now? $($updateHow)You will be asked to restart when it finishes." `
                     -Type Info -ConfirmLabel 'Update Now' -CancelLabel 'Later'
+                # Start-DATSelfUpdate sends a Gallery install to Start-DATGalleryInstall
                 if ($updateConfirm) { Start-DATSelfUpdate }
             }
         }
@@ -35558,8 +36533,9 @@ $Window.Add_ContentRendered({
     }
 
     # Trigger auto-refresh now that the main window is visible. An update replaces the module
-    # files a refresh loads, so Start-DATSelfUpdate runs the refresh itself when it finishes.
-    if ($script:AutoRefreshPending -and -not $script:updateJob) {
+    # files a refresh loads, so Start-DATSelfUpdate runs the refresh itself when it finishes. A
+    # Gallery install ends with a restart offer, and Complete-DATGalleryInstall runs the refresh.
+    if ($script:AutoRefreshPending -and -not $script:updateJob -and -not $script:GalleryInstall) {
         $script:AutoRefreshPending = $false
         Invoke-DATRefreshModelsClick
     }
@@ -35567,7 +36543,7 @@ $Window.Add_ContentRendered({
     # Bring the vulnerability advisory data up to date in the background while the CVE check is on:
     # anything older than the 24-hour cache is downloaded. Skipped while an update installs, since it
     # replaces the module the refresh loads; the next launch, or the next build, refreshes it instead.
-    if (-not $script:updateJob) {
+    if (-not $script:updateJob -and -not $script:GalleryInstall) {
         try {
             if ((Get-DATSecuritySettings -SavedOnly).CveCheckEnabled) { Start-DATSecurityAdvisoryRefresh }
         } catch {
@@ -35656,9 +36632,12 @@ $script:WhatsNewFeatures = @(
     # Source HPReference / LenovoReference). They are grid rows, so the marker sits on the page title.
     [pscustomobject]@{ Id = 'reference-models-10.5.0';         Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_ReferenceModels';            Zone = 'zone_ReferenceModels';            Controls = @() }
     # 10.5.0: Common Settings > Security -- a Defender scan of each download, and a check of driver and
-    # BIOS versions against known vulnerabilities (CVEs) that can hold a package from distribution
+    # BIOS versions against known vulnerabilities (CVEs)
     [pscustomobject]@{ Id = 'security-defender-10.5.0';        Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_SecurityDefender';           Zone = 'zone_SecurityDefender';           Controls = @('chk_SecDefenderScan', 'chk_SecDefenderUpdate', 'cmb_SecThreatAction', 'btn_SecDefenderStatus') }
-    [pscustomobject]@{ Id = 'security-cve-10.5.0';             Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_SecurityCve';                Zone = 'zone_SecurityCve';                Controls = @('chk_SecCveCheck', 'cmb_SecWarnSeverity', 'cmb_SecHoldSeverity', 'chk_SecHoldOnKev', 'btn_SecRefreshAdvisories') }
+    # 10.5.5: the CVE check reports the CVEs each update addresses and no longer warns on or holds a
+    # build; its warn and hold settings are gone. This was security-cve-10.5.0 -- a zone carries one id,
+    # so the card's highlight moved to the new id and shows again for anyone who saw the old one.
+    [pscustomobject]@{ Id = 'security-cve-report-10.5.5';      Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_SecurityCve';                Zone = 'zone_SecurityCve';                Controls = @('chk_SecCveCheck', 'btn_SecRefreshAdvisories') }
     # 10.5.0: the Build Wizard sets up a build in five questions, and the Build Progress page follows
     # a running build (its sidebar item appears once a build starts)
     [pscustomobject]@{ Id = 'build-wizard-10.5.0';             Dot = 'dot_BuildWizard';        Parent = '';                   Pill = 'pill_BuildWizard';                Zone = 'zone_BuildWizard';                Controls = @('btn_WizNext') }
@@ -35667,6 +36646,14 @@ $script:WhatsNewFeatures = @(
     [pscustomobject]@{ Id = 'gallery-package-name-10.5.4';     Dot = 'dot_About';              Parent = '';                   Pill = 'pill_InstallInfo';                Zone = 'zone_InstallInfo';                Controls = @('btn_OpenDataFolder', 'btn_CopyModuleUpdateCommand') }
     # 10.5.0: the tool and its scripts are licensed under the PolyForm Shield License 1.0.0 (About page)
     [pscustomobject]@{ Id = 'license-polyform-10.5.0';         Dot = 'dot_About';              Parent = '';                   Pill = 'pill_License';                    Zone = 'zone_License';                    Controls = @('link_ViewLicense') }
+    # 10.5.5: a downloaded copy is offered the move to the PowerShell Gallery version (at startup and
+    # from the About page), and a Gallery install installs its own updates from the Gallery
+    [pscustomobject]@{ Id = 'gallery-migration-10.5.5';        Dot = 'dot_About';              Parent = '';                   Pill = 'pill_GalleryMigration';           Zone = 'zone_GalleryMigration';           Controls = @('btn_MigrateToGallery') }
+    # 10.5.5: a staged BIOS update that is still waiting for a restart (and so for BitLocker to be
+    # resumed) after this many hours restarts the device inside a maintenance window
+    [pscustomobject]@{ Id = 'bios-restart-deadline-10.5.5';    Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_BIOSRestartDeadline';        Zone = 'zone_BIOSRestartDeadline';        Controls = @('chk_BIOSRestartDeadline', 'txt_BIOSRestartDeadline', 'btn_RestartDeadlineDown', 'btn_RestartDeadlineUp') }
+    # 10.5.5: a company logo for the installation progress notification (Custom Branding card)
+    [pscustomobject]@{ Id = 'progress-logo-10.5.5';            Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_ProgressLogo';               Zone = 'zone_ProgressLogo';               Controls = @('btn_BrowseProgressLogo', 'btn_ClearProgressLogo') }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -35766,15 +36753,31 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.4.0'
+$script:WhatsNewReleaseVersion = '10.5.5.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    # The plain DriverAutomationTool ID is the project's again (transferred 2026-12-10). Every release is
-    # also published as DriverAutomationTool-Official, so installs under that name keep updating.
-    [pscustomobject]@{ Category = 'PowerShell Gallery'; Text = 'The tool is now published on the PowerShell Gallery as DriverAutomationTool: install it with Install-Module DriverAutomationTool -Scope AllUsers and update it with Update-Module DriverAutomationTool. Each release is also published as DriverAutomationTool-Official, so an install under that name keeps updating with Update-Module DriverAutomationTool-Official; the About page shows the right command for your install, with a Copy button.' }
+    # Every release is published as DriverAutomationTool and as DriverAutomationTool-Official; a
+    # Gallery install is updated under the name it was installed as.
+    [pscustomobject]@{ Category = 'PowerShell Gallery'; Text = 'A downloaded copy of the tool now offers to move to the PowerShell Gallery version. Install and Migrate installs DriverAutomationTool for all users, keeps your settings (they stay in %ProgramData%\Driver Automation Tool and the registry), points the desktop shortcut and any scheduled build at the new install, and offers a restart. The downloaded folder is not changed. Remind Me Later asks again in 7 days, and the About page can start the move at any time. A copy on a machine that already has the Gallery version installed for all users points you to that install instead.' }
+    [pscustomobject]@{ Category = 'Updates'; Text = 'A PowerShell Gallery install now checks the Gallery for a new version and installs it for you: Update Now installs the new version beside the running one and offers a restart. Update-Module still works, and its command is shown if the update cannot be installed. Updates and restarts wait until a running build has finished, and the update checks no longer freeze the window behind a slow proxy.' }
+    [pscustomobject]@{ Category = 'HPCMSL in PowerShell 7'; Text = 'Install Module on the HP card now works when the tool runs in PowerShell 7. The install runs in Windows PowerShell, which picked up PowerShell 7''s module folders and failed with "the module could not be loaded" for PackageManagement and Microsoft.PowerShell.Security (#1014). Restart Now after an update had the same problem and is fixed too.' }
+    [pscustomobject]@{ Category = 'BIOS Restart Deadline'; Text = 'BitLocker stays suspended from a BIOS update until the device restarts, which with Disable Automatic BIOS Restart could be days. A new setting, on by default at 24 hours, restarts a device that is still waiting after that long, with the restart delay as the countdown. The restart waits for a maintenance window: the Intune maintenance window set in DAT, and any ConfigMgr maintenance window for all deployments. It also covers a restart that was cancelled, held back by Focus Assist, or skipped during Autopilot provisioning. With Disable Automatic BIOS Restart on, the BIOS notices tell the user about the deadline. Rebuild BIOS packages for it to apply. Scheduled builds now also keep Disable Automatic BIOS Restart, which they used to drop, and the BIOS prompt no longer says the install will restart the device when restarts are disabled.' }
+    [pscustomobject]@{ Category = 'Intune Multi Admin Approval'; Text ='Tenants that protect apps with a Multi Admin Approval access policy can now publish driver and BIOS apps. DAT uploads the content and submits the final commit for approval, then finishes it at the start of the first Intune build after a second admin approves it. Intune expires a request after 3 days, so run an Intune build within 3 days of the approval. Assign the app after that, since assignments need their own approval. Until then, builds show the app as waiting for approval, and Force rebuild leaves it alone. If a request is rejected, the app without content is deleted, or ignored until it can be, and the model builds again. Other changes the policy blocks now stop at once with a clear message, instead of deleting and recreating the app three times.' }
+    [pscustomobject]@{ Category = 'Nightly Builds'; Text = 'A package kept because it is unchanged, or within its update cadence, no longer publishes a WIM left over from an earlier run. That WIM was hashed again every night, the hash timed out and kept the file open, and cleanup then failed, so the same thing happened the next night (#914). The hash now reads in chunks it can stop and no longer blocks deleting the file.' }
+    [pscustomobject]@{ Category = 'Force Rebuild of Current Version'; Text = 'The right-click option on a model was Force Existing Package Update. Its new name says what it does: it rebuilds a package already at the catalog version (in Intune the app is deleted and created again, so check its assignments). A newer catalog version is always a new package, with the older one kept unless Package Retention is on. The confirmation names only the package types the build makes (#963).' }
+    [pscustomobject]@{ Category = 'Progress Notification Logo'; Text = 'The installation progress notification can now show your company logo. Choose a PNG or JPG under Toast Notifications > Custom Branding; it replaces the custom Intune package icon or Driver Automation Tool logo on the notification''s tile, and the preview shows it straight away. The logo is built into each package, so rebuild packages to change it.' }
+    [pscustomobject]@{ Category = 'Security Checks'; Text = 'Microsoft Defender now scans the downloads before anything is extracted or run: driver packs and their supplemental packages, and the Dell, Lenovo and HP updates a Latest Drivers build fetches. A threat is deleted before it is unpacked and stops that model. Custom drivers added to a build are scanned but never deleted. The Defender scan is the check that can stop a build.' }
+    [pscustomobject]@{ Category = 'CVE Report'; Text = 'The vulnerability (CVE) check is now a report for your information: it lists the CVEs that each driver and BIOS update being packaged addresses, in the log, DATSecurityReport.json and the Build Progress window. It no longer warns on, holds or stops a build, so its Warn from, Hold for review and CISA KEV hold settings, and the Build Wizard''s "If something is found" choice, are gone. A build no longer completes with warnings because of a CVE match. NVD lists some CVEs against every version of a driver, which flagged every NVIDIA driver with twelve 2022 CVEs.' }
+    [pscustomobject]@{ Category = 'Folder Permissions in PowerShell 7'; Text = 'Builds run in PowerShell 7 logged "Could not restrict permissions" for their extraction and IntuneWin folders, and the checks that build folders and the client script templates cannot be changed by standard users found nobody, whatever the permissions. Both read folder permissions in a way that returns nothing inside a PowerShell 7 build. Both now work in PowerShell 5.1 and 7.' }
+    [pscustomobject]@{ Category = 'Build Log'; Text = 'A Dell or Lenovo update extracted on the second pass, through a short working folder, is now logged as information rather than a warning. That is the normal route for most updates, and the drivers are extracted. Updates that needed the 7-Zip fallback are still warnings.' }
+    [pscustomobject]@{ Category = 'Build Summary'; Text = 'A build that completed with warnings now says what each warning was, by model, such as an Intune app waiting for approval or an incomplete driver package. Before, every warning was described as driver components that staged no drivers. The per-model results table added in 10.2.9 also shows now; it was built but never displayed.' }
+    [pscustomobject]@{ Category = 'Update Cadence'; Text = 'A Latest Drivers package kept because it is within its update cadence is now reported as kept, with the date the next build can replace it: "Kept (update cadence)" in the summary, Skipped in Build Progress, and not counted as a package built. It was shown as updated, with every build step marked done, though nothing was downloaded or uploaded. To rebuild it sooner, right-click the model and choose Force Rebuild of Current Version. In PowerShell 7 on a machine with a day-first date format (en-AU, en-GB), the cadence also read the last check''s date with day and month swapped, so a Weekly or Monthly cadence could hold a package for weeks past the "next eligible" date in the log. It now reads the date the same way in every PowerShell version and region.' }
+    [pscustomobject]@{ Category = 'Dell Latest Drivers'; Text = 'A Dell model sold with different graphics chips from one vendor now gets a graphics driver for each. The Dell Slim DS1265, for example, has AMD Radeon 660M/680M and Radeon 740M/760M/780M drivers, and only the newest was kept, so devices with the other chip had no graphics driver. The newest driver for each GPU family is kept, and the log names them. A family whose newest driver is more than a year older than the newest one is still left out. Intel graphics drivers, renamed between releases, still collapse to one.' }
+    [pscustomobject]@{ Category = 'Long Path Support'; Text = 'The Enable Long Path Support warning under Temporary Storage Path in Common Settings now shows whenever Windows long path support is off, not only for a temporary path over 120 characters. Graphics drivers can pass the 260-character limit from a short path too, and the build log sent you to a button that was not shown. The build now logs the long path warning once per build rather than for every model, and warns when files from a staged driver folder were not copied into the package.' }
+    [pscustomobject]@{ Category = 'Model Selection'; Text = 'Changing the OS, build or another filter while the models were still loading could leave a Loading Sources window that would not close, and the grid kept the models for the earlier choice. The change is now queued, the list reloads to match it, and only one Loading Sources window is open at a time.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

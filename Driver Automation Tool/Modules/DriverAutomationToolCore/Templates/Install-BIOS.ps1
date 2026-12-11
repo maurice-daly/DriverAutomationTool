@@ -228,6 +228,9 @@ function Invoke-BIOSFlashUtility {
         [int]$TimeoutSeconds = 600
     )
 
+    # A restart the deadline task scheduled must not land during the flash
+    Stop-DATPendingDeadlineRestart
+
     if (-not (Confirm-DATBitLockerSuspended -Stage 'Flash')) {
         $script:installPhase = 'BitLocker'
         throw "BitLocker protection on $($env:SystemDrive) is on and could not be suspended, so the firmware was not flashed (flashing would trigger BitLocker recovery at the next restart). It will be retried on the next run."
@@ -428,6 +431,562 @@ function Resume-BitLockerProtection {
         }
     } catch {
         Write-CMTraceLog "[BitLocker] WARNING: Failed to re-enable protection: $($_.Exception.Message)" -Severity 2
+    }
+}
+
+function Test-DATMaintenanceWindowOpen {
+    <#
+    .SYNOPSIS
+        Whether a restart can start now under the DAT maintenance window schedule in this package.
+    .DESCRIPTION
+        The schedule is the Intune maintenance window the package was built with (empty for a
+        ConfigMgr build, and for a build without one). It is read the same way as the requirement
+        script reads it: a window without a Day applies every day, one with a Day starts only on
+        that weekday, and a window that ends before it starts runs past midnight, so the part after
+        midnight falls on the next day (Friday 22:00-02:00 ends on Saturday). The restart countdown
+        (RequiredMinutes) must also finish before the window closes, so the restart never lands
+        after it.
+    #>
+    param (
+        [AllowEmptyString()][string]$MaintenanceWindowsJson = '',
+        [int]$RequiredMinutes = 0,
+        [datetime]$Now = (Get-Date)
+    )
+    $none = [pscustomobject]@{ Configured = $false; Open = $true; Detail = 'no DAT maintenance window in this package' }
+    if ([string]::IsNullOrWhiteSpace($MaintenanceWindowsJson)) { return $none }
+    # Assigned before it is made an array: Windows PowerShell 5.1 passes a JSON array down the
+    # pipeline as one object, so @($json | ConvertFrom-Json) would merge every window into one.
+    try {
+        $parsed = $MaintenanceWindowsJson | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $parsed) { $windows = @() } elseif ($parsed -isnot [System.Array]) { $windows = @($parsed) } else { $windows = $parsed }
+    } catch {
+        return $none
+    }
+    if ($windows.Count -eq 0) { return $none }
+
+    $nowDay = $Now.DayOfWeek.ToString()
+    $previousDay = $Now.AddDays(-1).DayOfWeek.ToString()
+    $nowTime = $Now.TimeOfDay
+    $closesTooSoon = $false
+    foreach ($w in $windows) {
+        $day = if ($w.PSObject.Properties['Day']) { [string]$w.Day } else { '' }
+        $s = "$($w.Start)".Split(':')
+        $e = "$($w.End)".Split(':')
+        if ($s.Count -ne 2 -or $e.Count -ne 2) { continue }
+        try {
+            $start = [timespan]::new([int]$s[0], [int]$s[1], 0)
+            $end = [timespan]::new([int]$e[0], [int]$e[1], 0)
+        } catch { continue }
+        $left = $null
+        if ($start -le $end) {
+            if (($day -eq '' -or $day -eq $nowDay) -and $nowTime -ge $start -and $nowTime -le $end) { $left = $end - $nowTime }
+        } elseif ($nowTime -ge $start) {
+            # Runs past midnight, and it is the evening part: the window's own day
+            if ($day -eq '' -or $day -eq $nowDay) { $left = ([timespan]::FromDays(1) - $nowTime) + $end }
+        } elseif ($nowTime -le $end) {
+            # The morning part belongs to the window that started the evening before
+            if ($day -eq '' -or $day -eq $previousDay) { $left = $end - $nowTime }
+        }
+        if ($null -eq $left) { continue }
+        if ($left.TotalMinutes -ge $RequiredMinutes) {
+            return [pscustomobject]@{ Configured = $true; Open = $true; Detail = "inside the DAT maintenance window $($w.Start)-$($w.End)" }
+        }
+        $closesTooSoon = $true
+    }
+    $detail = if ($closesTooSoon) {
+        "the DAT maintenance window closes before a $RequiredMinutes-minute restart countdown could finish"
+    } else {
+        "outside the DAT maintenance window (day=$nowDay, time=$($nowTime.ToString('hh\:mm')))"
+    }
+    return [pscustomobject]@{ Configured = $true; Open = $false; Detail = $detail }
+}
+
+function Get-DATConfigMgrWindowState {
+    <#
+    .SYNOPSIS
+        Whether ConfigMgr maintenance windows allow a restart now.
+    .DESCRIPTION
+        State is one of:
+          NoClient  -- no ConfigMgr client on this device
+          NoWindows -- the client has no maintenance window for all deployments
+          Open      -- inside such a window, with RequiredMinutes left in it
+          Closed    -- outside one, or too close to its end
+          Unknown   -- the client could not be asked (Detail says why); the caller waits
+        Only "All deployments" windows (type 1) govern applications, which is how the BIOS update
+        is deployed; software update and task sequence windows do not apply to it. The client lists
+        the window occurrences it has scheduled (CCM_ServiceWindow, with StartTime and EndTime), and
+        the time left is worked out from those. CCM_ServiceWindowManager.IsWindowAvailableNow is not
+        used: Microsoft documents its MaxRuntime in minutes on that page and in seconds on the page
+        for IsFutureWindowAvailable, and a wrong guess would let a restart run past the window.
+    #>
+    param (
+        [int]$RequiredMinutes = 0,
+        [datetime]$Now = (Get-Date)
+    )
+    try {
+        $windows = @(Get-CimInstance -Namespace 'root\ccm\ClientSDK' -ClassName 'CCM_ServiceWindow' -ErrorAction Stop)
+    } catch {
+        if ("$($_.Exception.NativeErrorCode)" -in @('InvalidNamespace', 'InvalidClass')) {
+            return [pscustomobject]@{ State = 'NoClient'; Detail = 'no ConfigMgr client' }
+        }
+        return [pscustomobject]@{ State = 'Unknown'; Detail = "could not read the ConfigMgr maintenance windows: $($_.Exception.Message)" }
+    }
+    $allDeployments = @($windows | Where-Object { $null -ne $_ -and [int]$_.Type -eq 1 })
+    if ($allDeployments.Count -eq 0) {
+        return [pscustomobject]@{ State = 'NoWindows'; Detail = 'no ConfigMgr maintenance window for all deployments' }
+    }
+    $readable = 0
+    $closesTooSoon = $false
+    $next = $null
+    foreach ($w in $allDeployments) {
+        try {
+            if ($null -eq $w.StartTime -or $null -eq $w.EndTime) { continue }
+            $start = [datetime]$w.StartTime
+            $end = [datetime]$w.EndTime
+        } catch { continue }
+        $readable++
+        if ($Now -ge $start -and $Now -lt $end) {
+            if (($end - $Now).TotalMinutes -ge $RequiredMinutes) {
+                return [pscustomobject]@{ State = 'Open'; Detail = "inside the ConfigMgr maintenance window $($start.ToString('yyyy-MM-dd HH:mm'))-$($end.ToString('HH:mm'))" }
+            }
+            $closesTooSoon = $true
+        } elseif ($start -gt $Now -and ($null -eq $next -or $start -lt $next)) {
+            $next = $start
+        }
+    }
+    if ($readable -eq 0) {
+        return [pscustomobject]@{ State = 'Unknown'; Detail = 'the ConfigMgr maintenance windows have no start or end time' }
+    }
+    $nextText = if ($null -ne $next) { "; the next one starts $($next.ToString('yyyy-MM-dd HH:mm'))" } else { '' }
+    $detail = if ($closesTooSoon) {
+        "the ConfigMgr maintenance window closes before a $RequiredMinutes-minute restart countdown could finish$nextText"
+    } else {
+        "outside the ConfigMgr maintenance windows$nextText"
+    }
+    return [pscustomobject]@{ State = 'Closed'; Detail = $detail }
+}
+
+function Remove-DATRestartDeadline {
+    # Removes the restart deadline task, its key and its script, once the staged firmware has
+    # applied or the BIOS is current. Safe to call when none of them exists.
+    Unregister-ScheduledTask -TaskPath $RestartDeadlineTaskPath -TaskName $RestartDeadlineTaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $RestartDeadlineRegPath -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $RestartDeadlineScriptPath -Force -ErrorAction SilentlyContinue
+}
+
+function Set-DATRestartDeadlineBootMarker {
+    # Creates the volatile subkey ThisBoot under the deadline key. Windows deletes volatile keys
+    # when it restarts, so the key still being there means the device has not restarted, whatever
+    # the clock has done in between (LastBootUpTime moves when the system time is changed).
+    # Returns $true when the key was created.
+    try {
+        if ($RestartDeadlineRegPath -notmatch '^(HKLM|HKCU):\\(.+)$') { return $false }
+        $hive = if ($Matches[1] -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
+        $key = $hive.CreateSubKey("$($Matches[2])\ThisBoot", [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+        if ($null -eq $key) { return $false }
+        $key.Close()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Test-DATRestartDeadlineSameBoot {
+    # $true when the device has not restarted since the deadline was set, $false when it has, and
+    # $null when that cannot be told. Uses the volatile ThisBoot key when it was created, and the
+    # recorded boot time otherwise.
+    param ($Deadline)
+    if ([string]$Deadline.BootMarker -eq 'Volatile') {
+        return (Test-Path -LiteralPath (Join-Path $RestartDeadlineRegPath 'ThisBoot'))
+    }
+    try {
+        $recorded = [datetime]::Parse([string]$Deadline.BootTime, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+        $currentBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        return ([math]::Abs(($currentBoot - $recorded).TotalMinutes) -le 1)
+    } catch {
+        return $null
+    }
+}
+
+function Set-DATInstallRunningMarker {
+    # Tells the restart deadline task that a BIOS install is running, so it does not schedule a
+    # restart that could land during the flash. Needed only while a deadline exists.
+    if ($WhatIf -or -not (Test-Path -LiteralPath $RestartDeadlineRegPath)) { return }
+    try {
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'InstallRunning' -Value "$PID|$((Get-Date).ToUniversalTime().ToString('o'))" -Force -ErrorAction Stop
+    } catch { }
+}
+
+function Clear-DATInstallRunningMarker {
+    # Removes this run's InstallRunning value, and never another run's
+    if (-not (Test-Path -LiteralPath $RestartDeadlineRegPath)) { return }
+    $current = (Get-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'InstallRunning' -ErrorAction SilentlyContinue).InstallRunning
+    if ("$current" -like "$PID|*") {
+        Remove-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'InstallRunning' -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-DATInstallRunning {
+    # True when the BIOS install recorded in InstallRunning is still running: its process exists
+    # and started before the value was written, and the value is under 4 hours old, so a crashed
+    # install whose process ID was reused cannot hold the restart back for long.
+    param ($Deadline, [datetime]$NowUtc = (Get-Date).ToUniversalTime())
+    $value = [string]$Deadline.InstallRunning
+    if ($value -notmatch '^(\d+)\|(.+)$') { return $false }
+    try {
+        $since = [datetime]::Parse($Matches[2], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        if (($NowUtc - $since).TotalHours -gt 4) { return $false }
+        $process = Get-Process -Id ([int]$Matches[1]) -ErrorAction Stop
+        return ($process.StartTime.ToUniversalTime() -le $since.AddMinutes(1))
+    } catch {
+        return $false
+    }
+}
+
+function Stop-DATPendingDeadlineRestart {
+    # A restart the deadline task scheduled could land during this flash. It is cancelled first;
+    # this install schedules its own restart, or sets the deadline again, once the flash is done.
+    # Throws when a pending restart cannot be cancelled, so the flash does not start under it.
+    $marker = Get-ItemProperty -LiteralPath $VersionRegPath -ErrorAction SilentlyContinue
+    if ($null -eq $marker -or [string]$marker.RestartScheduleResult -ne 'DeadlineScheduled' -or -not $marker.RestartDueUtc) { return }
+    try {
+        $due = [datetime]::Parse([string]$marker.RestartDueUtc, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    } catch { return }
+    if ((Get-Date).ToUniversalTime() -ge $due) { return }
+    shutdown.exe /a
+    $abortCode = $LASTEXITCODE
+    switch ($abortCode) {
+        0 {
+            Write-CMTraceLog "[RestartDeadline] Cancelled the restart the deadline task scheduled for $($due.ToLocalTime().ToString('yyyy-MM-dd HH:mm')), so it cannot land during the flash -- this install handles the restart" -Severity 2
+            try { Set-ItemProperty -LiteralPath $VersionRegPath -Name 'RestartScheduleResult' -Value 'DeadlineCancelledForInstall' -Force -ErrorAction Stop } catch { }
+        }
+        1116 {
+            # ERROR_SHUTDOWN_NOT_IN_PROGRESS: it was already cancelled
+            Write-CMTraceLog "[RestartDeadline] The restart the deadline task scheduled is no longer pending"
+        }
+        default {
+            throw "A restart scheduled by the restart deadline task is due at $($due.ToLocalTime().ToString('yyyy-MM-dd HH:mm')) and could not be cancelled (shutdown.exe /a exit code $abortCode), so the firmware was not flashed. It will be retried on the next run."
+        }
+    }
+}
+
+function Initialize-DATRestartDeadlineFolder {
+    # The task runs this folder's script as SYSTEM, so only SYSTEM and Administrators may change
+    # it. It sits under Program Files, where standard users cannot create anything; a folder
+    # already there but owned by anyone else was not made here and is moved aside, never used.
+    $trustedSids = @('S-1-5-18', 'S-1-5-32-544')
+    if (Test-Path -LiteralPath $RestartDeadlineScriptDir) {
+        $owner = $null
+        try { $owner = (Get-Acl -LiteralPath $RestartDeadlineScriptDir).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+        if ($trustedSids -notcontains $owner) {
+            $asideName = "RestartDeadline.untrusted-$([guid]::NewGuid().ToString('N'))"
+            Write-CMTraceLog "[RestartDeadline] '$RestartDeadlineScriptDir' is owned by '$owner', not SYSTEM or Administrators -- moving it aside as $asideName" -Severity 2
+            Rename-Item -LiteralPath $RestartDeadlineScriptDir -NewName $asideName -Force -ErrorAction Stop
+        }
+    }
+    if (-not (Test-Path -LiteralPath $RestartDeadlineScriptDir)) { New-Item -Path $RestartDeadlineScriptDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $trustedSids) {
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl',
+            'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $RestartDeadlineScriptDir -AclObject $acl -ErrorAction Stop
+}
+
+function Set-DATRestartDeadlineState {
+    # Records what the deadline task last found. It logs only when the state changes, so a device
+    # that waits days for a maintenance window adds one line, not one every 30 minutes.
+    param (
+        [Parameter(Mandatory)][string]$State,
+        [AllowEmptyString()][string]$Detail = '',
+        [ValidateSet('1', '2', '3')][string]$Severity = '1'
+    )
+    $previous = Get-ItemProperty -LiteralPath $RestartDeadlineRegPath -ErrorAction SilentlyContinue
+    if ($null -eq $previous -or [string]$previous.LastState -ne $State) {
+        Write-CMTraceLog "[RestartDeadline] $Detail" -Severity $Severity
+    }
+    try {
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'LastState' -Value $State -Force -ErrorAction Stop
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'LastDetail' -Value $Detail -Force -ErrorAction Stop
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'LastCheckUtc' -Value ((Get-Date).ToUniversalTime().ToString('o')) -Force -ErrorAction Stop
+    } catch { }
+}
+
+function Invoke-DATRestartDeadline {
+    <#
+    .SYNOPSIS
+        What the restart deadline task does. It runs as SYSTEM at startup and every 30 minutes from
+        its first run until the device restarts.
+    .DESCRIPTION
+        Removes the task once the device has restarted since the deadline was set, or when nothing
+        is waiting any more: no staged update is recorded and BitLocker protection is back on (or
+        BitLocker is not available).
+
+        Once the deadline has passed, restarts the device when every maintenance window that
+        applies is open for long enough (the package's DAT window, and any ConfigMgr window), no
+        BIOS install is running, and BitLocker protection is confirmed suspended. The countdown is
+        the package's restart delay. A restart cancelled with 'shutdown /a' is scheduled again at
+        the next check after its time has passed.
+
+        RestartWhenSuspended (1) is set when the install could not confirm BitLocker as suspended
+        and so did not restart. The task then starts at once and keeps trying to suspend it; once
+        it can (2), it restarts as the install meant to, still inside the maintenance windows, and
+        clears the value (0). Returns what it found.
+    #>
+    param ([datetime]$Now = (Get-Date))
+    $roundTrip = [System.Globalization.DateTimeStyles]::RoundtripKind
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $deadline = Get-ItemProperty -LiteralPath $RestartDeadlineRegPath -ErrorAction SilentlyContinue
+    if ($null -eq $deadline) {
+        Write-CMTraceLog "[RestartDeadline] The restart deadline settings are gone -- removing the restart deadline task"
+        Remove-DATRestartDeadline
+        return 'Removed'
+    }
+    $sameBoot = Test-DATRestartDeadlineSameBoot -Deadline $deadline
+    if ($null -eq $sameBoot) {
+        Set-DATRestartDeadlineState -State 'Unknown' -Detail 'Could not tell whether the device has restarted since the restart deadline was set -- trying again in 30 minutes' -Severity 2
+        return 'Unknown'
+    }
+    if (-not $sameBoot) {
+        Write-CMTraceLog "[RestartDeadline] The device has restarted since the restart deadline was set -- removing the restart deadline task"
+        Remove-DATRestartDeadline
+        return 'Removed'
+    }
+
+    $marker = Get-ItemProperty -LiteralPath $VersionRegPath -ErrorAction SilentlyContinue
+    if ($null -eq $marker -or $marker.PendingReboot -ne 1) {
+        # Nothing staged is recorded. The restart is still needed while BitLocker is suspended (a
+        # flash tool that reported no restart was needed), but not once protection is back on.
+        $protection = Get-DATBitLockerProtection
+        if ($protection.State -in @('On', 'NotAvailable')) {
+            Write-CMTraceLog "[RestartDeadline] No staged BIOS update is recorded and BitLocker protection is $($protection.State) -- nothing to restart for; removing the restart deadline task"
+            Remove-DATRestartDeadline
+            return 'Removed'
+        }
+    }
+
+    $nowUtc = $Now.ToUniversalTime()
+    $deadlineUtc = $null
+    try { $deadlineUtc = [datetime]::Parse([string]$deadline.DeadlineUtc, $invariant, $roundTrip).ToUniversalTime() } catch { }
+    $beforeDeadline = $null -ne $deadlineUtc -and $nowUtc -lt $deadlineUtc
+    $restartWhenSuspended = [string]$deadline.RestartWhenSuspended
+    if ($beforeDeadline) {
+        if ($restartWhenSuspended -eq '1') {
+            if (-not (Confirm-DATBitLockerSuspended -Stage 'Restart')) {
+                Set-DATRestartDeadlineState -State 'WaitingForBitLocker' -Detail 'BitLocker protection still could not be confirmed as suspended, so any restart now would trigger BitLocker recovery when the staged firmware applies. Trying again in 30 minutes.' -Severity 3
+                return 'WaitingForBitLocker'
+            }
+            try { Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'RestartWhenSuspended' -Value '2' -Force -ErrorAction Stop } catch { }
+            $restartWhenSuspended = '2'
+            Set-DATRestartDeadlineState -State 'BitLockerSuspended' -Detail 'BitLocker protection is now confirmed suspended -- restarting as the install meant to, inside the maintenance windows'
+        } elseif ($restartWhenSuspended -ne '2') {
+            return 'NotDue'
+        }
+    }
+
+    # A restart is still counting down: this task's, or the install's own
+    if ([string]$marker.RestartScheduleResult -in @('DeadlineScheduled', 'Scheduled') -and $marker.RestartDueUtc) {
+        try {
+            if ($nowUtc -lt [datetime]::Parse([string]$marker.RestartDueUtc, $invariant, $roundTrip).ToUniversalTime()) { return 'CountdownRunning' }
+        } catch { }
+    }
+
+    if (Test-DATInstallRunning -Deadline $deadline -NowUtc $nowUtc) {
+        Set-DATRestartDeadlineState -State 'InstallRunning' -Detail 'A BIOS install is running -- not restarting under it; trying again in 30 minutes'
+        return 'InstallRunning'
+    }
+
+    $requiredMinutes = [int][math]::Ceiling($RestartDelaySeconds / 60) + 1
+    $datWindow = Test-DATMaintenanceWindowOpen -MaintenanceWindowsJson $MaintenanceWindowsJson -RequiredMinutes $requiredMinutes -Now $Now
+    $cmWindow = Get-DATConfigMgrWindowState -RequiredMinutes $requiredMinutes -Now $Now
+    $waitingFor = @()
+    if (-not $datWindow.Open) { $waitingFor += $datWindow.Detail }
+    if ($cmWindow.State -in @('Closed', 'Unknown')) { $waitingFor += $cmWindow.Detail }
+    $why = if ($beforeDeadline) { 'BitLocker is suspended and the update is ready' } else { 'The restart deadline has passed' }
+    if ($waitingFor.Count -gt 0) {
+        Set-DATRestartDeadlineState -State 'WaitingForWindow' -Detail "$why. Waiting to restart: $($waitingFor -join '; ')" -Severity 2
+        return 'WaitingForWindow'
+    }
+
+    if (-not (Confirm-DATBitLockerSuspended -Stage 'Restart')) {
+        Set-DATRestartDeadlineState -State 'BlockedBitLocker' -Detail 'NOT restarting: BitLocker protection could not be confirmed as suspended, and restarting with protection on would trigger BitLocker recovery when the staged firmware applies. Trying again in 30 minutes.' -Severity 3
+        return 'BlockedBitLocker'
+    }
+
+    $minutes = [int][math]::Round($RestartDelaySeconds / 60, 0)
+    $notice = if ($beforeDeadline) {
+        "A BIOS firmware update from Driver Automation Tool is ready to apply. Your device will restart in $minutes minute(s). Please save your work."
+    } else {
+        "A BIOS firmware update from Driver Automation Tool is waiting for a restart, and its restart deadline has passed. Your device will restart in $minutes minute(s). Please save your work."
+    }
+    shutdown.exe /r /t $RestartDelaySeconds /c $notice /d p:1:18
+    $exitCode = $LASTEXITCODE
+    $result = switch ($exitCode) {
+        0       { 'DeadlineScheduled' }
+        1190    { 'AlreadyScheduledByOther' }
+        1115    { 'ShutdownInProgress' }
+        default { "DeadlineFailed ($exitCode)" }
+    }
+    if ($exitCode -eq 0) {
+        Write-CMTraceLog "[RestartDeadline] $why and the device has not restarted ($($datWindow.Detail); $($cmWindow.Detail)) -- restart scheduled for $($Now.AddSeconds($RestartDelaySeconds).ToString('yyyy-MM-dd HH:mm:ss')) to apply the staged BIOS update" -Severity 2
+    } else {
+        # Logged once per state, not at every 30-minute check
+        switch ($exitCode) {
+            1190    { Set-DATRestartDeadlineState -State $result -Detail 'Another restart is already scheduled (shutdown.exe 1190) -- the BIOS update applies when it runs' -Severity 2 }
+            1115    { Set-DATRestartDeadlineState -State $result -Detail 'The device is already shutting down (shutdown.exe 1115) -- the BIOS update applies on this restart' -Severity 2 }
+            default { Set-DATRestartDeadlineState -State $result -Detail "shutdown.exe FAILED with exit code $exitCode -- trying again in 30 minutes" -Severity 3 }
+        }
+    }
+    try {
+        Set-ItemProperty -LiteralPath $VersionRegPath -Name 'RestartScheduledUtc' -Value $nowUtc.ToString('o') -Force -ErrorAction Stop
+        Set-ItemProperty -LiteralPath $VersionRegPath -Name 'RestartScheduleResult' -Value $result -Force -ErrorAction Stop
+        if ($exitCode -eq 0) {
+            Set-ItemProperty -LiteralPath $VersionRegPath -Name 'RestartDueUtc' -Value $nowUtc.AddSeconds($RestartDelaySeconds).ToString('o') -Force -ErrorAction Stop
+            Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'LastState' -Value $result -Force -ErrorAction Stop
+            Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'LastCheckUtc' -Value $nowUtc.ToString('o') -Force -ErrorAction Stop
+            # The install's restart is done; from here only the deadline applies
+            if ($restartWhenSuspended -eq '2') { Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'RestartWhenSuspended' -Value '0' -Force -ErrorAction Stop }
+        }
+    } catch {
+        Write-CMTraceLog "[RestartDeadline] WARNING: Failed to record the restart -- $($_.Exception.Message)" -Severity 2
+    }
+    return $result
+}
+
+function Get-DATRestartDeadlineScript {
+    <#
+    .SYNOPSIS
+        The script the restart deadline task runs: this package's settings, then the functions it
+        needs, copied from this script so the task runs the same BitLocker and maintenance window
+        code as the install did.
+    #>
+    $quote = { param ($Value) "'" + ([string]$Value).Replace("'", "''") + "'" }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('# Driver Automation Tool - BIOS restart deadline for {{OEM}} {{Model}} {{Version}}, written by Install-BIOS.ps1.')
+    $lines.Add('# Run by the SYSTEM task \Driver Automation Tool\BIOS Restart Deadline. The next BIOS install rewrites it.')
+    $lines.Add("`$LogFile = $(& $quote $LogFile)")
+    $lines.Add("`$VersionRegPath = $(& $quote $VersionRegPath)")
+    $lines.Add("`$RestartDeadlineRegPath = $(& $quote $RestartDeadlineRegPath)")
+    $lines.Add("`$RestartDeadlineTaskPath = $(& $quote $RestartDeadlineTaskPath)")
+    $lines.Add("`$RestartDeadlineTaskName = $(& $quote $RestartDeadlineTaskName)")
+    $lines.Add("`$RestartDeadlineScriptDir = $(& $quote $RestartDeadlineScriptDir)")
+    $lines.Add("`$RestartDeadlineScriptPath = $(& $quote $RestartDeadlineScriptPath)")
+    $lines.Add("`$RestartDelaySeconds = $([int]$RestartDelaySeconds)")
+    $lines.Add("`$MaintenanceWindowsJson = $(& $quote $MaintenanceWindowsJson)")
+    $lines.Add("`$script:BitLockerSuspendCount = $([int]$script:BitLockerSuspendCount)")
+    $lines.Add('$script:BitLockerSuspended = $false')
+    foreach ($name in @('Write-CMTraceLog', 'Get-DATBitLockerProtection', 'Confirm-DATBitLockerSuspended', 'Test-DATMaintenanceWindowOpen',
+            'Get-DATConfigMgrWindowState', 'Remove-DATRestartDeadline', 'Set-DATRestartDeadlineState', 'Test-DATRestartDeadlineSameBoot',
+            'Test-DATInstallRunning', 'Invoke-DATRestartDeadline')) {
+        $lines.Add("function $name {$((Get-Command -Name $name -CommandType Function -ErrorAction Stop).Definition)}")
+    }
+    $lines.Add('try { [void](Invoke-DATRestartDeadline) } catch { Write-CMTraceLog "[RestartDeadline] FAILED: $($_.Exception.Message)" -Severity 3 }')
+    return ($lines -join "`r`n")
+}
+
+function Get-DATRestartDeadlineArgument {
+    # The task's powershell.exe arguments. -File normally; when Group Policy sets the execution
+    # policy to AllSigned, an unsigned -File script is refused (the script is written on the
+    # device, so it cannot carry the package's signature), and the same protected file is loaded
+    # through -EncodedCommand instead.
+    $policy = 'Undefined'
+    try { $policy = [string](Get-ExecutionPolicy -Scope MachinePolicy) } catch { }
+    if ($policy -eq 'AllSigned') {
+        $bootstrap = ". ([scriptblock]::Create([System.IO.File]::ReadAllText('$($RestartDeadlineScriptPath.Replace("'", "''"))')))"
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($bootstrap))
+        Write-CMTraceLog "[RestartDeadline] Group Policy sets the execution policy to AllSigned -- the task loads its script through -EncodedCommand"
+        return "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+    }
+    return "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$RestartDeadlineScriptPath`""
+}
+
+function Register-DATRestartDeadline {
+    <#
+    .SYNOPSIS
+        Makes sure a staged BIOS update does not wait indefinitely for a restart, with BitLocker
+        suspended all that time.
+    .DESCRIPTION
+        Registers the SYSTEM task '\Driver Automation Tool\BIOS Restart Deadline'. It runs at
+        startup, and every 30 minutes from the deadline (RestartDeadlineHours after the first
+        registration in this boot), and restarts the device once the maintenance windows allow it
+        (Invoke-DATRestartDeadline). It has no end date: it runs until the device restarts, then
+        removes itself at startup. Its script is written to a folder under Program Files that only
+        SYSTEM and Administrators can change. A later run in the same boot keeps the deadline
+        already set, so Intune retries never push it back. RestartDeadlineHours 0 means the
+        package has no deadline, and removes one an earlier package set.
+    #>
+    param (
+        [Parameter(Mandatory)][string]$Reason,
+        # BitLocker could not be confirmed as suspended: start checking at once and keep trying to
+        # suspend it, rather than waiting for the deadline
+        [switch]$StartNow
+    )
+    if ([int]$RestartDeadlineHours -le 0) {
+        if (Test-Path -LiteralPath $RestartDeadlineRegPath) {
+            Remove-DATRestartDeadline
+            Write-CMTraceLog "[RestartDeadline] Removed the restart deadline an earlier package set -- this package has none"
+        }
+        Write-CMTraceLog "[RestartDeadline] No restart deadline in this package -- the update waits for the next restart, with BitLocker suspended until then"
+        return
+    }
+    $roundTrip = [System.Globalization.DateTimeStyles]::RoundtripKind
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    try {
+        $deadlineUtc = $null
+        $existing = Get-ItemProperty -LiteralPath $RestartDeadlineRegPath -ErrorAction SilentlyContinue
+        if ($existing -and $existing.DeadlineUtc -and (Test-DATRestartDeadlineSameBoot -Deadline $existing) -eq $true) {
+            try { $deadlineUtc = [datetime]::Parse([string]$existing.DeadlineUtc, $invariant, $roundTrip).ToUniversalTime() } catch { $deadlineUtc = $null }
+        }
+        $kept = $null -ne $deadlineUtc
+        if (-not $kept) { $deadlineUtc = (Get-Date).ToUniversalTime().AddHours([int]$RestartDeadlineHours) }
+
+        if (-not (Test-Path -LiteralPath $RestartDeadlineRegPath)) { New-Item -Path $RestartDeadlineRegPath -Force -ErrorAction Stop | Out-Null }
+        if (-not $kept) {
+            foreach ($stale in @('LastState', 'LastDetail', 'LastCheckUtc', 'RestartWhenSuspended', 'BootMarker', 'BootTime', 'Script')) {
+                Remove-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name $stale -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath (Join-Path $RestartDeadlineRegPath 'ThisBoot') -Recurse -Force -ErrorAction SilentlyContinue
+            $bootTime = ''
+            try { $bootTime = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('o') } catch { }
+            $bootMarker = if (Set-DATRestartDeadlineBootMarker) { 'Volatile' } else { 'BootTime' }
+            if ($bootMarker -eq 'BootTime' -and -not $bootTime) { throw 'neither the boot marker nor the boot time could be recorded, so the task could not tell when the device has restarted' }
+            Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'BootMarker' -Value $bootMarker -Force -ErrorAction Stop
+            Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'BootTime' -Value $bootTime -Force -ErrorAction Stop
+        }
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'DeadlineUtc' -Value $deadlineUtc.ToString('o') -Force -ErrorAction Stop
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'Reason' -Value $Reason -Force -ErrorAction Stop
+        Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'Package' -Value '{{OEM}} {{Model}} {{Version}}' -Force -ErrorAction Stop
+        if ($StartNow) { Set-ItemProperty -LiteralPath $RestartDeadlineRegPath -Name 'RestartWhenSuspended' -Value '1' -Force -ErrorAction Stop }
+
+        Initialize-DATRestartDeadlineFolder
+        Set-Content -LiteralPath $RestartDeadlineScriptPath -Value (Get-DATRestartDeadlineScript) -Encoding UTF8 -Force -ErrorAction Stop
+
+        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument (Get-DATRestartDeadlineArgument)
+        # First check at the deadline, or in two minutes when checking starts now (or the kept
+        # deadline has already passed). A daily trigger repeating every 30 minutes for a day has no
+        # end date, unlike a one-off trigger's repetition.
+        $soon = (Get-Date).AddMinutes(2)
+        $firstRun = $deadlineUtc.ToLocalTime()
+        if ($StartNow -or $firstRun -lt $soon) { $firstRun = $soon }
+        $repeating = New-ScheduledTaskTrigger -Daily -At $firstRun
+        $repeating.Repetition = (New-ScheduledTaskTrigger -Once -At $firstRun -RepetitionInterval (New-TimeSpan -Minutes 30) -RepetitionDuration (New-TimeSpan -Days 1)).Repetition
+        # At startup the task finds the device has restarted and removes itself
+        $atStartup = New-ScheduledTaskTrigger -AtStartup
+        $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+            -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskPath $RestartDeadlineTaskPath -TaskName $RestartDeadlineTaskName -Action $action -Trigger @($repeating, $atStartup) `
+            -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+        try { Set-ItemProperty -LiteralPath $VersionRegPath -Name 'RestartDeadlineUtc' -Value $deadlineUtc.ToString('o') -Force -ErrorAction Stop } catch { }
+        $how = if ($kept) { 'set by an earlier run since the last restart' } else { "$RestartDeadlineHours hour(s) from now" }
+        Write-CMTraceLog "[RestartDeadline] If the device has not restarted by $($deadlineUtc.ToLocalTime().ToString('yyyy-MM-dd HH:mm')) ($how), the '$RestartDeadlineTaskPath$RestartDeadlineTaskName' task restarts it to apply the update, inside a maintenance window when one applies"
+        if ($StartNow) {
+            Write-CMTraceLog "[RestartDeadline] The task starts checking now: it keeps trying to suspend BitLocker, and once it can, restarts the device inside the maintenance windows" -Severity 2
+        }
+    } catch {
+        Write-CMTraceLog "[RestartDeadline] Could not schedule the restart deadline ($($_.Exception.Message)) -- the update waits for the next restart, with BitLocker suspended until then" -Severity 2
     }
 }
 
@@ -900,6 +1459,14 @@ try {
     $WimFile = Join-Path $ScriptDir "DriverPackage.wim"
     $ExtractPath = Join-Path $env:ProgramData "DriverAutomationTool\Extract"
     $VersionRegPath = 'HKLM:\SOFTWARE\DriverAutomationTool\BIOS\{{OEM}}\{{ModelKey}}'
+    # Restart deadline (Register-DATRestartDeadline). A device has one BIOS, so one key and one task.
+    $RestartDeadlineRegPath = 'HKLM:\SOFTWARE\DriverAutomationTool\BIOSRestartDeadline'
+    $RestartDeadlineTaskPath = '\Driver Automation Tool\'
+    $RestartDeadlineTaskName = 'BIOS Restart Deadline'
+    $RestartDeadlineScriptDir = Join-Path $env:ProgramFiles 'Driver Automation Tool\RestartDeadline'
+    $RestartDeadlineScriptPath = Join-Path $RestartDeadlineScriptDir 'Invoke-DATRestartDeadline.ps1'
+    # While a deadline exists, its task must not restart the device under this install
+    Set-DATInstallRunningMarker
     $Manufacturer = '{{OEM}}'
     $installPhase = 'Init'
     $flashExitCode = $null
@@ -956,11 +1523,15 @@ try {
         # Real hardware confirms the BIOS is current -- clear any stale PendingReboot marker
         # left over from a prior staged update whose reboot has since completed.
         $hadPendingRestart = $null -ne (Get-ItemProperty -Path $VersionRegPath -Name 'PendingReboot' -ErrorAction SilentlyContinue).PendingReboot
-        foreach ($pendingValue in @('PendingReboot', 'PendingRebootBootTime', 'RestartScheduledUtc', 'RestartDueUtc', 'RestartScheduleResult', 'RestartNotice')) {
+        foreach ($pendingValue in @('PendingReboot', 'PendingRebootBootTime', 'RestartScheduledUtc', 'RestartDueUtc', 'RestartScheduleResult', 'RestartNotice', 'RestartDeadlineUtc')) {
             Remove-ItemProperty -Path $VersionRegPath -Name $pendingValue -ErrorAction SilentlyContinue
         }
         if ($hadPendingRestart) {
             Write-CMTraceLog "[RestartAudit] A previously prestaged BIOS update has now been applied -- the pending restart completed"
+        }
+        if (Test-Path -LiteralPath $RestartDeadlineRegPath) {
+            Remove-DATRestartDeadline
+            Write-CMTraceLog "[RestartDeadline] Removed the restart deadline task -- the BIOS is current"
         }
         Write-CMTraceLog "Version marker written to registry (already current): $VersionRegPath"
 
@@ -981,7 +1552,7 @@ try {
         $prevRestart = Get-ItemProperty -Path $VersionRegPath -ErrorAction SilentlyContinue
         if ($prevRestart -and $prevRestart.PendingReboot -eq 1) {
             Write-CMTraceLog "[RestartAudit] A previous run prestaged BIOS '$($prevRestart.Version)' and was waiting for a restart"
-            Write-CMTraceLog "[RestartAudit] Previous outcome: phase '$($prevRestart.LastErrorPhase)' | restart schedule: '$($prevRestart.RestartScheduleResult)' | due (UTC): '$($prevRestart.RestartDueUtc)' | user notice: '$($prevRestart.RestartNotice)'"
+            Write-CMTraceLog "[RestartAudit] Previous outcome: phase '$($prevRestart.LastErrorPhase)' | restart schedule: '$($prevRestart.RestartScheduleResult)' | due (UTC): '$($prevRestart.RestartDueUtc)' | restart deadline (UTC): '$($prevRestart.RestartDeadlineUtc)' | user notice: '$($prevRestart.RestartNotice)'"
             $currentBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
             if ($prevRestart.PendingRebootBootTime) {
                 $stagedBoot = [datetime]::Parse($prevRestart.PendingRebootBootTime, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
@@ -1415,9 +1986,10 @@ try {
                     # Both values must still match for it to count.
                     Set-ItemProperty -Path $VersionRegPath -Name 'ConfirmedCurrentVersion' -Value '{{Version}}' -Force
                     Set-ItemProperty -Path $VersionRegPath -Name 'ConfirmedCurrentBiosId' -Value $liveBiosFull -Force
-                    foreach ($pendingValue in @('PendingReboot', 'PendingRebootBootTime', 'RestartScheduledUtc', 'RestartDueUtc', 'RestartScheduleResult', 'RestartNotice')) {
+                    foreach ($pendingValue in @('PendingReboot', 'PendingRebootBootTime', 'RestartScheduledUtc', 'RestartDueUtc', 'RestartScheduleResult', 'RestartNotice', 'RestartDeadlineUtc')) {
                         Remove-ItemProperty -Path $VersionRegPath -Name $pendingValue -ErrorAction SilentlyContinue
                     }
+                    if (Test-Path -LiteralPath $RestartDeadlineRegPath) { Remove-DATRestartDeadline }
                     Set-DATInstallStatus -RegPath $VersionRegPath -Result 'AlreadyCurrent' -ToolExitCode $flashExitCode -ScriptExitCode 0 -Phase 'FlashToolConfirmedCurrent'
                     # BitLocker is resumed by the finally block: FlashSucceeded is still false.
                     Write-CMTraceLog "=========================================="
@@ -1566,6 +2138,10 @@ try {
                 Write-CMTraceLog "WARNING: Failed to record PendingReboot boot time -- $($_.Exception.Message)" -Severity 2
                 Write-CMTraceLog "Version marker written to registry: $VersionRegPath = {{Version}} (PendingReboot -- not yet applied)"
             }
+        } elseif (Test-DATEarlierFirmwareStaged) {
+            # This flash needs no restart, but firmware an earlier run staged in this boot still
+            # does: clearing the marker would let detection and the restart deadline forget it
+            Write-CMTraceLog "Version marker written to registry: $VersionRegPath = {{Version}} (PendingReboot kept -- firmware staged by an earlier run is still waiting for a restart)" -Severity 2
         } else {
             Remove-ItemProperty -Path $VersionRegPath -Name 'PendingReboot' -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $VersionRegPath -Name 'PendingRebootBootTime' -ErrorAction SilentlyContinue
@@ -1585,10 +2161,14 @@ try {
         Write-CMTraceLog "WHATIF: BIOS update simulation completed -- no changes were made"
     } else {
         Write-CMTraceLog "BIOS firmware prestaged successfully"
+        $DisableRestart = {{DISABLE_RESTART}}
+        $RestartDelaySeconds = {{RESTART_DELAY_SECONDS}}
+        $RestartDelayMinutes = [math]::Round($RestartDelaySeconds / 60, 0)
+        # Hours a staged update may wait for a restart before DAT restarts the device (0 = no
+        # deadline), and the DAT maintenance window that restart must fall in (Intune builds)
+        $RestartDeadlineHours = {{RESTART_DEADLINE_HOURS}}
+        $MaintenanceWindowsJson = '{{RESTART_WINDOWS_JSON}}'
         if ($flashNeedsRestart -or ($flashExitCode -in @(2, 1, 3010))) {
-            $DisableRestart = {{DISABLE_RESTART}}
-            $RestartDelaySeconds = {{RESTART_DELAY_SECONDS}}
-            $RestartDelayMinutes = [math]::Round($RestartDelaySeconds / 60, 0)
 
             # -- What was the user told? --
             # Recorded on every restart outcome below (and in the registry for reporting) so a
@@ -1606,24 +2186,29 @@ try {
             # -- Autopilot provisioning: leave the restart to the Enrollment Status Page --
             # A restart scheduled from here could land part-way through setup or BitLocker
             # preparation. The firmware is staged and the PendingReboot marker written above, so it
-            # applies at the restart the ESP performs (exit 3010) or the next one after it.
+            # applies at the restart the ESP performs (exit 3010) or the next one after it. The ESP
+            # does not always restart after the account phase, so the restart deadline still applies:
+            # provisioning is long over by the deadline, and a restart at startup removes it.
             if ($script:DATAutopilot -and $script:DATAutopilot.InProvisioning) {
                 Write-CMTraceLog "[Autopilot] Autopilot provisioning ($($script:DATAutopilot.Phase)) -- no restart scheduled. The BIOS update applies at the next restart."
                 Write-CMTraceLog "NOTE: BitLocker protection remains suspended until the device is restarted."
+                Register-DATRestartDeadline -Reason 'Autopilot'
                 Set-DATInstallStatus -RegPath $VersionRegPath -Result 'PendingReboot' -ToolExitCode $flashExitCode -ScriptExitCode 3010 -Phase 'RestartDeferredAutopilot'
                 Write-CMTraceLog "=========================================="
                 exit 3010
             }
 
             # -- Admin-configured: Disable Automatic Restart --
-            # When enabled, the BIOS update is prestaged but no restart is initiated.
-            # BitLocker remains suspended until the user manually restarts.
+            # When enabled, the BIOS update is prestaged but no restart is initiated. BitLocker
+            # remains suspended until the device restarts: the user's restart, or the restart
+            # deadline's when the package has one.
             if ($DisableRestart) {
                 Write-CMTraceLog "Automatic BIOS restart is DISABLED by admin policy. The update will apply on the next manual reboot."
                 Write-CMTraceLog "NOTE: BitLocker protection remains suspended until the device is restarted."
                 if (-not $restartNoticeShown) {
                     Write-CMTraceLog "[RestartNotice] The user was NOT shown the 'restart to apply' notice -- the update will wait for a restart they have not been asked for" -Severity 2
                 }
+                Register-DATRestartDeadline -Reason 'RestartDisabled'
                 Set-DATInstallStatus -RegPath $VersionRegPath -Result 'PendingReboot' -ToolExitCode $flashExitCode -ScriptExitCode 3010 -Phase 'RestartSuppressed'
                 Write-CMTraceLog "=========================================="
                 exit 3010
@@ -1730,6 +2315,7 @@ try {
                 if (-not $restartNoticeShown) {
                     Write-CMTraceLog "[RestartNotice] The user was NOT shown the 'restart to apply' notice either -- nothing on screen tells them a restart is pending" -Severity 2
                 }
+                Register-DATRestartDeadline -Reason 'FocusAssist'
                 Set-DATInstallStatus -RegPath $VersionRegPath -Result 'PendingReboot' -ToolExitCode $flashExitCode -ScriptExitCode 3010 -Phase 'RestartSuppressedFocusAssist'
                 Write-CMTraceLog "=========================================="
                 # Exit 3010 signals soft-reboot-needed to Intune without forcing a restart
@@ -1749,6 +2335,10 @@ try {
             if (-not (Confirm-DATBitLockerSuspended -Stage 'Restart')) {
                 Write-CMTraceLog "NOT restarting: BitLocker protection could not be confirmed as suspended, and restarting with protection on would trigger BitLocker recovery when the staged firmware applies. Suspend BitLocker on this device before it next restarts." -Severity 3
                 try { Set-ItemProperty -Path $VersionRegPath -Name 'RestartScheduleResult' -Value 'BlockedBitLocker' -Force -ErrorAction Stop } catch { }
+                # The deadline task tries again, re-suspending first, every 30 minutes once it is due
+                # The task starts at once and keeps trying to suspend BitLocker, then restarts as
+                # this install meant to, inside the maintenance windows
+                Register-DATRestartDeadline -Reason 'BitLockerNotConfirmed' -StartNow
                 Set-DATInstallStatus -RegPath $VersionRegPath -Result 'PendingReboot' -ToolExitCode $flashExitCode -ScriptExitCode 3010 -Phase 'RestartBlockedBitLocker' -ErrorMessage 'BitLocker protection could not be confirmed as suspended -- restart not scheduled'
                 Write-CMTraceLog "=========================================="
                 exit 3010
@@ -1795,12 +2385,22 @@ try {
             } catch {
                 Write-CMTraceLog "WARNING: Failed to record the restart schedule -- $($_.Exception.Message)" -Severity 2
             }
+            # A backstop: the restart can still be cancelled ('shutdown /a') or fail to schedule.
+            # Once the device restarts, the task finds nothing waiting and removes itself.
+            Register-DATRestartDeadline -Reason 'RestartScheduled'
             Set-DATInstallStatus -RegPath $VersionRegPath -Result 'PendingReboot' -ToolExitCode $flashExitCode -ScriptExitCode 3010 -Phase $restartPhase
             Write-CMTraceLog "=========================================="
             exit 3010
         }
 
-        # Reached only when the flash needed no reboot (exit code 0 or 6) -- record success
+        # Reached only when the flash needed no reboot (exit code 0 or 6) -- record success.
+        # BitLocker stays suspended (FlashSucceeded): resuming it would trigger recovery if the
+        # firmware does apply at the next restart, whatever the tool reported. The restart deadline
+        # bounds how long it stays suspended.
+        if ($script:BitLockerSuspended) {
+            Write-CMTraceLog "[BitLocker] The flash tool reported that no restart is needed. BitLocker protection, suspended by this run, stays suspended until the next restart." -Severity 2
+            Register-DATRestartDeadline -Reason 'NoRestartReported'
+        }
         Set-DATInstallStatus -RegPath $VersionRegPath -Result 'Success' -ToolExitCode $flashExitCode -ScriptExitCode 0 -Phase 'Complete'
     }
     Write-CMTraceLog "=========================================="
@@ -1822,6 +2422,7 @@ catch {
 finally {
     # Closes the progress notification on any exit path that did not report an outcome
     Stop-DATInstallProgress
+    if ($RestartDeadlineRegPath) { Clear-DATInstallRunningMarker }
     # Re-enable BitLocker if this run suspended it but did not flash (Resume-BitLockerProtection
     # leaves it suspended while an earlier run's firmware is still waiting for a restart)
     if ($script:BitLockerSuspended -and -not $script:FlashSucceeded) {
