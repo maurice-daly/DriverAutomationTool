@@ -194,6 +194,7 @@ function Invoke-DATTestInstallProgress {
     Complete-DATInstallProgress -Outcome $(if ($Failed) { 'Failed' } else { 'Success' })
 }
 {{PROVISIONING_FUNCTIONS}}
+{{ACPOWER_FUNCTIONS}}
 function Save-DATAutopilotSignalSnapshot {
     # Exports the registry values the Autopilot provisioning check reads, plus who owns the shell,
     # so the detection rule can be checked against what the device really had at this moment
@@ -386,26 +387,21 @@ try {
     }
 
     if ($proceed -and $TestUpdateType -eq 'BIOS') {
-        # AC power: checked for real, as a real package would do before flashing.
-        $onBattery = $false
-        try {
-            $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
-            if ($batteries.Count -eq 0) {
-                Write-CMTraceLog "[ACPower] No battery found -- the device is on mains power"
-            } else {
-                # BatteryStatus 2 = on AC power; anything else means it is running on the battery.
-                $onBattery = -not ($batteries | Where-Object { $_.BatteryStatus -eq 2 })
-                Write-CMTraceLog "[ACPower] Battery status: $(($batteries | ForEach-Object { $_.BatteryStatus }) -join ', ') -- $(if ($onBattery) { 'running on battery' } else { 'on AC power' })"
-            }
-        } catch {
-            Write-CMTraceLog "[ACPower] Could not read the battery state: $($_.Exception.Message)" -Severity 2
-        }
+        # AC power: the real package's check, run for real. On battery the connect-power
+        # notification is shown and waits for the charger, as before a Dell, HP or Lenovo flash.
+        $script:DATLastStatusToastOutcome = ''
+        $onBattery = -not (Confirm-DATACPower -Vendor $deviceOEM)
+        $acPowerPrompt = "$script:DATLastStatusToastOutcome"   # set only when the notification was launched
+        if ($acPowerPrompt) { Write-CMTraceLog "[ACPower] Connect-power notification: $acPowerPrompt" }
 
         if ($onBattery) {
             $wouldExitCode = 1618
-            Write-CMTraceLog "[Simulated] The device is on battery. A real package would show the connect-power notification and exit 1618 so the update is retried later." -Severity 2
-            $statusToast = Show-DATTestStatusToast -ToastScriptName 'Show-StatusToast-BIOSACPower.ps1'
+            Write-CMTraceLog "[Simulated] The device is on battery and AC power was not connected. A real package would exit 1618 so the update is retried later." -Severity 2
+            $statusToast = if ($acPowerPrompt) { $acPowerPrompt } elseif (-not $ToastEnabled) { 'NotShown: toasts disabled' } else { 'NotShown' }
         } else {
+            if ($acPowerPrompt) {
+                Write-CMTraceLog "[Simulated] The user connected power and selected Continue. A real package would now go on to flash."
+            }
             try {
                 $blv = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
                 Write-CMTraceLog "[Simulated] BitLocker on $($env:SystemDrive): $($blv.ProtectionStatus). $(if ("$($blv.ProtectionStatus)" -eq 'On') { 'A real package would suspend it for one restart immediately before the flash tool runs, confirm it is off, and not flash if it could not be confirmed.' } else { 'Nothing to suspend.' })"

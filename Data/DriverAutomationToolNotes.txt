@@ -3,6 +3,15 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.6
+What's New & Fixed
+
+- BIOS AC Power — before a Dell, HP or Lenovo BIOS update on a laptop running on battery, the connect-power notification now has a Continue button; it turns on once the charger is connected, and Continue installs the update straight away instead of leaving it for the next time the update runs; the install waits up to 10 minutes for an answer, and Close, or no answer, leaves the update to try again later, as before; the check now uses the Windows AC power status, the same reading as the taskbar battery icon, so a battery that is charging no longer counts as unplugged; the button text is the Continue Button field under Toast Notifications > Custom Toast Text (BIOS AC Power), and a custom message saved for this notification is shown as written, so check it still reads well with Continue; rebuild BIOS packages for it to apply.
+- Model Selection — the window could freeze, with Abort and the model search not responding, when Build was clicked while the last build was still finishing, for example during a Defender scan; Build now stays unavailable until the earlier build has stopped, and its tooltip says why.
+- Abort — Abort now also stops the programs a build started, such as Defender scans, 7-Zip and other extractors, AzCopy uploads and the HP helper scripts, so the build stops instead of waiting for them; other programs the tool opened, such as a log viewer, keep running.
+- Model Search — searching for a model no longer hides every model after the grid is sorted by a column or the models are reloaded.
+- Build Progress — the Defender scan and CVE check steps are shown only when those checks are on; a check that is turned off no longer appears as a step marked "Off for this build", and the "Security checks for this build" section lists only the checks that are on, or is hidden when both are off.
+
 Version 10.5.5
 What's New & Fixed
 

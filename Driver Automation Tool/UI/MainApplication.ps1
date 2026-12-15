@@ -7002,6 +7002,8 @@ $script:BuildThroughputCount = 0
 # build is paused automatically and a warning is shown (Invoke-DATBuildDiskSpaceGuard).
 $script:BuildLowDiskThresholdGB = 5
 $script:BuildPackageStoragePath = ''
+$script:BuildTempStoragePath = ''
+$script:BuildAbortStatus = ''
 # Set when the user resumes while still low -- no further automatic pause until space recovers
 $script:BuildLowDiskSuppressed = $false
 # Warning banner in the Build Progress window (Border, Title, Body)
@@ -11066,20 +11068,24 @@ function Update-DATModelSearchFilter {
     }
 
     $term = $searchText.ToLowerInvariant()
+    # GetNewClosure() binds $term into the predicate. Without it the predicate looks $term up
+    # dynamically each time WPF calls it. That works while this function is still running, but
+    # WPF re-runs the filter later (a column sort, a row added by a model refresh). By then $term
+    # is gone, every row fails the match and the grid shows no models until the search is retyped.
     if ($script:ModelSearchHasSearchText) {
-        $view.Filter = [System.Predicate[object]]{
+        $view.Filter = [System.Predicate[object]]({
             param($item)
             $item.SearchText.IndexOf($term, [System.StringComparison]::Ordinal) -ge 0
-        }
+        }.GetNewClosure())
     } else {
         # Stale in-process ModelItem type without SearchText (see the recompile warning at the
         # top of this script) -- fall back to comparing the fields directly.
-        $view.Filter = [System.Predicate[object]]{
+        $view.Filter = [System.Predicate[object]]({
             param($item)
             ($item.Model -and $item.Model.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
             ($item.OEM -and $item.OEM.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
             ($item.Baseboards -and $item.Baseboards.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
-        }
+        }.GetNewClosure())
     }
 }
 
@@ -11715,9 +11721,83 @@ function Select-DATModelsWithUpdates {
     Save-DATModelSelections
 }
 
+function Test-DATMainBuildActive {
+    # True while the build runspace is still running. That includes the time after Abort, or
+    # after the build reported Completed, while the runspace finishes the step it is in.
+    return [bool]($script:BuildPS -and $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted)
+}
+
+function Select-DATBuildChildProcessId {
+    <#
+        Picks the processes Abort stops: the helpers the build started and everything they
+        started in turn. The build runspace runs inside this process, so its helpers are direct
+        children of it. A direct child counts when it is a tool the build runs, when its
+        executable is in the build's temp or package folder (OEM self-extracting packages), or
+        when it is a shell running one of the build's DAT_* scripts (HP, DISM). Anything else the
+        tool started is left alone.
+        Processes: objects with ProcessId, ParentProcessId, Name, ExecutablePath and CommandLine,
+        as Win32_Process gives them.
+    #>
+    param (
+        [object[]]$Processes,
+        [int]$RootId,
+        [string[]]$BuildPaths
+    )
+
+    $toolNames = @('MpCmdRun', '7z', '7za', '7zr', 'expand', 'msiexec', 'AzCopy', 'IntuneWinAppUtil',
+        'curl', 'dism', 'dismhost', 'wimlib-imagex', 'takeown', 'icacls')
+    $shellNames = @('cmd', 'powershell', 'pwsh')
+    $prefixes = @($BuildPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { $_.TrimEnd('\') + '\' })
+
+    $children = @{}
+    foreach ($proc in @($Processes)) {
+        if ($null -eq $proc) { continue }
+        $parentId = [int]$proc.ParentProcessId
+        if (-not $children.ContainsKey($parentId)) { $children[$parentId] = [System.Collections.Generic.List[object]]::new() }
+        $children[$parentId].Add($proc)
+    }
+
+    $queue = [System.Collections.Generic.Queue[int]]::new()
+    if ($children.ContainsKey($RootId)) {
+        foreach ($child in $children[$RootId]) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension([string]$child.Name)
+            $exePath = [string]$child.ExecutablePath
+            $commandLine = [string]$child.CommandLine
+            $isShell = $name -in $shellNames
+            $isBuildHelper = ($name -in $toolNames) -or
+                ($isShell -and $commandLine.IndexOf('\DAT_', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            foreach ($prefix in $prefixes) {
+                if ($isBuildHelper) { break }
+                $isBuildHelper = $exePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    ($isShell -and $commandLine.IndexOf($prefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+            }
+            if ($isBuildHelper) { $queue.Enqueue([int]$child.ProcessId) }
+        }
+    }
+
+    # Each helper's whole tree: cmd -> dism -> dismhost, an HP shell -> SoftPaq extractors
+    $seen = @{}
+    while ($queue.Count -gt 0) {
+        $id = $queue.Dequeue()
+        if ($id -eq $RootId -or $seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        $id
+        if ($children.ContainsKey($id)) {
+            foreach ($child in $children[$id]) { $queue.Enqueue([int]$child.ProcessId) }
+        }
+    }
+}
+
 function Update-DATBuildButtonState {
-    $selectedCount = ($script:ModelData | Where-Object { $_.Selected }).Count
-    $btn_Build.IsEnabled = ($selectedCount -gt 0)
+    $selectedCount = @($script:ModelData | Where-Object { $_.Selected }).Count
+    # Build stays off while a build runspace is still running. Clicking it then used to stop the
+    # old runspace with PowerShell.Stop(), which waits on the UI thread for the step in progress
+    # (a Defender scan, an extractor) and froze the whole window, Abort and search included.
+    $buildActive = Test-DATMainBuildActive
+    $btn_Build.IsEnabled = ($selectedCount -gt 0) -and -not $buildActive
+    # Shown on the disabled button too (ToolTipService.ShowOnDisabled in MainWindow.xaml)
+    $btn_Build.ToolTip = if ($buildActive) { 'A build is still running. Abort it, or wait for it to finish, before starting another.' } else { $null }
     $btn_Schedule.IsEnabled = ($selectedCount -gt 0)
     if ($script:ModelData.Count -gt 0) {
         $txt_ModelCount.Text = "$selectedCount of $($script:ModelData.Count) selected"
@@ -13305,9 +13385,17 @@ $script:BPVStepIcons = @{
 }
 
 function Get-DATBPVStepList {
-    param ([string]$Platform)
+    # Security: the checks in force for the build (Get-DATBPVEffectiveSecurity). The Defender and
+    # CVE steps appear only when their check is on, so a build with them off shows no step that
+    # never runs. Without it both steps are shown.
+    param ([string]$Platform, [hashtable]$Security)
+    $defender = ($null -eq $Security) -or [bool]$Security.DefenderScanEnabled
+    $cve = ($null -eq $Security) -or [bool]$Security.CveCheckEnabled
     # Defender scans the downloads before they are extracted (they are run to unpack them)
-    $steps = @('Download', 'Defender', 'Extract', 'CVE')
+    $steps = @('Download')
+    if ($defender) { $steps += 'Defender' }
+    $steps += 'Extract'
+    if ($cve) { $steps += 'CVE' }
     if ($Platform -ne 'Download Only') { $steps += 'Package' }
     if ($Platform -eq 'Configuration Manager') { $steps += 'Distribute' }
     if ($Platform -eq 'Intune') { $steps += 'Upload' }
@@ -13377,7 +13465,7 @@ function Start-DATBuildProgressView {
     $script:BPV.Platform = $Platform
     $script:BPV.PackageType = $PackageType
     $script:BPV.Security = $SecurityOverride
-    $script:BPV.Steps = @(Get-DATBPVStepList -Platform $Platform)
+    $script:BPV.Steps = @(Get-DATBPVStepList -Platform $Platform -Security (Get-DATBPVEffectiveSecurity))
     $script:BPV.Items = [System.Collections.Generic.List[object]]::new()
     $script:BPV.CurrentKey = ''
     $script:BPV.ViewKey = ''
@@ -13896,11 +13984,14 @@ function Update-DATBPVQueue {
     }
     if ($done.Count -eq 0) { [void]$panel_BPCompleted.Children.Add((New-DATBPVText -Text 'Nothing finished yet.' -Resource 'TextSecondary')) }
 
-    # The rules in force for this build
+    # The rules in force for this build. Only the checks that are on are listed; with both off the
+    # section is hidden, the same way their steps are left out of the step tracker.
     $panel_BPRules.Children.Clear()
     $s = Get-DATBPVEffectiveSecurity
     $rules = @()
-    $rules += if ($s.DefenderScanEnabled) { "Defender: scan every download before it is extracted; $(if ($s.DefenderThreatAction -eq 'StopBuild') { 'stop the build' } else { 'stop the item' }) if anything is found" } else { 'Defender scan: off' }
+    if ($s.DefenderScanEnabled) {
+        $rules += "Defender: scan every download before it is extracted; $(if ($s.DefenderThreatAction -eq 'StopBuild') { 'stop the build' } else { 'stop the item' }) if anything is found"
+    }
     if ($s.CveCheckEnabled) {
         $rules += 'CVE: list the CVEs each update addresses, for your information (never stops a build)'
         $sources = @()
@@ -13908,10 +13999,11 @@ function Update-DATBPVQueue {
         if ($s.CveSourceNvd) { $sources += 'NVD' }
         if ($s.CveSourceKev) { $sources += 'CISA KEV' }
         $rules += "Sources: $(if ($sources.Count -gt 0) { $sources -join ', ' } else { 'none' })"
-    } else {
-        $rules += 'CVE check: off'
     }
-    if ($script:BPV.Security -is [hashtable] -and $script:BPV.Security.Count -gt 0) { $rules += 'Set for this build in the Build Wizard' }
+    $rulesVisibility = if ($rules.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+    $txt_BPRulesTitle.Visibility = $rulesVisibility
+    $panel_BPRules.Visibility = $rulesVisibility
+    if ($rules.Count -gt 0 -and $script:BPV.Security -is [hashtable] -and $script:BPV.Security.Count -gt 0) { $rules += 'Set for this build in the Build Wizard' }
     foreach ($rule in $rules) {
         $tb = New-DATBPVText -Text $rule -Resource 'TextSecondary'
         $tb.TextTrimming = 'None'
@@ -13958,12 +14050,11 @@ function Get-DATBPVStepOutcome {
 
 function Update-DATBPVSteps {
     param ($Item)
-    $s = Get-DATBPVEffectiveSecurity
+    # A Defender or CVE check that is off has no step (Get-DATBPVStepList), so every step here runs
     foreach ($step in $script:BPV.Steps) {
         $ui = $script:BPV.StepUI[$step]
         if ($null -eq $ui) { continue }
         $state = if ($null -ne $Item -and $Item.StepState[$step]) { $Item.StepState[$step] } else { 'Waiting' }
-        $off = ($step -eq 'Defender' -and -not $s.DefenderScanEnabled) -or ($step -eq 'CVE' -and -not $s.CveCheckEnabled)
         $resultText = ''
         $addressedTip = $null
         if ($null -ne $Item) {
@@ -13987,7 +14078,6 @@ function Update-DATBPVSteps {
                 $resultText = $Item.StepText[$step]
             }
         }
-        if ($off) { $state = 'Off' }
         # A failed item never reached the steps after the one it failed in
         if ($state -eq 'Done' -and $Item.Status -in @('Failed', 'Stopped') -and $Item.StageIdx -ge 0 -and
             [array]::IndexOf($script:BPV.Steps, $step) -gt $Item.StageIdx) {
@@ -13996,11 +14086,11 @@ function Update-DATBPVSteps {
         }
         # A skipped item (already current, kept by the update cadence, waiting for approval) built
         # nothing. Its steps showed Done, which read as a download, build and upload that never ran.
-        if ($null -ne $Item -and $Item.Status -eq 'Skipped' -and $state -ne 'Off') {
+        if ($null -ne $Item -and $Item.Status -eq 'Skipped') {
             $state = 'Skipped'
             $resultText = ''
         }
-        if (-not $resultText) { $resultText = switch ($state) { 'Done' { 'Done' } 'Running' { 'Running' } 'Off' { 'Off for this build' } 'NotReached' { 'Not reached' } 'Skipped' { 'Skipped' } default { 'Waiting' } } }
+        if (-not $resultText) { $resultText = switch ($state) { 'Done' { 'Done' } 'Running' { 'Running' } 'NotReached' { 'Not reached' } 'Skipped' { 'Skipped' } default { 'Waiting' } } }
         $ui.Result.Text = $resultText
         $ui.Result.ToolTip = $addressedTip
         $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(0)
@@ -14033,12 +14123,11 @@ function Update-DATBPVSteps {
                 $ui.Circle.Background = [System.Windows.Media.Brushes]::Transparent
                 $ui.Circle.BorderThickness = [System.Windows.Thickness]::new(1.5)
                 $ui.Circle.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, 'ScrollThumbHover')
-                $ui.Glyph.Text = if ($state -in @('Off', 'Skipped')) { [string][char]0xE738 } else { $ui.Icon }
+                $ui.Glyph.Text = if ($state -eq 'Skipped') { [string][char]0xE738 } else { $ui.Icon }
                 $ui.Glyph.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
                 $ui.Circle.ToolTip = if ($state -eq 'Skipped' -and $Item.Detail) { "Skipped: $($Item.Detail)" } else { "Step $($ui.Number) of $($script:BPV.Steps.Count)" }
                 $ui.Glyph.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
                 $ui.Label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextSecondary')
-                if ($state -eq 'Off') { $ui.Circle.Opacity = 0.6 }
             }
         }
     }
@@ -14231,24 +14320,24 @@ $btn_Build.Add_Click({
         return
     }
 
-    # Guard: prevent a second build while one is already running
-    if ($script:BuildPS -and $script:BuildAsyncResult -and -not $script:BuildAsyncResult.IsCompleted) {
-        # If the previous build already finished (completion handled) but the runspace
-        # hasn't been disposed yet, force cleanup instead of blocking the user
+    # Guard: prevent a second build while one is already running.
+    # Never stop the old runspace here. PowerShell.Stop() is synchronous: it waits on the UI
+    # thread until the runspace reaches a point where it can stop, and a runspace inside a .NET
+    # wait (a Defender scan, an extractor, AzCopy) cannot stop until that call returns. The
+    # window froze for that whole time, Abort and the model search included. The Wizard raises
+    # this click directly, so the guard is still needed with the Build button disabled.
+    if (Test-DATMainBuildActive) {
         if ($script:BuildCompletionHandled) {
-            try { $script:BuildPS.Stop() } catch {}
-            try { $script:BuildPS.EndInvoke($script:BuildAsyncResult) } catch {}
-            try { $script:BuildPS.Dispose() } catch {}
-            try { $script:BuildRunspace.Dispose() } catch {}
-            $script:BuildAsyncResult = $null
-            $script:BuildPS = $null
-            $script:BuildRunspace = $null
-            Write-DATActivityLog "Cleaned up stale build runspace from previous session" -Level Info
+            # Aborted, or reported Completed, and still finishing the step it was in.
+            # The progress and cleanup timers dispose it and re-enable Build when it stops.
+            $txt_Status.Text = "The last build is still finishing its current step. Build again when it has stopped."
+            Write-DATActivityLog "Build blocked -- the previous build runspace has not stopped yet" -Level Warn
         } else {
             $txt_Status.Text = "A build is already in progress. Use Abort to stop it first."
             Write-DATActivityLog "Build blocked -- a build runspace is already running" -Level Warn
-            return
         }
+        Update-DATBuildButtonState
+        return
     }
     # Also clean up completed-but-undisposed runspace objects (timer may have stopped before cleanup)
     if ($script:BuildPS -and $script:BuildAsyncResult -and $script:BuildAsyncResult.IsCompleted) {
@@ -14617,7 +14706,7 @@ $btn_Build.Add_Click({
                 [System.Windows.Media.ColorConverter]::ConvertFromString(
                     (Get-DATTheme -ThemeName $script:CurrentTheme)['StatusWarning']))
             $txt_Status.Tag = 'StatusWarning'
-            $btn_Build.IsEnabled = $true
+            Update-DATBuildButtonState
             $btn_Abort.IsEnabled = $false
             $progress_Job.Visibility = 'Collapsed'
             $pill_BuildStatus.Visibility = 'Collapsed'
@@ -14855,6 +14944,8 @@ $btn_Build.Add_Click({
     Set-DATRegistryValue -Name 'BuildPauseReason' -Value '' -Type String
     # Low disk space guard: watch the package storage drive as well as temp storage
     $script:BuildPackageStoragePath = [string]$packageStoragePath
+    # Abort stops extractors started from the build folders (Select-DATBuildChildProcessId)
+    $script:BuildTempStoragePath = [string]$tempStoragePath
     $script:BuildLowDiskSuppressed = $false
     Update-DATBuildPauseUI
 
@@ -14908,6 +14999,8 @@ $btn_Build.Add_Click({
                     $script:BuildAsyncResult = $null
                     $script:BuildPS        = $null
                 }
+                # The runspace has stopped, so a new build can start
+                Update-DATBuildButtonState
             }
             return
         }
@@ -15161,7 +15254,9 @@ $btn_Build.Add_Click({
 
             $panel_BuildProgress.Visibility = 'Collapsed'
             $progress_Job.Visibility = 'Collapsed'
-            $btn_Build.IsEnabled = $true
+            # The runspace may still be finishing (XML Logic package, summary, Teams). Build
+            # stays off until it stops; the branch at the top of this timer re-enables it then.
+            Update-DATBuildButtonState
             $btn_Abort.IsEnabled = $false
             $statusSuffix = if ($createWinOnlyActive -and -not $hadErrors -and -not $isNoMatch) { ' -- .intunewin built locally, upload to Intune skipped' } else { '' }
             $txt_Status.Text = "$finalMessage ($totalElapsed)$statusSuffix"
@@ -15353,6 +15448,22 @@ $btn_Abort.Add_Click({
             try { $_.Kill() } catch {}
         }
 
+        # Stop every other helper the build started. A Defender scan can wait up to two hours, and
+        # an extractor or upload has no time limit. The runspace cannot stop until the process it
+        # waits on exits, so before this Abort looked like it did nothing.
+        try {
+            $allProcesses = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine -OperationTimeoutSec 5 -ErrorAction Stop)
+            $helperIds = @(Select-DATBuildChildProcessId -Processes $allProcesses -RootId $PID -BuildPaths @($script:BuildTempStoragePath, $script:BuildPackageStoragePath))
+            foreach ($helperId in $helperIds) {
+                Stop-Process -Id $helperId -Force -ErrorAction SilentlyContinue
+            }
+            if ($helperIds.Count -gt 0) {
+                Write-DATActivityLog "Abort stopped $($helperIds.Count) process(es) the build had started" -Level Info
+            }
+        } catch {
+            Write-DATActivityLog "Abort could not list the processes the build started: $($_.Exception.Message)" -Level Warn
+        }
+
         # Signal the runspace to stop -- BeginStop is fire-and-forget, does NOT block the UI thread.
         # The runspace will complete asynchronously; CleanupTimer below handles Dispose once done.
         if ($script:BuildPS) {
@@ -15375,7 +15486,8 @@ $btn_Abort.Add_Click({
 
         $panel_BuildProgress.Visibility = 'Collapsed'
         $progress_Job.Visibility = 'Collapsed'
-        $btn_Build.IsEnabled = $true
+        # Build stays off until the runspace has stopped; CleanupTimer below turns it back on
+        Update-DATBuildButtonState
         $btn_Abort.IsEnabled = $false
         # The modal (with its own Abort) is closing -- bring the main-UI Abort button back
         $btn_Abort.Visibility = 'Visible'
@@ -15393,7 +15505,10 @@ $btn_Abort.Add_Click({
         $txt_BuildStatusIcon.Foreground = [System.Windows.Media.Brushes]::Black
         $txt_BuildStatusText.Text = "Aborted"
         $txt_BuildStatusText.Foreground = [System.Windows.Media.Brushes]::Black
-        $txt_Status.Text = "Build process aborted ($totalElapsed)"
+        $script:BuildAbortStatus = "Build process aborted ($totalElapsed)"
+        $txt_Status.Text = if (Test-DATMainBuildActive) {
+            "$script:BuildAbortStatus -- finishing the current step"
+        } else { $script:BuildAbortStatus }
     } catch {
         # Catch-all for the abort handler -- prevents unhandled exceptions from crashing WPF
         try { $txt_Status.Text = "Abort encountered an error: $($_.Exception.Message)" } catch {}
@@ -15424,6 +15539,13 @@ $btn_Abort.Add_Click({
                     $script:BuildAsyncResult = $null
                     $script:BuildPS          = $null
                     $script:BuildRunspace    = $null
+
+                    # The runspace has stopped: drop the "finishing" note (unless something else
+                    # has written to the status bar since) and let the next build start
+                    if ($script:BuildAbortStatus -and $txt_Status.Text.StartsWith("$script:BuildAbortStatus -- ")) {
+                        $txt_Status.Text = $script:BuildAbortStatus
+                    }
+                    Update-DATBuildButtonState
                 }
             } catch {
                 # Safety net -- prevent timer tick exceptions from crashing the app
@@ -25429,6 +25551,7 @@ $txt_CustomActionBtn      = $Window.FindName('txt_CustomActionBtn')
 $txt_CustomDismissBtn     = $Window.FindName('txt_CustomDismissBtn')
 $lbl_ToastActionBtn       = $Window.FindName('lbl_ToastActionBtn')
 $lbl_ToastDismissBtn      = $Window.FindName('lbl_ToastDismissBtn')
+$panel_ToastACPowerNote   = $Window.FindName('panel_ToastACPowerNote')
 $panel_ToastButtonText    = $Window.FindName('panel_ToastButtonText')
 
 # Load banner image
@@ -26196,7 +26319,9 @@ $script:ToastDefaults = @{
     'Toast_BIOSSuccess' = @{ Title = 'BIOS Firmware Prestaged'; Body = 'Your system has a pending BIOS update and will be restarted in {{MINUTES}} minute(s), alternatively you can restart your device now or before this time to speed up the process. Please DO NOT power off the device during the update process.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = 'Restart Now' }
     'Toast_Issues'      = @{ Title = 'Driver Update Issues Detected'; Body = 'One or more driver updates encountered errors during installation. Please contact your IT department or check the device logs for details.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = '' }
     'Toast_BIOSIssues'  = @{ Title = 'BIOS Update Issues Detected'; Body = 'The BIOS firmware update encountered errors during installation. Please contact your IT department or check the device logs for details.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = '' }
-    'Toast_BIOSACPower' = @{ Title = 'BIOS Update Paused - Connect Power'; Body = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Please plug in your charger - the update will continue automatically the next time it runs.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = '' }
+    # The wording while the install waits for the charger (New-DATIntuneToastScript keeps the older
+    # notice wording for the Close-only notice shown after a flash tool refused to run on battery)
+    'Toast_BIOSACPower' = @{ Title = 'BIOS Update Paused - Connect Power'; Body = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Plug in your charger, then select Continue to install it now. If you close this message, the update will try again the next time it runs.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = 'Continue' }
     'Toast_BIOSFinalNotice' = @{ Title = 'Final Reminder - BIOS Update Pending'; Body = 'You have reached the maximum number of allowed deferrals. This BIOS update is now being pre-staged and will be applied on your next restart. Please save your work. Do NOT power off the device during the update process.'; Greeting = 'Hi'; Subtitle = 'Driver Automation Tool'; ActionButton = 'Close'; DismissButton = '' }
 }
 
@@ -26365,8 +26490,9 @@ function Update-DATToastPreview {
     $txt_ToastGreeting.Text  = "$greetingPrefix $($script:PreviewUserDisplayName)"
     $txt_ToastSubtitle.Text  = if (-not [string]::IsNullOrEmpty($customSubtitle)) { $customSubtitle } else { $defaults.Subtitle }
 
-    # Show Restart Now button only for BIOS Prestaged (and only when restart is enabled)
-    if ($Type -eq 'BIOS Prestaged' -and $chk_DisableBIOSRestart.IsChecked -ne $true) {
+    # Second button: Restart Now for BIOS Prestaged (only when restart is enabled), and Continue for
+    # BIOS AC Power (turned on in the real notification once the charger is connected)
+    if (($Type -eq 'BIOS Prestaged' -and $chk_DisableBIOSRestart.IsChecked -ne $true) -or $Type -eq 'BIOS AC Power') {
         $bd_ToastRestartBtn.Visibility = 'Visible'
         $col_ToastRestartGap.Width = [System.Windows.GridLength]::new(10)
         $col_ToastRestart.Width    = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
@@ -26532,6 +26658,8 @@ $cmb_ToastPreviewType.Add_SelectionChanged({
     $txt_CustomDismissBtn.Visibility = if ([string]::IsNullOrEmpty($defaults.DismissButton)) { 'Collapsed' } else { 'Visible' }
     # Update action button label based on toast type
     $lbl_ToastActionBtn.Text = if ($selectedType -in @('Driver Update', 'BIOS Update')) { 'Action Button' } else { 'Close Button' }
+    $lbl_ToastDismissBtn.Text = if ($selectedType -eq 'BIOS AC Power') { 'Continue Button' } else { 'Dismiss Button' }
+    $panel_ToastACPowerNote.Visibility = if ($selectedType -eq 'BIOS AC Power') { 'Visible' } else { 'Collapsed' }
     $script:ToastTextLoading = $false
     # Show variables panel only for BIOS Prestaged
     $panel_ToastBodyVariables.Visibility = if ($selectedType -eq 'BIOS Prestaged') { 'Visible' } else { 'Collapsed' }
@@ -26945,6 +27073,30 @@ $btn_ShowToastPreview.Add_Click({
             $closeBtn2.Template = $closeBtnTemplate
             $btnSp.Children.Add($closeBtn2) | Out-Null
             $btnGrid.Children.Add($btnSp) | Out-Null
+        }
+
+        # BIOS AC Power: Close, then Continue, which the real notification turns on once the charger
+        # is connected
+        if ($selectedType -eq 'BIOS AC Power') {
+            $btnGrid.Children.Clear()
+            $acBtnSp = [System.Windows.Controls.StackPanel]::new()
+            $acBtnSp.Orientation = 'Horizontal'
+            $acBtnSp.HorizontalAlignment = 'Center'
+            $closeBtn.Width = 140
+            $closeBtn.Content = if (-not [string]::IsNullOrEmpty($txt_CustomActionBtn.Text.Trim())) { $txt_CustomActionBtn.Text.Trim() } else { $defaults.ActionButton }
+            $acBtnSp.Children.Add($closeBtn) | Out-Null
+            $continueBtn = [System.Windows.Controls.Button]::new()
+            $continueBtn.Content = if (-not [string]::IsNullOrEmpty($txt_CustomDismissBtn.Text.Trim())) { $txt_CustomDismissBtn.Text.Trim() } else { $defaults.DismissButton }
+            $continueBtn.Height = 40; $continueBtn.Width = 140
+            $continueBtn.FontSize = 14; $continueBtn.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $continueBtn.Foreground = [System.Windows.Media.SolidColorBrush]::new(
+                [System.Windows.Media.ColorConverter]::ConvertFromString($tp.SecondaryButtonText))
+            $continueBtn.IsEnabled = $false; $continueBtn.Opacity = 0.5
+            $continueBtn.BorderThickness = [System.Windows.Thickness]::new(0)
+            $continueBtn.Template = $closeBtnTemplate
+            $continueBtn.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
+            $acBtnSp.Children.Add($continueBtn) | Out-Null
+            $btnGrid.Children.Add($acBtnSp) | Out-Null
         }
 
         $outerBorder.Child = $grid
@@ -35197,7 +35349,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.5"
+$script:versionString = "v10.5.6"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -36654,6 +36806,9 @@ $script:WhatsNewFeatures = @(
     [pscustomobject]@{ Id = 'bios-restart-deadline-10.5.5';    Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_BIOSRestartDeadline';        Zone = 'zone_BIOSRestartDeadline';        Controls = @('chk_BIOSRestartDeadline', 'txt_BIOSRestartDeadline', 'btn_RestartDeadlineDown', 'btn_RestartDeadlineUp') }
     # 10.5.5: a company logo for the installation progress notification (Custom Branding card)
     [pscustomobject]@{ Id = 'progress-logo-10.5.5';            Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_ProgressLogo';               Zone = 'zone_ProgressLogo';               Controls = @('btn_BrowseProgressLogo', 'btn_ClearProgressLogo') }
+    # 10.5.6: the BIOS AC Power notification waits for the charger, with a Continue button that
+    # turns on once it is connected (its text is the Continue Button field in Custom Toast Text)
+    [pscustomobject]@{ Id = 'acpower-continue-10.5.6';         Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_ACPowerContinue';            Zone = 'zone_ACPowerContinue';            Controls = @('txt_CustomDismissBtn') }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -36753,31 +36908,17 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.5.0'
+$script:WhatsNewReleaseVersion = '10.5.6.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    # Every release is published as DriverAutomationTool and as DriverAutomationTool-Official; a
-    # Gallery install is updated under the name it was installed as.
-    [pscustomobject]@{ Category = 'PowerShell Gallery'; Text = 'A downloaded copy of the tool now offers to move to the PowerShell Gallery version. Install and Migrate installs DriverAutomationTool for all users, keeps your settings (they stay in %ProgramData%\Driver Automation Tool and the registry), points the desktop shortcut and any scheduled build at the new install, and offers a restart. The downloaded folder is not changed. Remind Me Later asks again in 7 days, and the About page can start the move at any time. A copy on a machine that already has the Gallery version installed for all users points you to that install instead.' }
-    [pscustomobject]@{ Category = 'Updates'; Text = 'A PowerShell Gallery install now checks the Gallery for a new version and installs it for you: Update Now installs the new version beside the running one and offers a restart. Update-Module still works, and its command is shown if the update cannot be installed. Updates and restarts wait until a running build has finished, and the update checks no longer freeze the window behind a slow proxy.' }
-    [pscustomobject]@{ Category = 'HPCMSL in PowerShell 7'; Text = 'Install Module on the HP card now works when the tool runs in PowerShell 7. The install runs in Windows PowerShell, which picked up PowerShell 7''s module folders and failed with "the module could not be loaded" for PackageManagement and Microsoft.PowerShell.Security (#1014). Restart Now after an update had the same problem and is fixed too.' }
-    [pscustomobject]@{ Category = 'BIOS Restart Deadline'; Text = 'BitLocker stays suspended from a BIOS update until the device restarts, which with Disable Automatic BIOS Restart could be days. A new setting, on by default at 24 hours, restarts a device that is still waiting after that long, with the restart delay as the countdown. The restart waits for a maintenance window: the Intune maintenance window set in DAT, and any ConfigMgr maintenance window for all deployments. It also covers a restart that was cancelled, held back by Focus Assist, or skipped during Autopilot provisioning. With Disable Automatic BIOS Restart on, the BIOS notices tell the user about the deadline. Rebuild BIOS packages for it to apply. Scheduled builds now also keep Disable Automatic BIOS Restart, which they used to drop, and the BIOS prompt no longer says the install will restart the device when restarts are disabled.' }
-    [pscustomobject]@{ Category = 'Intune Multi Admin Approval'; Text ='Tenants that protect apps with a Multi Admin Approval access policy can now publish driver and BIOS apps. DAT uploads the content and submits the final commit for approval, then finishes it at the start of the first Intune build after a second admin approves it. Intune expires a request after 3 days, so run an Intune build within 3 days of the approval. Assign the app after that, since assignments need their own approval. Until then, builds show the app as waiting for approval, and Force rebuild leaves it alone. If a request is rejected, the app without content is deleted, or ignored until it can be, and the model builds again. Other changes the policy blocks now stop at once with a clear message, instead of deleting and recreating the app three times.' }
-    [pscustomobject]@{ Category = 'Nightly Builds'; Text = 'A package kept because it is unchanged, or within its update cadence, no longer publishes a WIM left over from an earlier run. That WIM was hashed again every night, the hash timed out and kept the file open, and cleanup then failed, so the same thing happened the next night (#914). The hash now reads in chunks it can stop and no longer blocks deleting the file.' }
-    [pscustomobject]@{ Category = 'Force Rebuild of Current Version'; Text = 'The right-click option on a model was Force Existing Package Update. Its new name says what it does: it rebuilds a package already at the catalog version (in Intune the app is deleted and created again, so check its assignments). A newer catalog version is always a new package, with the older one kept unless Package Retention is on. The confirmation names only the package types the build makes (#963).' }
-    [pscustomobject]@{ Category = 'Progress Notification Logo'; Text = 'The installation progress notification can now show your company logo. Choose a PNG or JPG under Toast Notifications > Custom Branding; it replaces the custom Intune package icon or Driver Automation Tool logo on the notification''s tile, and the preview shows it straight away. The logo is built into each package, so rebuild packages to change it.' }
-    [pscustomobject]@{ Category = 'Security Checks'; Text = 'Microsoft Defender now scans the downloads before anything is extracted or run: driver packs and their supplemental packages, and the Dell, Lenovo and HP updates a Latest Drivers build fetches. A threat is deleted before it is unpacked and stops that model. Custom drivers added to a build are scanned but never deleted. The Defender scan is the check that can stop a build.' }
-    [pscustomobject]@{ Category = 'CVE Report'; Text = 'The vulnerability (CVE) check is now a report for your information: it lists the CVEs that each driver and BIOS update being packaged addresses, in the log, DATSecurityReport.json and the Build Progress window. It no longer warns on, holds or stops a build, so its Warn from, Hold for review and CISA KEV hold settings, and the Build Wizard''s "If something is found" choice, are gone. A build no longer completes with warnings because of a CVE match. NVD lists some CVEs against every version of a driver, which flagged every NVIDIA driver with twelve 2022 CVEs.' }
-    [pscustomobject]@{ Category = 'Folder Permissions in PowerShell 7'; Text = 'Builds run in PowerShell 7 logged "Could not restrict permissions" for their extraction and IntuneWin folders, and the checks that build folders and the client script templates cannot be changed by standard users found nobody, whatever the permissions. Both read folder permissions in a way that returns nothing inside a PowerShell 7 build. Both now work in PowerShell 5.1 and 7.' }
-    [pscustomobject]@{ Category = 'Build Log'; Text = 'A Dell or Lenovo update extracted on the second pass, through a short working folder, is now logged as information rather than a warning. That is the normal route for most updates, and the drivers are extracted. Updates that needed the 7-Zip fallback are still warnings.' }
-    [pscustomobject]@{ Category = 'Build Summary'; Text = 'A build that completed with warnings now says what each warning was, by model, such as an Intune app waiting for approval or an incomplete driver package. Before, every warning was described as driver components that staged no drivers. The per-model results table added in 10.2.9 also shows now; it was built but never displayed.' }
-    [pscustomobject]@{ Category = 'Update Cadence'; Text = 'A Latest Drivers package kept because it is within its update cadence is now reported as kept, with the date the next build can replace it: "Kept (update cadence)" in the summary, Skipped in Build Progress, and not counted as a package built. It was shown as updated, with every build step marked done, though nothing was downloaded or uploaded. To rebuild it sooner, right-click the model and choose Force Rebuild of Current Version. In PowerShell 7 on a machine with a day-first date format (en-AU, en-GB), the cadence also read the last check''s date with day and month swapped, so a Weekly or Monthly cadence could hold a package for weeks past the "next eligible" date in the log. It now reads the date the same way in every PowerShell version and region.' }
-    [pscustomobject]@{ Category = 'Dell Latest Drivers'; Text = 'A Dell model sold with different graphics chips from one vendor now gets a graphics driver for each. The Dell Slim DS1265, for example, has AMD Radeon 660M/680M and Radeon 740M/760M/780M drivers, and only the newest was kept, so devices with the other chip had no graphics driver. The newest driver for each GPU family is kept, and the log names them. A family whose newest driver is more than a year older than the newest one is still left out. Intel graphics drivers, renamed between releases, still collapse to one.' }
-    [pscustomobject]@{ Category = 'Long Path Support'; Text = 'The Enable Long Path Support warning under Temporary Storage Path in Common Settings now shows whenever Windows long path support is off, not only for a temporary path over 120 characters. Graphics drivers can pass the 260-character limit from a short path too, and the build log sent you to a button that was not shown. The build now logs the long path warning once per build rather than for every model, and warns when files from a staged driver folder were not copied into the package.' }
-    [pscustomobject]@{ Category = 'Model Selection'; Text = 'Changing the OS, build or another filter while the models were still loading could leave a Loading Sources window that would not close, and the grid kept the models for the earlier choice. The change is now queued, the list reloads to match it, and only one Loading Sources window is open at a time.' }
+    [pscustomobject]@{ Category = 'BIOS AC Power'; Text = 'Before a Dell, HP or Lenovo BIOS update on a laptop running on battery, the connect-power notification now has a Continue button. It turns on once the charger is connected, and Continue installs the update straight away instead of leaving it for the next time the update runs. The install waits up to 10 minutes for an answer; Close, or no answer, leaves the update to try again later, as before. The check now uses the Windows AC power status, the same reading as the taskbar battery icon, so a battery that is charging no longer counts as unplugged. The button text is the Continue Button field under Toast Notifications > Custom Toast Text (BIOS AC Power). A custom message saved for this notification is shown as written, so check it still reads well with Continue. Rebuild BIOS packages for it to apply.' }
+    [pscustomobject]@{ Category = 'Model Selection'; Text = 'The window could freeze, with Abort and the model search not responding, when Build was clicked while the last build was still finishing, for example during a Defender scan. Build now stays unavailable until the earlier build has stopped, and its tooltip says why.' }
+    [pscustomobject]@{ Category = 'Abort'; Text = 'Abort now also stops the programs a build started, such as Defender scans, 7-Zip and other extractors, AzCopy uploads and the HP helper scripts, so the build stops instead of waiting for them. Other programs the tool opened, such as a log viewer, keep running.' }
+    [pscustomobject]@{ Category = 'Model Search'; Text = 'Searching for a model no longer hides every model after the grid is sorted by a column or the models are reloaded.' }
+    [pscustomobject]@{ Category = 'Build Progress'; Text = 'The Defender scan and CVE check steps are shown only when those checks are on. A check that is turned off no longer appears as a step marked "Off for this build", and the "Security checks for this build" section lists only the checks that are on, or is hidden when both are off.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

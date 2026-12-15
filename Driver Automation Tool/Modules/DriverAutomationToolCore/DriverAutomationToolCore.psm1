@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.5.0
+     Version:       10.5.6.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,7 +40,7 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.5.0"
+[version]$global:ScriptRelease = "10.5.6.0"
 $global:ScriptBuildDate = "06-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
@@ -7724,6 +7724,8 @@ function Start-DATModelProcessing {
     $CustomBIOSACPowerTitle = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].Title } else { '' }
     $CustomBIOSACPowerBody  = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].Body } else { '' }
     $CustomBIOSACPowerActionButton = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].ActionButton } else { '' }
+    # The connect-power notice's Continue button
+    $CustomBIOSACPowerDismissButton = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].DismissButton } else { '' }
     $CustomBIOSFinalNoticeTitle = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].Title } else { '' }
     $CustomBIOSFinalNoticeBody  = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].Body } else { '' }
     $CustomBIOSFinalNoticeActionButton = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].ActionButton } else { '' }
@@ -7790,6 +7792,7 @@ function Start-DATModelProcessing {
             CustomBIOSACPowerTitle            = $CustomBIOSACPowerTitle
             CustomBIOSACPowerBody             = $CustomBIOSACPowerBody
             CustomBIOSACPowerActionButton     = $CustomBIOSACPowerActionButton
+            CustomBIOSACPowerDismissButton    = $CustomBIOSACPowerDismissButton
             CustomBIOSFinalNoticeTitle        = $CustomBIOSFinalNoticeTitle
             CustomBIOSFinalNoticeBody         = $CustomBIOSFinalNoticeBody
             CustomBIOSFinalNoticeActionButton = $CustomBIOSFinalNoticeActionButton
@@ -9186,6 +9189,7 @@ function Start-DATModelProcessing {
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $intuneParams['CustomBIOSACPowerTitle'] = $CustomBIOSACPowerTitle }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $intuneParams['CustomBIOSACPowerBody'] = $CustomBIOSACPowerBody }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerActionButton)) { $intuneParams['CustomBIOSACPowerActionButton'] = $CustomBIOSACPowerActionButton }
+                                if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerDismissButton)) { $intuneParams['CustomBIOSACPowerDismissButton'] = $CustomBIOSACPowerDismissButton }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeTitle)) { $intuneParams['CustomBIOSFinalNoticeTitle'] = $CustomBIOSFinalNoticeTitle }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeBody)) { $intuneParams['CustomBIOSFinalNoticeBody'] = $CustomBIOSFinalNoticeBody }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeActionButton)) { $intuneParams['CustomBIOSFinalNoticeActionButton'] = $CustomBIOSFinalNoticeActionButton }
@@ -19970,11 +19974,13 @@ function New-DATIntuneToastScript {
           Success - Driver update succeeded        (Close only -- Drivers only)
           SuccessRestart - Driver update succeeded but needs a restart (Close only -- Drivers only)
           Issues  - Update encountered errors      (Close only)
+          BIOSACPower - BIOS update needs AC power (Close; with -WaitSeconds at run time also
+                        Continue, enabled once the charger is connected -- see Get-DATACPowerFunctions)
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$OutputPath,
-        [ValidateSet('Drivers','BIOS','Success','SuccessRestart','BIOSSuccess','Issues','BIOSIssues','BIOSFinalNotice')][string]$UpdateType = 'Drivers',
+        [ValidateSet('Drivers','BIOS','Success','SuccessRestart','BIOSSuccess','Issues','BIOSIssues','BIOSACPower','BIOSFinalNotice')][string]$UpdateType = 'Drivers',
         [string]$BrandingPath = '',
         [string]$CustomBrandingImagePath = '',
         # Banner shown instead when the toast uses a dark palette (Get-DATToastDarkBannerScript)
@@ -20000,8 +20006,11 @@ function New-DATIntuneToastScript {
     )
 
     # Determine layout type and per-type content
-    $isStatusType = $UpdateType -in @('Success', 'SuccessRestart', 'BIOSSuccess', 'Issues', 'BIOSIssues', 'BIOSFinalNotice')
+    $isStatusType = $UpdateType -in @('Success', 'SuccessRestart', 'BIOSSuccess', 'Issues', 'BIOSIssues', 'BIOSACPower', 'BIOSFinalNotice')
     $statusKind = 'Info'
+    # Connect-power notice only: the wording used while the install waits for the charger (empty
+    # when a custom body is set, which is then used in both modes)
+    $acWaitBody = ''
     if (-not $PSBoundParameters.ContainsKey('ToastThemeJson')) { $ToastThemeJson = [string]$script:DATToastThemeJson }
     if (-not $PSBoundParameters.ContainsKey('RestartDeadlineHours')) { $RestartDeadlineHours = (Get-DATBuildRestartDeadline).Hours }
     $toastTheme = Resolve-DATToastTheme -ToastThemeJson $ToastThemeJson
@@ -20062,6 +20071,21 @@ function New-DATIntuneToastScript {
             $statusIcon     = '&#xE7BA;'   # Warning (Segoe MDL2 Assets)
             $statusKind     = 'Warning'
         }
+        'BIOSACPower' {
+            # Connect-power notice. The install script runs it with -WaitSeconds before a Dell, HP or
+            # Lenovo flash and waits for the answer: Continue turns on once the charger is connected.
+            # Run without it (after a flash tool has refused to run on battery) it is a notice with
+            # Close only. Each mode has its own default wording; a saved text identical to either
+            # default counts as default, so a custom body is one the administrator wrote.
+            $acNoticeBody = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Please plug in your charger - the update will continue automatically the next time it runs.'
+            $acWaitDefault = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Plug in your charger, then select Continue to install it now. If you close this message, the update will try again the next time it runs.'
+            if ($CustomToastBody -in @($acNoticeBody, $acWaitDefault)) { $CustomToastBody = '' }
+            $heading        = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'BIOS Update Paused - Connect Power' }
+            $body           = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { $acNoticeBody }
+            $acWaitBody     = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { '' } else { $acWaitDefault }
+            $statusIcon     = '&#xE83E;'   # BatteryCharging9 (Segoe MDL2 Assets)
+            $statusKind     = 'Warning'
+        }
         'BIOSFinalNotice' {
             # Final deferral notice -- shown (bypassing Focus Assist) when the maximum number
             # of user deferrals has been reached and the BIOS update is now being pre-staged.
@@ -20088,7 +20112,8 @@ function New-DATIntuneToastScript {
     # Resolve button text per update type
     if ($isStatusType) {
         $actionButtonText  = if (-not [string]::IsNullOrEmpty($CustomActionButton))  { $CustomActionButton }  else { 'Close' }
-        $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } else { 'Restart Now' }
+        # The connect-power notice's second button is Continue (the Toast_BIOSACPower DismissButton text)
+        $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } elseif ($UpdateType -eq 'BIOSACPower') { 'Continue' } else { 'Restart Now' }
     } else {
         $actionButtonText  = if (-not [string]::IsNullOrEmpty($CustomActionButton))  { $CustomActionButton }  else { 'Update Now' }
         $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } else { 'Remind Me Later' }
@@ -20098,6 +20123,10 @@ function New-DATIntuneToastScript {
     $moduleManifest = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'DriverAutomationToolCore.psd1') -ErrorAction SilentlyContinue
     $scriptVersion = if ($moduleManifest.ModuleVersion) { $moduleManifest.ModuleVersion } else { 'Unknown' }
     $buildTimestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+    # The connect-power notice takes -WaitSeconds from the install script (0 = notice with Close only)
+    $paramBlock = if ($UpdateType -eq 'BIOSACPower') { "param ([int]`$WaitSeconds = 0)`n`n" } else { '' }
+    $acWaitBodyLiteral = $acWaitBody -replace "'", "''"
 
     $scriptContent = @"
 <#
@@ -20111,7 +20140,7 @@ function New-DATIntuneToastScript {
     to present update notifications. The result is written to a shared file that
     the SYSTEM-context install script monitors.
 #>
-
+$paramBlock
 # --- Toast Script Build Info ---
 `$DATToastVersion   = '$scriptVersion'
 `$DATToastBuildTime = '$buildTimestamp'
@@ -20393,16 +20422,16 @@ $statusBannerRowDef$statusStripRowDef                <RowDefinition Height="Auto
             </Grid.RowDefinitions>
 $statusBannerMarkup$statusStripMarkup            <!-- Icon + text -->
             <StackPanel Grid.Row="$statusBodyRow" HorizontalAlignment="Center" Margin="24,28,24,16">
-                <Border Width="68" Height="68" CornerRadius="34" Background="`$tpStatusIconBackground"
+                <Border x:Name="bdStatusIcon" Width="68" Height="68" CornerRadius="34" Background="`$tpStatusIconBackground"
                         HorizontalAlignment="Center" Margin="0,0,0,16">
-                    <TextBlock Text="$statusIcon" FontFamily="Segoe MDL2 Assets" FontSize="34"
+                    <TextBlock x:Name="txtStatusIcon" Text="$statusIcon" FontFamily="Segoe MDL2 Assets" FontSize="34"
                                Foreground="`$tpStatusIcon"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
                 <TextBlock Text="$heading" FontSize="18" FontWeight="Bold"
                            Foreground="`$tpTextPrimary" HorizontalAlignment="Center"
                            TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="`$tpTextSecondary"
+                <TextBlock x:Name="txtStatusBody" TextWrapping="Wrap" FontSize="13" Foreground="`$tpTextSecondary"
                            HorizontalAlignment="Center" TextAlignment="Center"
                            LineHeight="20" Text="$bodyXamlSafe"/>
             </StackPanel>
@@ -20433,6 +20462,55 @@ $statusBannerMarkup$statusStripMarkup            <!-- Icon + text -->
     </Border>
 </Window>
 "@
+        if ($UpdateType -eq 'BIOSACPower') {
+            # Close, with Continue beside it. Continue stays hidden unless the install script is waiting
+            # for the charger (-WaitSeconds), and is then off until Windows reports AC power.
+            $continueTextXamlSafe = $dismissButtonText -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' -replace '"','&quot;'
+            $statusCloseButton = @"
+            <!-- Close / Continue Buttons -->
+            <StackPanel Grid.Row="$statusButtonRow" Orientation="Horizontal" HorizontalAlignment="Center" Margin="24,0,24,20">
+                <Button x:Name="btnClose" Content="$actionButtonText"
+                        Height="40" Width="160" FontSize="14" FontWeight="SemiBold"
+                        Foreground="`$tpSecondaryButtonText" Cursor="Hand" BorderThickness="0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" CornerRadius="8" Background="`$tpSecondaryButton" Padding="16,8"
+                                    BorderBrush="`$tpSecondaryButtonBorder" BorderThickness="1">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="`$tpSecondaryButtonHover"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+                <Button x:Name="btnContinue" Content="$continueTextXamlSafe" Visibility="Collapsed" IsEnabled="False"
+                        Height="40" Width="160" Margin="12,0,0,0" FontSize="14" FontWeight="SemiBold"
+                        Foreground="`$tpPrimaryButtonText" Cursor="Hand" BorderThickness="0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" CornerRadius="8" Background="`$tpPrimaryButton" Padding="16,8">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="`$tpPrimaryButtonHover"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
+"@
+        }
         $statusEventBlock = @'
 
 try {
@@ -20461,10 +20539,12 @@ try {
     })
 
     $window.FindName('btnClose').Add_Click({
+        # The connect-power notice reports this answer to the install script; other notices ignore it
+        $window.Tag = 'Close'
         Write-ToastDisplayState -State 'Closed' -Detail 'user clicked the close button'
         $window.Close()
     })
-
+__ACPOWER_WAIT_BLOCK__
     # Critical / alarm mode (e.g. final deferral notice) -- play an audible alert so the
     # user notices the toast even when Focus Assist / Do Not Disturb has been overridden.
     # The sound is opt-in via the Critical Notification "Play audible alarm sound" sub-toggle.
@@ -20491,11 +20571,111 @@ try {
     }
     Write-ToastLog "Stack trace: $($_.ScriptStackTrace)" 'ERROR'
     Write-ToastDisplayState -State 'Failed' -Detail "display error: $($_.Exception.Message)"
+__ACPOWER_FAILED_BLOCK__
     try { Stop-Transcript } catch {}
     exit 1
 }
 try { Stop-Transcript } catch {}
 '@
+        # Connect-power notice: the wait for the charger, and the answer the install script reads
+        # (Get-DATACPowerFunctions). Every other status toast gets neither.
+        $acPowerWaitBlock = ''
+        $acPowerFailedBlock = ''
+        if ($UpdateType -eq 'BIOSACPower') {
+            $acPowerWaitBlock = @'
+
+    # --- Connect-power wait ---
+    # Run by the install script with -WaitSeconds while it waits for the charger. Continue turns on
+    # when Windows reports AC power -- checked every second, the same reading the install script
+    # takes again before it flashes -- and the answer is written for the install script: Continue,
+    # Close, or Timeout when nothing is chosen in time. Without -WaitSeconds this is a notice with
+    # Close only and nothing is written.
+    $acWaitMode = $WaitSeconds -gt 0
+    if ($acWaitMode) {
+        $acResultPath = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt'
+        $acWaitBody = '__AC_WAIT_BODY__'
+        $btnContinue = $window.FindName('btnContinue')
+        $txtStatusIcon = $window.FindName('txtStatusIcon')
+        $bdStatusIcon = $window.FindName('bdStatusIcon')
+        $acBrushes = New-Object System.Windows.Media.BrushConverter
+        $acState = @{ OnAC = $false; Deadline = (Get-Date).AddSeconds($WaitSeconds) }
+        try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop } catch { Write-ToastLog "[ACPower] System.Windows.Forms not loaded: $($_.Exception.Message)" 'WARN' }
+        # Windows' AC line status; Win32_Battery (2 = on AC, 6-9 = charging) only when Windows reports it unknown
+        $testACPower = {
+            $line = 'Unknown'
+            try { $line = [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus } catch { }
+            if ($line -eq 'Online') { return $true }
+            if ($line -eq 'Offline') { return $false }
+            return [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -in @(2, 6, 7, 8, 9) })
+        }
+        $showACPowerState = {
+            param ([bool]$OnAC)
+            $acState.OnAC = $OnAC
+            $btnContinue.IsEnabled = $OnAC
+            if ($OnAC) {
+                $txtStatusIcon.Text = [string][char]0xE930   # CompletedSolid
+                $txtStatusIcon.Foreground = $acBrushes.ConvertFromString($tp['SuccessIcon'])
+                $bdStatusIcon.Background = $acBrushes.ConvertFromString($tp['SuccessIconBackground'])
+            } else {
+                $txtStatusIcon.Text = [string][char]0xE83E   # BatteryCharging9
+                $txtStatusIcon.Foreground = $acBrushes.ConvertFromString($tpStatusIcon)
+                $bdStatusIcon.Background = $acBrushes.ConvertFromString($tpStatusIconBackground)
+            }
+        }
+
+        $window.Tag = 'Pending'
+        $btnContinue.Visibility = 'Visible'
+        if (-not [string]::IsNullOrEmpty($acWaitBody)) { $window.FindName('txtStatusBody').Text = $acWaitBody }
+        & $showACPowerState -OnAC (& $testACPower)
+        Write-ToastLog "[ACPower] Waiting up to $WaitSeconds second(s) for AC power -- connected now: $($acState.OnAC)"
+
+        $btnContinue.Add_Click({
+            $window.Tag = 'Continue'
+            Write-ToastDisplayState -State 'Closed' -Detail 'user clicked Continue'
+            $window.Close()
+        })
+        # Written however the window closes, so the install script always gets an answer. 'Pending'
+        # means it closed without one (the process was ended), which the install script never takes
+        # as Continue.
+        $window.Add_Closing({
+            try { $acTimer.Stop() } catch { }
+            try {
+                $acResultDir = Split-Path $acResultPath -Parent
+                if (-not (Test-Path $acResultDir)) { New-Item -Path $acResultDir -ItemType Directory -Force | Out-Null }
+                "$($window.Tag)" | Out-File -FilePath $acResultPath -Encoding UTF8 -Force
+                Write-ToastLog "[ACPower] Answer written: $($window.Tag) -> $acResultPath"
+            } catch {
+                Write-ToastLog "[ACPower] Failed to write the answer: $($_.Exception.Message)" 'ERROR'
+            }
+        })
+        $acTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $acTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $acTimer.Add_Tick({
+            if ((Get-Date) -ge $acState.Deadline) {
+                Write-ToastLog "[ACPower] No answer within $WaitSeconds second(s) -- closing"
+                try { $acTimer.Stop() } catch { }
+                $window.Tag = 'Timeout'
+                $window.Close()
+                return
+            }
+            $onAC = & $testACPower
+            if ($onAC -ne $acState.OnAC) {
+                Write-ToastLog "[ACPower] AC power $(if ($onAC) { 'connected -- Continue enabled' } else { 'disconnected -- Continue disabled' })"
+                & $showACPowerState -OnAC $onAC
+            }
+        })
+        $acTimer.Start()
+    }
+'@
+            $acPowerWaitBlock = $acPowerWaitBlock.Replace('__AC_WAIT_BODY__', $acWaitBodyLiteral)
+            $acPowerFailedBlock = @'
+    # Connect-power wait: answer so the install script does not wait for nothing
+    if ($WaitSeconds -gt 0) {
+        try { 'Failed' | Out-File -FilePath (Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt') -Encoding UTF8 -Force } catch { }
+    }
+'@
+        }
+        $statusEventBlock = $statusEventBlock.Replace('__ACPOWER_WAIT_BLOCK__', $acPowerWaitBlock).Replace('__ACPOWER_FAILED_BLOCK__', $acPowerFailedBlock)
         # Inject the closing here-string terminator for the generated script's XAML block.
         # $statusCloseButton is an expandable here-string, so it cannot carry the terminator
         # itself; emit it here on its own line so the generated here-string is properly closed.
@@ -21100,6 +21280,175 @@ $setupAccount
 # Optional (Toast Behaviour > Show installation progress). The SYSTEM install script cannot draw
 # on the user's desktop, so it publishes progress to a status file and Show-ProgressToast.ps1,
 # started in the user's session, renders it. See Get-DATInstallProgressFunctions.
+
+function Get-DATACPowerFunctions {
+    <#
+    .SYNOPSIS
+        The AC power functions embedded in a generated BIOS install script (and the BIOS toast test
+        script), between the "AC Power" markers: Get-DATACPowerState, Confirm-DATACPower and
+        Request-DATACPowerContinue.
+    .DESCRIPTION
+        Dell, HP and Lenovo flash tools refuse to run on battery, so the install checks first. On
+        battery, Request-DATACPowerContinue shows the connect-power notification with a Continue
+        button that turns on once the charger is connected, and waits up to WaitSeconds for the
+        user. Continue, with AC power confirmed again here, lets the flash go ahead; anything else
+        defers the update with exit 1618 as before. With notifications off for the package it is a
+        stub that asks nobody, so the update is deferred straight away.
+
+        None of these functions exits the script: the caller writes the deferral status and exits,
+        so the toast test script can run the same code.
+    #>
+    [CmdletBinding()]
+    param (
+        [switch]$PromptEnabled,
+        [ValidateRange(60, 1800)][int]$WaitSeconds = 600
+    )
+    $functions = @'
+
+# --- AC Power ---
+function Get-DATACPowerLineStatus {
+    # Windows' AC line status (GetSystemPowerStatus): Online, Offline or Unknown
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        return [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
+    } catch {
+        return 'Unknown'
+    }
+}
+
+function Get-DATACPowerState {
+    # Whether the device is on mains power. Windows' AC line status decides -- the reading behind the
+    # taskbar battery icon, which the connect-power notification also uses to turn Continue on.
+    # Win32_Battery's BatteryStatus is used only when Windows reports the line status as unknown:
+    # 2 = on AC, 6-9 = charging, which needs AC too. A device with no battery is treated as a desktop.
+    $state = [pscustomobject]@{ HasBattery = $false; OnAC = $true; Detail = 'no battery found' }
+    $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue)
+    if ($batteries.Count -eq 0) { return $state }
+    $state.HasBattery = $true
+    $line = Get-DATACPowerLineStatus
+    $state.OnAC = if ($line -eq 'Online') { $true } elseif ($line -eq 'Offline') { $false } else {
+        [bool]($batteries | Where-Object { $_.BatteryStatus -in @(2, 6, 7, 8, 9) })
+    }
+    $state.Detail = "AC line status: $line, BatteryStatus: $(@($batteries | ForEach-Object { $_.BatteryStatus }) -join ',')"
+    return $state
+}
+
+function Confirm-DATACPower {
+    # The AC power check before a flash tool that will not run on battery. Returns $true to flash (on
+    # mains power, no battery, or the check itself failed, as before) and $false to defer the update.
+    # On battery the user is asked to connect power first (Request-DATACPowerContinue).
+    param ([Parameter(Mandatory)][string]$Vendor)
+    try {
+        $acPower = Get-DATACPowerState
+    } catch {
+        Write-CMTraceLog "WARNING: Could not check AC power status -- $($_.Exception.Message). Proceeding with flash." -Severity 2
+        return $true
+    }
+    if (-not $acPower.HasBattery) {
+        Write-CMTraceLog "No battery detected -- assuming desktop, skipping AC power check"
+        return $true
+    }
+    if ($acPower.OnAC) {
+        Write-CMTraceLog "AC power confirmed ($($acPower.Detail))"
+        return $true
+    }
+    Write-CMTraceLog "AC power adapter not detected ($($acPower.Detail)). $Vendor BIOS updates require AC power." -Severity 2
+    $continue = $false
+    try {
+        $continue = Request-DATACPowerContinue -ToastScript (Join-Path $ScriptDir 'Show-StatusToast-BIOSACPower.ps1')
+    } catch {
+        Write-CMTraceLog "[ACPower] The connect-power prompt failed: $($_.Exception.Message)" -Severity 2
+    }
+    if ($continue) { return $true }
+    Write-CMTraceLog "AC power not connected -- the $Vendor BIOS update will retry on next Intune cycle." -Severity 2
+    return $false
+}
+'@
+    if ($PromptEnabled) {
+        $functions += @'
+
+function Request-DATACPowerContinue {
+    # Shows the connect-power notification with a Continue button and waits for the user's answer.
+    # The notification runs in the user's session and turns Continue on once Windows reports AC
+    # power; this script then reads the power state itself before going on. Returns $true only for
+    # Continue with AC power confirmed here. Anything else -- Close, no answer in time, not shown (no
+    # user, Focus Assist / Do Not Disturb, Autopilot), or closed without an answer -- returns $false.
+    param ([Parameter(Mandatory)][string]$ToastScript)
+    $waitSeconds = __WAIT_SECONDS__
+    $resultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt'
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+
+    # The progress notification would sit over the prompt: it is closed, and shown again on Continue
+    $progressWasShown = ($null -ne $script:DATProgress) -and -not $script:DATProgress.Completed
+    Complete-DATInstallProgress -Outcome Failed
+
+    # The notification closes itself after $waitSeconds; the task limit is only a backstop
+    Show-DATStatusToast -ToastScript $ToastScript -ToastArguments "-WaitSeconds $waitSeconds" -TimeLimitMinutes ([int][math]::Ceiling($waitSeconds / 60) + 3)
+    if ($script:DATLastStatusToastOutcome -ne 'Shown') {
+        Write-CMTraceLog "[ACPower] Connect-power notification not shown ($($script:DATLastStatusToastOutcome))" -Severity 2
+        return $false
+    }
+    Write-CMTraceLog "[ACPower] Waiting up to $waitSeconds second(s) for the user to connect power and select Continue"
+
+    # Polled every 2 seconds, a minute past the notification's own timer. Every 10 seconds the
+    # notification's process is looked for, so one that ended without answering is not waited for.
+    $toastLeaf = Split-Path $ToastScript -Leaf
+    $answer = ''
+    $waited = 0
+    $maxPolls = [int](($waitSeconds + 60) / 2)
+    for ($poll = 1; $poll -le $maxPolls; $poll++) {
+        Start-Sleep -Seconds 2
+        $waited = $poll * 2
+        if (Test-Path -LiteralPath $resultFile) {
+            try { $answer = ([string](Get-Content -LiteralPath $resultFile -Raw -ErrorAction Stop)).Trim() } catch { }
+            if ($answer) { break }
+        }
+        if ($poll % 5 -eq 0) {
+            $toastRunning = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($toastLeaf) }).Count -gt 0
+            if (-not $toastRunning -and -not (Test-Path -LiteralPath $resultFile)) { $answer = 'Gone'; break }
+        }
+    }
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+
+    switch ($answer) {
+        'Continue' {
+            $acNow = Get-DATACPowerState
+            if ($acNow.OnAC) {
+                Write-CMTraceLog "[ACPower] The user connected power and selected Continue after ${waited}s -- AC power confirmed ($($acNow.Detail))"
+                if ($progressWasShown) {
+                    Stop-DATInstallProgress
+                    Start-DATInstallProgress -ToastScript (Join-Path $ScriptDir 'Show-ProgressToast.ps1')
+                    Set-DATInstallProgress -Step 3
+                }
+                return $true
+            }
+            Write-CMTraceLog "[ACPower] The user selected Continue, but AC power is not connected now ($($acNow.Detail))" -Severity 2
+        }
+        'Close'   { Write-CMTraceLog "[ACPower] The user closed the connect-power notification after ${waited}s" -Severity 2 }
+        'Timeout' { Write-CMTraceLog "[ACPower] No answer within $waitSeconds second(s) -- the notification closed itself" -Severity 2 }
+        'Gone'    { Write-CMTraceLog "[ACPower] The connect-power notification closed without an answer after ${waited}s" -Severity 2 }
+        default   { Write-CMTraceLog "[ACPower] No usable answer from the connect-power notification after ${waited}s$(if ($answer) { " ('$answer')" })" -Severity 2 }
+    }
+    return $false
+}
+'@
+        $functions = $functions.Replace('__WAIT_SECONDS__', [string]$WaitSeconds)
+    } else {
+        $functions += @'
+
+function Request-DATACPowerContinue {
+    # Notifications are off for this package: nobody is asked, and the update is deferred as before
+    param ([string]$ToastScript)
+    Write-CMTraceLog "[ACPower] Notifications are off for this package -- the user is not asked to connect power" -Severity 2
+    return $false
+}
+'@
+    }
+    # A here-string ends without its last line break, so the end marker starts its own line here:
+    # Get-DATToastTestScriptParts finds the block by markers at the start of a line
+    return ($functions + "`n# --- End AC Power ---`n")
+}
 
 function Get-DATInstallProgressFunctions {
     <#
@@ -22340,7 +22689,9 @@ function New-DATIntuneInstallScript {
         $statusToastFunction = @'
 
 function Show-DATStatusToast {
-    param ([string]$ToastScript)
+    # ToastArguments are passed to the toast script (the connect-power notice takes -WaitSeconds);
+    # TimeLimitMinutes is the task's last-resort stop, so it must outlast a toast that waits.
+    param ([string]$ToastScript, [string]$ToastArguments = '', [ValidateRange(1, 60)][int]$TimeLimitMinutes = 2)
     # The outcome is published in $script:DATLastStatusToastOutcome rather than returned, so a
     # bare call in the template does not leak a value onto the script's output stream. Callers
     # (the BIOS restart path) use it to state in the log whether the user was actually told.
@@ -22404,11 +22755,12 @@ function Show-DATStatusToast {
     try {
         $taskName = 'User Toast Notification'
         $taskFolder = '\Driver Automation Tool'
-        $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$ToastScript`""
+        $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$ToastScript`""
+        if (-not [string]::IsNullOrWhiteSpace($ToastArguments)) { $taskArgument += " $ToastArguments" }
+        $taskAction = New-ScheduledTaskAction -Execute $ps64 -Argument $taskArgument
         $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
         $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes $TimeLimitMinutes)
         Write-CMTraceLog "[StatusToast] Registering task '$taskFolder\$taskName' -- Execute: $ps64"
         Write-CMTraceLog "[StatusToast] Toast script: $ToastScript"
         Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -22527,10 +22879,11 @@ function Show-DATStatusToast {
     Show-DATStatusToast -ToastScript `$issuesScript
 "@
         }
-        # Shown (BIOS only) when an update is deferred because the device is on battery.
-        # Unlike the generic issues toast, this gives the user an actionable, self-remediable
-        # message (connect AC power). Injected inline at the AC-power exit points so it fires
-        # even though those paths use 'exit 1618' rather than throwing into the catch block.
+        # Shown (BIOS only) when a flash tool has already refused to run on battery (Dell exit
+        # code 10, Fujitsu DskFlash): the connect-power notice with Close only. Injected inline at
+        # those exit points so it fires even though they use 'exit 1618' rather than throwing into
+        # the catch block. The checks before a Dell, HP or Lenovo flash ask the user to connect
+        # power and wait instead (Confirm-DATACPower, Get-DATACPowerFunctions).
         $statusToastACPowerBlock = if ($UpdateType -eq 'BIOS') {
             @"
 
@@ -22594,6 +22947,8 @@ function Show-DATStatusToast {
     $scriptContent = $scriptContent.Replace('{{TOAST_FUNCTIONS}}', $toastFunctions)
     $scriptContent = $scriptContent.Replace('{{PROGRESS_FUNCTIONS}}', (Get-DATInstallProgressFunctions -UpdateType $UpdateType -Enabled:$progressEnabled))
     $scriptContent = $scriptContent.Replace('{{PROVISIONING_FUNCTIONS}}', (Get-DATAutopilotProvisioningFunctions -Enabled:$SilentDuringAutopilot))
+    # BIOS only (Install-Drivers.ps1 has no such token): the AC power check and connect-power prompt
+    $scriptContent = $scriptContent.Replace('{{ACPOWER_FUNCTIONS}}', (Get-DATACPowerFunctions -PromptEnabled:(-not $DisableToast)))
     $scriptContent = $scriptContent.Replace('{{TOAST_BLOCK}}', $toastBlock)
     $scriptContent = $scriptContent.Replace('{{STATUS_TOAST_BLOCK}}', $statusToastBlock)
     $scriptContent = $scriptContent.Replace('{{STATUS_TOAST_ERROR_BLOCK}}', $statusToastErrorBlock)
@@ -25162,6 +25517,8 @@ function New-DATPackageScriptSet {
         [string]$CustomBIOSACPowerTitle,
         [string]$CustomBIOSACPowerBody,
         [string]$CustomBIOSACPowerActionButton,
+        # Continue button of the connect-power notice
+        [string]$CustomBIOSACPowerDismissButton,
         [string]$CustomBIOSFinalNoticeTitle,
         [string]$CustomBIOSFinalNoticeBody,
         [string]$CustomBIOSFinalNoticeActionButton,
@@ -25314,15 +25671,18 @@ function New-DATPackageScriptSet {
             New-DATIntuneToastScript -OutputPath $biosIssuesToastPath -UpdateType 'BIOSIssues' @biosIssuesParams
             Write-DATLogEntry -Value "[$TargetPlatform Pipeline] BIOS issues toast script created: $biosIssuesToastPath" -Severity 1 -UpdateUI
 
-            # AC-power-required toast: shown when a BIOS update is deferred because the
-            # device is running on battery. Reuses the BIOS Issues warning styling but
-            # carries an actionable, self-remediable message (connect AC power).
+            # AC-power-required toast: shown when the device is on battery before a BIOS flash.
+            # Before a Dell, HP or Lenovo flash the install waits with it, and its Continue button
+            # turns on once the charger is connected; after a flash tool has refused to run on
+            # battery it is a notice with Close only. Only custom texts are passed: the default
+            # wording differs between the two (see New-DATIntuneToastScript).
             $biosACPowerToastPath = Join-Path $stagingDir "Show-StatusToast-BIOSACPower.ps1"
             $biosACPowerParams = @{} + $statusToastParams
-            $biosACPowerParams['CustomToastTitle'] = if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $CustomBIOSACPowerTitle } else { 'BIOS Update Paused - Connect Power' }
-            $biosACPowerParams['CustomToastBody']  = if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $CustomBIOSACPowerBody } else { 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Please plug in your charger - the update will continue automatically the next time it runs.' }
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $biosACPowerParams['CustomToastTitle'] = $CustomBIOSACPowerTitle }
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $biosACPowerParams['CustomToastBody'] = $CustomBIOSACPowerBody }
             if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerActionButton)) { $biosACPowerParams['CustomActionButton'] = $CustomBIOSACPowerActionButton }
-            New-DATIntuneToastScript -OutputPath $biosACPowerToastPath -UpdateType 'BIOSIssues' @biosACPowerParams
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerDismissButton)) { $biosACPowerParams['CustomDismissButton'] = $CustomBIOSACPowerDismissButton }
+            New-DATIntuneToastScript -OutputPath $biosACPowerToastPath -UpdateType 'BIOSACPower' @biosACPowerParams
             Write-DATLogEntry -Value "[$TargetPlatform Pipeline] BIOS AC-power toast script created: $biosACPowerToastPath" -Severity 1 -UpdateUI
 
             # Final deferral notice: shown (bypassing Focus Assist via alarm mode) on the
@@ -25375,7 +25735,7 @@ function ConvertFrom-DATCustomToastTextsJson {
     if ($UpdateType -eq 'BIOS') {
         $map['Toast_BIOSSuccess']     = @{ Title = 'CustomBIOSSuccessTitle'; Body = 'CustomBIOSSuccessBody'; ActionButton = 'CustomBIOSSuccessActionButton'; DismissButton = 'CustomBIOSSuccessDismissButton' }
         $map['Toast_BIOSIssues']      = @{ Title = 'CustomBIOSIssuesTitle'; Body = 'CustomBIOSIssuesBody'; ActionButton = 'CustomBIOSIssuesActionButton' }
-        $map['Toast_BIOSACPower']     = @{ Title = 'CustomBIOSACPowerTitle'; Body = 'CustomBIOSACPowerBody'; ActionButton = 'CustomBIOSACPowerActionButton' }
+        $map['Toast_BIOSACPower']     = @{ Title = 'CustomBIOSACPowerTitle'; Body = 'CustomBIOSACPowerBody'; ActionButton = 'CustomBIOSACPowerActionButton'; DismissButton = 'CustomBIOSACPowerDismissButton' }
         $map['Toast_BIOSFinalNotice'] = @{ Title = 'CustomBIOSFinalNoticeTitle'; Body = 'CustomBIOSFinalNoticeBody'; ActionButton = 'CustomBIOSFinalNoticeActionButton' }
     } else {
         $map['Toast_Success'] = @{ Title = 'CustomSuccessTitle'; Body = 'CustomSuccessBody'; ActionButton = 'CustomSuccessActionButton' }
@@ -25411,7 +25771,7 @@ function Get-DATToastTestScriptParts {
         [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers',
         [switch]$DisableToast
     )
-    $parts = @{ ToastGate = ''; ToastFunctions = ''; FocusAssistBlock = '' }
+    $parts = @{ ToastGate = ''; ToastFunctions = ''; FocusAssistBlock = ''; ACPowerFunctions = '' }
 
     if (-not $DisableToast) {
         $gateMatch = [regex]::Match($InstallScriptContent, '(?ms)^[ \t]*# --- Toast Notification Gate ---.*?# --- End Toast Notification Gate ---')
@@ -25433,6 +25793,10 @@ function Get-DATToastTestScriptParts {
         $focusMatch = [regex]::Match($InstallScriptContent, '(?ms)^[ \t]*# -- Focus Assist / DND Check Before Restart --.*?(?=^[ \t]*if \(\$focusAssistBlocking\) \{)')
         if (-not $focusMatch.Success) { throw 'The restart Focus Assist check was not found in the generated BIOS install script' }
         $parts.FocusAssistBlock = $focusMatch.Value
+        # The AC power check and connect-power prompt, run for real by the test (they never exit)
+        $acMatch = [regex]::Match($InstallScriptContent, '(?ms)^# --- AC Power ---.*?^# --- End AC Power ---')
+        if (-not $acMatch.Success) { throw 'The AC power functions were not found in the generated BIOS install script' }
+        $parts.ACPowerFunctions = $acMatch.Value
     }
     return $parts
 }
@@ -25498,6 +25862,7 @@ function New-DATToastTestScript {
     $silentDuringAutopilot = if ($setParams.ContainsKey('SilentDuringAutopilot')) { [bool]$setParams['SilentDuringAutopilot'] } else { Get-DATBuildSilentDuringAutopilot }
     $content = $content.Replace('{{SILENT_DURING_AUTOPILOT}}', $(if ($silentDuringAutopilot) { '$true' } else { '$false' }))
     $content = $content.Replace('{{FOCUS_ASSIST_BLOCK}}', $parts.FocusAssistBlock)
+    $content = $content.Replace('{{ACPOWER_FUNCTIONS}}', $parts.ACPowerFunctions)
     $content = $content.Replace('{{UPDATE_TYPE}}', $UpdateType)
     $content = $content.Replace('{{SIMULATED_OUTCOME}}', $SimulatedOutcome)
     $content = $content.Replace('{{TARGET_PLATFORM}}', $TargetPlatform)
@@ -25941,6 +26306,7 @@ function Invoke-DATIntunePackageCreation {
         [string]$CustomBIOSACPowerTitle,
         [string]$CustomBIOSACPowerBody,
         [string]$CustomBIOSACPowerActionButton,
+        [string]$CustomBIOSACPowerDismissButton,
         [string]$CustomBIOSFinalNoticeTitle,
         [string]$CustomBIOSFinalNoticeBody,
         [string]$CustomBIOSFinalNoticeActionButton,

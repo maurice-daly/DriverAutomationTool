@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.5" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.6" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -2595,7 +2595,7 @@
                                     </StackPanel>
                                     <Button x:Name="btn_Build" Grid.Column="2"
                                             Style="{StaticResource RoundedButton}"
-                                            IsEnabled="False" Height="36">
+                                            IsEnabled="False" Height="36" ToolTipService.ShowOnDisabled="True">
                                         <TextBlock><Run Text="&#xE768;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Build Package"/></TextBlock>
                                     </Button>
                                     <Button x:Name="btn_Schedule" Grid.Column="3"
@@ -3230,7 +3230,7 @@
                                             <StackPanel x:Name="panel_BPQueue" Margin="0,0,0,16"/>
                                             <TextBlock Text="Completed" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
                                             <StackPanel x:Name="panel_BPCompleted" Margin="0,0,0,16"/>
-                                            <TextBlock Text="Security checks for this build" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                            <TextBlock x:Name="txt_BPRulesTitle" Text="Security checks for this build" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
                                             <StackPanel x:Name="panel_BPRules"/>
                                         </StackPanel>
                                     </ScrollViewer>
@@ -6175,8 +6175,14 @@
 
                                             <!-- Button Text Customization -->
                                             <StackPanel x:Name="panel_ToastButtonText" Margin="0,12,0,0">
-                                                <TextBlock Text="Button Text" FontSize="11" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
+                                                <StackPanel x:Name="zone_ACPowerContinue" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                    <TextBlock Text="Button Text" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center"/>
+                                                    <Border x:Name="pill_ACPowerContinue" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                            ToolTip="The BIOS AC Power notification now has a Continue button. Choose BIOS AC Power under Preview Type to see it and set its text.">
+                                                        <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                    </Border>
+                                                </StackPanel>
                                                 <Grid Margin="0,0,0,6">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>
@@ -6194,6 +6200,11 @@
                                                         <TextBox x:Name="txt_CustomDismissBtn" Style="{StaticResource RoundedTextBox}" Height="34"/>
                                                     </StackPanel>
                                                 </Grid>
+                                                <!-- BIOS AC Power only: what the Continue button does -->
+                                                <StackPanel x:Name="panel_ToastACPowerNote" Visibility="Collapsed" Margin="0,4,0,0">
+                                                    <TextBlock Text="On battery, this notification appears before a Dell, HP or Lenovo BIOS update, and the install waits up to 10 minutes. Continue turns on once the charger is connected and installs the update straight away. Close, or no answer, leaves the update to try again the next time it runs, as before. Rebuild BIOS packages for this to apply."
+                                                               FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" LineHeight="16"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>
@@ -9910,7 +9921,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.5" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.6" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
