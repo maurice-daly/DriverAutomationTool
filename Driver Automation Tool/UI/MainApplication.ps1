@@ -14496,6 +14496,14 @@ $btn_Build.Add_Click({
         Write-DATActivityLog "User acknowledged low disk space warning (required ~$pfRequiredGB GB; low: $(($pfLowSpaceDrives | ForEach-Object { "$($_.Root) $($_.FreeGB)GB" }) -join ', '))" -Level Warn
     }
 
+    # One-time check for older package versions earlier builds left assigned next to the newest
+    # (they reinstall over each other). It never blocks the build.
+    if ($buildPlatform -eq 'Intune') {
+        try { Show-DATSupersededAssignmentPromptIfDue } catch {
+            Write-DATActivityLog "Superseded assignment check failed: $($_.Exception.Message)" -Level Warn
+        }
+    }
+
     $btn_Build.IsEnabled = $false
     $btn_Abort.IsEnabled = $true
     # The bottom bar shows only the Running pill during a build; the panel above and the Build
@@ -21904,7 +21912,7 @@ $script:HPCMSLDirectInstallFunction = @'
 function Install-HPCMSLFromGallery {
     $allUsersPath = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'
     $scriptPublishers = @('HP Inc*')
-    $binaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', '.NET')
+    $binaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', 'Microsoft Windows Hardware Compatibility Publisher', '.NET')
     $signedExtensions = @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $queue = [System.Collections.Queue]::new()
@@ -24340,6 +24348,82 @@ function Show-DATRestartDeadlinePromptIfDue {
     $level = if ($keepOn) { 'Info' } else { 'Warn' }
     Write-DATActivityLog "BIOS restart deadline: $(if ($keepOn) { "On ($hours hour(s))" } else { 'Off' }) -- one-time question for automatic restart being off ($how)" -Level $level
     Update-DATBIOSToastPreviewForDeadline
+}
+function Show-DATSupersededAssignmentPromptIfDue {
+    # Run once, on the first Intune build after this release. Builds before it assigned each new
+    # driver or BIOS app without taking that audience off the older version of the same package,
+    # so retention kept the older version (as intended) but left it deployed. A device in both
+    # assignments installs the two versions in turn for ever. New builds unassign the older
+    # version themselves; this offers to clean up what earlier builds left behind. A finished check
+    # is recorded either way; a failed check or a closed prompt is tried again on the next build.
+    $done = (Get-ItemProperty -Path $global:RegPath -Name 'SupersededAssignmentCheckDone' -ErrorAction SilentlyContinue).SupersededAssignmentCheckDone
+    if ($done -eq 1) { return }
+
+    $found = @()
+    $statusDlg = $null
+    try {
+        $statusDlg = Show-DATProgressDialog -Title 'Checking Package Assignments' `
+            -Message 'Looking for older driver and BIOS package versions that are still assigned...' -IsModal $true
+        $found = @(Find-DATSupersededIntuneAssignments)
+    } catch {
+        Write-DATActivityLog "Superseded assignment check failed: $($_.Exception.Message) -- it runs again on the next Intune build" -Level Warn
+        return
+    } finally {
+        if ($statusDlg) { try { $statusDlg.Close() } catch { } }
+    }
+
+    if ($found.Count -eq 0) {
+        Set-DATRegistryValue -Name 'SupersededAssignmentCheckDone' -Value 1 -Type DWord
+        Write-DATActivityLog 'Superseded assignment check: no older package version shares an assignment with its newest version' -Level Info
+        return
+    }
+
+    $packageCount = @($found | Select-Object -ExpandProperty DisplayName -Unique).Count
+    $listed = @($found | Select-Object -First 8 | ForEach-Object { "  - $($_.DisplayName) v$($_.Version) (newest: v$($_.NewestVersion))" })
+    $more = if ($found.Count -gt $listed.Count) { "`n  ...and $($found.Count - $listed.Count) more" } else { '' }
+    $versionWord = if ($found.Count -ne 1) { 'versions are' } else { 'version is' }
+    $message = "Package retention kept your older package versions as intended, but $($found.Count) older $versionWord still assigned to the same groups as the newest version of the same package ($packageCount package$(if ($packageCount -ne 1) { 's' })):`n`n" +
+        ($listed -join "`n") + $more + "`n`n" +
+        "A device in both assignments installs the older and newer version in turn, over and over.`n`n" +
+        "Unassign the older versions now? Only the assignments they share with the newest version are removed: the apps are kept, and any other assignment (a pilot group, for example) stays."
+    $choice = Show-DATConfirmDialog -Title 'Older Package Versions Still Assigned' -Message $message -Type Warning `
+        -ConfirmLabel 'Unassign older versions' -CancelLabel 'Leave them assigned' -ReturnChoice
+    if ($null -eq $choice) {
+        Write-DATActivityLog "Superseded assignment prompt closed without a choice -- asked again on the next Intune build" -Level Warn
+        return
+    }
+
+    if ($choice) {
+        $removed = 0
+        $failed = 0
+        $workDlg = $null
+        try {
+            $workDlg = Show-DATProgressDialog -Title 'Unassigning Older Versions' `
+                -Message "Removing the shared assignments from $($found.Count) older package version(s)..." -IsModal $true
+            foreach ($item in $found) {
+                try {
+                    $removed += Remove-DATIntuneAppAssignmentTargets -AppId $item.AppId -TargetKeys @($item.TargetKeys)
+                    Write-DATActivityLog "Unassigned older version $($item.DisplayName) v$($item.Version) (newest: v$($item.NewestVersion))" -Level Info
+                } catch {
+                    $failed++
+                    Write-DATActivityLog "Could not unassign $($item.DisplayName) v$($item.Version): $($_.Exception.Message)" -Level Warn
+                }
+            }
+        } finally {
+            if ($workDlg) { try { $workDlg.Close() } catch { } }
+        }
+        if ($failed -gt 0) {
+            # Ask again next time for the ones that are left
+            Show-DATInfoDialog -Title 'Older Versions Partly Unassigned' -Type Warning `
+                -Message "Removed $removed assignment(s), but $failed older version(s) could not be unassigned. Check the activity log; you are asked again on the next Intune build."
+            return
+        }
+        Show-DATInfoDialog -Title 'Older Versions Unassigned' -Type Success `
+            -Message "Removed $removed assignment(s) from $($found.Count) older package version(s). Only the newest version of each package is now assigned to those groups."
+    } else {
+        Write-DATActivityLog "Superseded assignment check: $($found.Count) older version(s) left assigned at the user's choice -- not asked again" -Level Warn
+    }
+    Set-DATRegistryValue -Name 'SupersededAssignmentCheckDone' -Value 1 -Type DWord
 }
 function Set-DATBIOSRestartDeadlineRowState {
     $on = ($chk_BIOSRestartDeadline.IsChecked -eq $true)
@@ -35349,7 +35433,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.6"
+$script:versionString = "v10.5.7"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -36908,17 +36992,17 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.6.0'
+$script:WhatsNewReleaseVersion = '10.5.7.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
-$script:WhatsNewReleaseHasNoUIFeatures = $false
+$script:WhatsNewReleaseHasNoUIFeatures = $true
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'BIOS AC Power'; Text = 'Before a Dell, HP or Lenovo BIOS update on a laptop running on battery, the connect-power notification now has a Continue button. It turns on once the charger is connected, and Continue installs the update straight away instead of leaving it for the next time the update runs. The install waits up to 10 minutes for an answer; Close, or no answer, leaves the update to try again later, as before. The check now uses the Windows AC power status, the same reading as the taskbar battery icon, so a battery that is charging no longer counts as unplugged. The button text is the Continue Button field under Toast Notifications > Custom Toast Text (BIOS AC Power). A custom message saved for this notification is shown as written, so check it still reads well with Continue. Rebuild BIOS packages for it to apply.' }
-    [pscustomobject]@{ Category = 'Model Selection'; Text = 'The window could freeze, with Abort and the model search not responding, when Build was clicked while the last build was still finishing, for example during a Defender scan. Build now stays unavailable until the earlier build has stopped, and its tooltip says why.' }
-    [pscustomobject]@{ Category = 'Abort'; Text = 'Abort now also stops the programs a build started, such as Defender scans, 7-Zip and other extractors, AzCopy uploads and the HP helper scripts, so the build stops instead of waiting for them. Other programs the tool opened, such as a log viewer, keep running.' }
-    [pscustomobject]@{ Category = 'Model Search'; Text = 'Searching for a model no longer hides every model after the grid is sorted by a column or the models are reloaded.' }
-    [pscustomobject]@{ Category = 'Build Progress'; Text = 'The Defender scan and CVE check steps are shown only when those checks are on. A check that is turned off no longer appears as a step marked "Off for this build", and the "Security checks for this build" section lists only the checks that are on, or is hidden when both are off.' }
+    [pscustomobject]@{ Category = 'Intune Install Loop'; Text = 'When an updated driver package was deployed, the older version stayed assigned to the same devices, and each one kept reinstalling over the other. A build that deploys a new driver or BIOS package now removes the older versions from the groups the new one is deployed to. The older packages are kept, and their other assignments, such as a pilot group, are not changed. Assigning a package by hand does not unassign older versions.' }
+    [pscustomobject]@{ Category = 'Existing Deployments'; Text = 'Your next Intune build checks once for older package versions that are still assigned to the same groups as the newest version. If it finds any, it lists them and offers to unassign them. The build carries on whichever you choose.' }
+    [pscustomobject]@{ Category = 'Newer Package Already Installed'; Text = 'Packages built from this release on are not applicable to a device that already has a newer package for the same model, as a safety net in case an older version is still assigned. This covers Intune packages and ConfigMgr Applications. Packages you have already deployed keep their old rules until you rebuild them or use Update Requirement Script. To go back to an older driver package, roll back the newer one on the device first.' }
+    [pscustomobject]@{ Category = 'Package Retention'; Text = 'Package retention no longer removes excluded groups from the older versions it keeps, which could have deployed them to devices you had excluded.' }
+    [pscustomobject]@{ Category = 'HP Downloads'; Text = 'HP driver downloads no longer fail with an HPCMSL signature validation error on PCs where Windows reports the Microsoft Windows Hardware Compatibility Publisher as the signer of a file in HP''s module.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

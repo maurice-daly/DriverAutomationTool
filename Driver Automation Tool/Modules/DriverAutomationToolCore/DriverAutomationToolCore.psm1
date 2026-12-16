@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.6.0
+     Version:       10.5.7.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.6.0"
-$global:ScriptBuildDate = "06-12-2026"
+[version]$global:ScriptRelease = "10.5.7.0"
+$global:ScriptBuildDate = "16-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -6505,7 +6505,9 @@ function New-DATConfigMgrApplication {
         [string[]]$DistributionPointGroups,
         [string[]]$DistributionPoints,
         [ValidateSet('High','Normal','Low')][string]$Priority = 'Normal',
-        [switch]$ForceUpdate
+        [switch]$ForceUpdate,
+        # Build stamp of the install script in the source folder (see Get-DATPackageStamp)
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
 
     $appName = Get-DATConfigMgrApplicationName -OEM $OEM -Model $Model -OS $OS -Architecture $Architecture `
@@ -6536,7 +6538,8 @@ function New-DATConfigMgrApplication {
     New-DATIntuneDetectionScript -OutputPath $detectionPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
         -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate | Out-Null
     New-DATIntuneRequirementScript -OutputPath $requirementPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
-        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -TargetPlatform ConfigMgr | Out-Null
+        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -TargetPlatform ConfigMgr `
+        -PackageStamp $PackageStamp | Out-Null
 
     $releaseDateStamp = ConvertTo-DATReleaseDateStamp -ReleaseDate $ReleaseDate
     $description = "$PackageType package for $OEM $Model. Baseboards/SKU: $(Format-DATBaseboardDescription -Baseboards $Baseboards). Version: $Version"
@@ -6722,9 +6725,13 @@ function Invoke-DATConfigMgrApplicationPipeline {
         $setParams['ConfigMgrApplicationName'] = Get-DATConfigMgrApplicationName -OEM $OEM -Model $Model -OS $OS `
             -Architecture $Architecture -PackageType $PackageType -NamePrefix $NamePrefix
         if (-not [string]::IsNullOrEmpty($ReleaseDate)) { $setParams['ReleaseDate'] = $ReleaseDate }
+        # One build stamp for the install script and the requirement rule (install-loop guard)
+        $packageStamp = Get-DATPackageStamp
+        $setParams['PackageStamp'] = $packageStamp
         New-DATPackageScriptSet @setParams | Out-Null
 
         $appParams = @{
+            PackageStamp = $packageStamp
             SourcePath   = $sourcePath
             OEM          = $OEM
             Model        = $Model
@@ -8616,6 +8623,19 @@ function Start-DATModelProcessing {
                                     Write-DATLogEntry -Value "[Intune] Auto-assignment filter failed: $($_.Exception.Message)" -Severity 2
                                 }
                             }
+
+                            # Older versions of this package still assigned to the same audience make
+                            # devices install the two versions in turn, for ever -- unassign them now
+                            if ($null -ne $deployReg.DeployAllDevices -and $deployReg.DeployAllDevices -eq 1) {
+                                try {
+                                    $unassigned = @(Remove-DATSupersededIntuneAssignments -AppId $intuneResult.AppId -IntuneApps $cachedIntuneApps)
+                                    if ($unassigned.Count -gt 0) {
+                                        Write-DATLogEntry -Value "[Intune] Unassigned $($unassigned.Count) older version(s) of the $oem $modelName driver package from the new version's target(s)" -Severity 1 -UpdateUI
+                                    }
+                                } catch {
+                                    Write-DATLogEntry -Value "[Intune] Could not unassign older driver package versions for $oem ${modelName}: $($_.Exception.Message)" -Severity 2
+                                }
+                            }
                         }
 
                         # Clean up staging WIM now that it has been wrapped into .intunewin
@@ -9269,6 +9289,18 @@ function Start-DATModelProcessing {
                                             Write-DATLogEntry -Value "[Intune] Auto-assignment filter applied for BIOS package: $oem $modelName ($filterMode)" -Severity 1
                                         } catch {
                                             Write-DATLogEntry -Value "[Intune] Auto-assignment filter for BIOS failed: $($_.Exception.Message)" -Severity 2
+                                        }
+                                    }
+
+                                    # Unassign older versions of this BIOS package from the same audience
+                                    if ($null -ne $deployReg.DeployAllDevices -and $deployReg.DeployAllDevices -eq 1) {
+                                        try {
+                                            $unassigned = @(Remove-DATSupersededIntuneAssignments -AppId $biosIntuneResult.AppId -IntuneApps $cachedIntuneApps)
+                                            if ($unassigned.Count -gt 0) {
+                                                Write-DATLogEntry -Value "[Intune] Unassigned $($unassigned.Count) older version(s) of the $oem $modelName BIOS package from the new version's target(s)" -Severity 1 -UpdateUI
+                                            }
+                                        } catch {
+                                            Write-DATLogEntry -Value "[Intune] Could not unassign older BIOS package versions for $oem ${modelName}: $($_.Exception.Message)" -Severity 2
                                         }
                                     }
                                 }
@@ -12241,11 +12273,13 @@ function Get-DATInstallModuleLicenseParam {
 # manifest, script module and its own assemblies. The binary list adds the Microsoft and .NET
 # runtime assemblies HP ships beside them (MSAL, the WinRT projections, ProtectedData). Several
 # assemblies carry HP's embedded signature but also match a Windows catalog, and then
-# Get-AuthenticodeSignature reports 'Microsoft Windows' instead -- so that signer is listed too.
+# Get-AuthenticodeSignature reports the catalog's signer instead. That is 'Microsoft Windows' for
+# a catalog that came with Windows, or 'Microsoft Windows Hardware Compatibility Publisher' where
+# an installed driver package ships the same assembly, so it varies by machine and both are listed.
 # The UI's direct PSGallery installer runs in a separate process and repeats these lists; a test
 # keeps the two in step.
 $script:DATHPCMSLScriptPublishers = @('HP Inc*')
-$script:DATHPCMSLBinaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', '.NET')
+$script:DATHPCMSLBinaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', 'Microsoft Windows Hardware Compatibility Publisher', '.NET')
 # Files that can carry an Authenticode signature and that PowerShell or HPCMSL load. HP.Softpaq
 # also ships an unsignable InstallAllApps.cmd, which nothing in this tool runs.
 $script:DATHPCMSLSignedExtensions = @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe')
@@ -18088,6 +18122,7 @@ function Get-DATIntuneAppScriptMetadata {
         MatchOnModelName       = $false
         ReleaseDate            = ''
         MaintenanceWindowsJson = ''
+        PackageStamp           = ''
     }
 
     # Prefer the requirement script for header/baseboard parsing when present (it always exists
@@ -18099,6 +18134,8 @@ function Get-DATIntuneAppScriptMetadata {
     if ($headerSource -match '(?m)^\s*OS:\s*(.+?)\s*$')         { $meta.OS = $Matches[1].Trim() }
     if ($headerSource -match '(?m)^\s*Version:\s*(.+?)\s*$')    { $meta.Version = $Matches[1].Trim() }
     if ($headerSource -match '(?m)^\s*UpdateType:\s*(.+?)\s*$') { $meta.UpdateType = $Matches[1].Trim() }
+    # Build stamp of the install-loop guard (requirement script only)
+    if ($RequirementScript -match '(?m)^\s*PackageStamp:\s*(\d{14})\s*$') { $meta.PackageStamp = $Matches[1] }
 
     # Baseboard/SKU values: $expectedValues = @('0CC7','0CC8')
     if ($headerSource -match "\`$expectedValues\s*=\s*@\(([^)]*)\)") {
@@ -18182,10 +18219,13 @@ function Update-DATIntuneAppRuleScript {
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
                 -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
         } else {
+            # An app built before the install-loop guard has no stamp: its creation time stands in,
+            # so the regenerated rule stops this older app reinstalling over a newer package.
+            $reqStamp = if ($meta.PackageStamp) { $meta.PackageStamp } else { Get-DATPackageStamp -From $app.createdDateTime }
             New-DATIntuneRequirementScript -OutputPath $tempScript -OEM $meta.OEM -Model $meta.Model `
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
                 -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson | Out-Null
+                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp | Out-Null
         }
         $newScriptB64 = ConvertTo-DATNoBomScriptBase64 -Path $tempScript
     } finally {
@@ -18453,10 +18493,11 @@ function Set-DATIntuneAppOSTarget {
     $tmpReq = Join-Path $env:TEMP ("DAT_Req_{0}.ps1" -f ([Guid]::NewGuid().ToString('N')))
     $tmpDet = Join-Path $env:TEMP ("DAT_Det_{0}.ps1" -f ([Guid]::NewGuid().ToString('N')))
     try {
+        $reqStamp = if ($meta.PackageStamp) { $meta.PackageStamp } else { Get-DATPackageStamp -From $app.createdDateTime }
         New-DATIntuneRequirementScript -OutputPath $tmpReq -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
             -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson | Out-Null
+            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp | Out-Null
         New-DATIntuneDetectionScript -OutputPath $tmpDet -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
             -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
@@ -18579,6 +18620,159 @@ function Remove-DATIntuneAppAssignmentTargets {
         }
     }
     return $removed
+}
+
+function Select-DATIncludedAssignmentTargetKeys {
+    <#
+    .SYNOPSIS
+        Keeps only the target keys that deploy an app (a group, All Devices, All Users) and drops
+        exclusion groups. Taking an exclusion off an older version would widen its audience, the
+        opposite of unassigning it.
+    #>
+    [CmdletBinding()]
+    param ([AllowEmptyCollection()][string[]]$TargetKeys)
+    return @($TargetKeys | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_ -notlike 'EXCLUDE:*' })
+}
+
+function Test-DATPackageAppName {
+    <#
+    .SYNOPSIS
+        True for the display name of a driver or BIOS Win32 app the tool creates
+        ("Drivers - ...", "Drivers Pilot - ...", "BIOS - ...", "BIOS Pilot - ...").
+    #>
+    [CmdletBinding()]
+    param ([AllowEmptyString()][string]$DisplayName)
+    if ([string]::IsNullOrEmpty($DisplayName)) { return $false }
+    return ($DisplayName -like 'Drivers - *' -or $DisplayName -like 'Drivers Pilot - *' -or
+            $DisplayName -like 'BIOS - *'    -or $DisplayName -like 'BIOS Pilot - *')
+}
+
+function Remove-DATSupersededIntuneAssignments {
+    <#
+    .SYNOPSIS
+        After a new driver or BIOS app is assigned, takes its audience off every other version of
+        the same package (same display name), so only the newest version is deployed to it.
+    .DESCRIPTION
+        Two versions of one package assigned to the same devices loop for ever: each install
+        rewrites the version marker, so the other version's detection fails and Intune installs it
+        again. Only the targets the new app is assigned to are removed from the older versions; an
+        assignment unique to an older version (a separate pilot group, say) is left as it is. The
+        older apps themselves are kept -- deleting them is left to package retention.
+    .OUTPUTS
+        Array of [pscustomobject]@{ AppId; DisplayName; Version; Removed } for each older version
+        that lost at least one assignment.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$AppId,
+        # The new app's display name. Read from Intune when not supplied.
+        [string]$DisplayName,
+        # Optional pre-fetched Win32 app list (Get-DATIntuneWin32Apps), to save a full query
+        [object[]]$IntuneApps
+    )
+
+    $results = [System.Collections.Generic.List[pscustomobject]]::new()
+
+    if ([string]::IsNullOrEmpty($DisplayName)) {
+        $DisplayName = [string](Get-DATIntuneAppById -AppId $AppId).displayName
+    }
+    if (-not (Test-DATPackageAppName -DisplayName $DisplayName)) { return $results.ToArray() }
+
+    $newKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $AppId))
+    if ($newKeys.Count -eq 0) {
+        Write-DATLogEntry -Value "[Intune] $DisplayName is not assigned -- no older version to unassign" -Severity 1
+        return $results.ToArray()
+    }
+
+    $allApps = if ($null -ne $IntuneApps -and @($IntuneApps).Count -gt 0) { $IntuneApps } else { @(Get-DATIntuneWin32Apps) }
+    $older = @($allApps | Where-Object { $_.displayName -eq $DisplayName -and "$($_.id)" -ne $AppId })
+    foreach ($app in $older) {
+        try {
+            $removed = Remove-DATIntuneAppAssignmentTargets -AppId $app.id -TargetKeys $newKeys
+            if ($removed -gt 0) {
+                Write-DATLogEntry -Value "[Intune] Unassigned older version $($app.displayName) v$($app.displayVersion) ($($app.id)) from the new version's target(s) -- removed $removed assignment(s), so the two versions cannot reinstall each other" -Severity 1
+                $results.Add([pscustomobject]@{ AppId = "$($app.id)"; DisplayName = $app.displayName; Version = $app.displayVersion; Removed = $removed })
+            }
+        } catch {
+            Write-DATLogEntry -Value "[Intune] Could not unassign older version $($app.displayName) v$($app.displayVersion) ($($app.id)): $($_.Exception.Message)" -Severity 2
+        }
+    }
+    return $results.ToArray()
+}
+
+function Find-DATSupersededIntuneAssignments {
+    <#
+    .SYNOPSIS
+        Finds older versions of driver and BIOS Win32 apps that are still assigned to the same
+        audience as the newest version of the same package -- the condition that makes devices
+        install the two versions in turn, for ever.
+    .DESCRIPTION
+        Apps are grouped by display name (one group per package: make, model, OS and
+        architecture), ordered newest first by creation time like package retention, and each
+        older version's assignments are compared with the newest version's. Packages built for a
+        different Windows build have a different name, so they are never compared.
+    .OUTPUTS
+        Array of [pscustomobject]@{ AppId; DisplayName; Version; NewestAppId; NewestVersion;
+        TargetKeys } -- TargetKeys being the targets the older version shares with the newest.
+    #>
+    [CmdletBinding()]
+    param (
+        # Optional pre-fetched Win32 app list (Get-DATIntuneWin32Apps)
+        [object[]]$IntuneApps,
+        # Optional progress callback, given one status line per package checked
+        [scriptblock]$OnProgress
+    )
+
+    $found = [System.Collections.Generic.List[pscustomobject]]::new()
+    $allApps = if ($null -ne $IntuneApps) { $IntuneApps } else { @(Get-DATIntuneWin32Apps) }
+    $packageApps = @($allApps | Where-Object { Test-DATPackageAppName -DisplayName ([string]$_.displayName) })
+
+    foreach ($grp in @($packageApps | Group-Object -Property displayName | Where-Object { $_.Count -gt 1 })) {
+        if ($OnProgress) { try { & $OnProgress "Checking $($grp.Name)" } catch { } }
+        $sorted = @($grp.Group | Sort-Object -Property `
+            @{ Expression = { ConvertTo-DATPackageDate $(if ($_.createdDateTime) { $_.createdDateTime } else { $_.lastModifiedDateTime }) }; Descending = $true }, `
+            @{ Expression = { Get-DATVersionSortKey $_.displayVersion }; Descending = $true })
+        $newest = $sorted[0]
+        $newestKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id))
+        if ($newestKeys.Count -eq 0) { continue }
+
+        foreach ($app in @($sorted | Select-Object -Skip 1)) {
+            $oldKeys = @(Get-DATIntuneAppAssignmentTargetKeys -AppId $app.id)
+            $shared = @($oldKeys | Where-Object { $newestKeys -contains $_ })
+            if ($shared.Count -gt 0) {
+                $found.Add([pscustomobject]@{
+                    AppId         = "$($app.id)"
+                    DisplayName   = $app.displayName
+                    Version       = $app.displayVersion
+                    NewestAppId   = "$($newest.id)"
+                    NewestVersion = $newest.displayVersion
+                    TargetKeys    = $shared
+                })
+            }
+        }
+    }
+    Write-DATLogEntry -Value "[Intune] Superseded assignment scan: $($found.Count) older version(s) still assigned alongside their newest version" -Severity 1
+    return $found.ToArray()
+}
+
+function Get-DATPackageStamp {
+    <#
+    .SYNOPSIS
+        Returns the build stamp of a package: its build time in UTC as yyyyMMddHHmmss, which
+        sorts in time order as plain text. The install script records it on the device and the
+        requirement rule compares against it, so an older package is not applicable once a newer
+        one for the same model is installed. Version strings cannot do this: they mix date-style
+        (ddMMyyyy) and OEM catalog formats that do not sort in time order.
+    #>
+    [CmdletBinding()]
+    param (
+        # Stamp this time instead of now (an existing app's creation time, for instance)
+        $From
+    )
+    $when = if ($null -ne $From -and "$From" -ne '') { ConvertTo-DATPackageDate $From } else { [datetime]::UtcNow }
+    if ($when -eq [datetime]::MinValue) { return '' }
+    if ($when.Kind -ne [System.DateTimeKind]::Utc) { $when = $when.ToUniversalTime() }
+    return $when.ToString('yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function ConvertTo-DATPackageDate {
@@ -18901,7 +19095,8 @@ function Invoke-DATPackageRetention {
             # indexes 1..RetainCount are the retained-older versions to unassign.
             if ($RetainCount -gt 0 -and $sorted.Count -gt 1) {
                 $newest = $sorted[0]
-                $newestTargetKeys = @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id)
+                # Exclusion groups are not deployments: removing one from an older version would widen it
+                $newestTargetKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id))
                 if ($newestTargetKeys.Count -gt 0) {
                     $retainedOlder = @($sorted | Select-Object -Skip 1 -First $RetainCount)
                     foreach ($app in $retainedOlder) {
@@ -22205,7 +22400,10 @@ function New-DATIntuneInstallScript {
         [ValidateRange(0, 168)][int]$RestartDeadlineHours = 24,
         # The DAT maintenance window schedule (JSON) that deadline restart must fall in. When not
         # passed, the current build's schedule is used.
-        [AllowEmptyString()][string]$MaintenanceWindowsJson = ''
+        [AllowEmptyString()][string]$MaintenanceWindowsJson = '',
+        # Build stamp (Get-DATPackageStamp) the install records on the device for the requirement
+        # rule's install-loop guard. Empty records none.
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
     if (-not $PSBoundParameters.ContainsKey('ShowInstallProgress')) { $ShowInstallProgress = [bool]$script:DATShowInstallProgress }
     $progressEnabled = $ShowInstallProgress -and -not $DisableToast
@@ -22935,6 +23133,7 @@ function Show-DATStatusToast {
     $scriptContent = $scriptContent.Replace('{{Model}}', $Model)
     $scriptContent = $scriptContent.Replace('{{OS}}', $OS)
     $scriptContent = $scriptContent.Replace('{{Version}}', $Version)
+    $scriptContent = $scriptContent.Replace('{{PackageStamp}}', $(if ($PackageStamp -match '^\d{14}$') { $PackageStamp } else { '' }))
     # Normalise the release date to a strict 8-digit yyyyMMdd stamp (or empty). The BIOS install
     # template's Compare-BIOSVersion does a lexical date compare, so a raw/culture-ambiguous value
     # must never be baked in.
@@ -23093,7 +23292,10 @@ function New-DATIntuneRequirementScript {
         # deferral is handled by the install exiting 1618 (Fast Retry), so the snooze gate is
         # left out -- a not-applicable device is only re-evaluated on the deployment
         # re-evaluation cycle (7 days by default), which would outlast any snooze.
-        [ValidateSet('Intune','ConfigMgr')][string]$TargetPlatform = 'Intune'
+        [ValidateSet('Intune','ConfigMgr')][string]$TargetPlatform = 'Intune',
+        # This package's build stamp (Get-DATPackageStamp). With it, the rule reports "Not
+        # applicable" once a newer package for the model is installed. Empty leaves the check out.
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
 
     # Parse OS version (Windows 10/11)
@@ -23279,6 +23481,33 @@ function New-DATIntuneRequirementScript {
 "@
     }
 
+    # Check 5: install-loop guard. If an older version of this package is still assigned next to a
+    # newer one, each install rewrites the version marker, the other version's detection fails and
+    # the device installs the two in turn for ever. The install script records the build stamp of
+    # the package it installed, so a package older than the installed one reports "Not applicable".
+    # The stamp only counts while it belongs to the installed version (an older install script that
+    # does not write it leaves a stamp from another version behind), and for drivers only on the OS
+    # it was installed for -- a feature-update or Windows 11 package has a marker of its own to win.
+    $newerInstalledBlock = ''
+    if ($PackageStamp -match '^\d{14}$') {
+        $osCondition = if ($UpdateType -eq 'BIOS') { '' } else { " -and `"`$(`$datMarker.OS)`" -eq '$("$OS".Replace("'", "''"))'" }
+        $newerInstalledBlock = @'
+    # Check 5: A newer package for this model is already installed -- not applicable (install-loop guard)
+    $datMarker = Get-ItemProperty -Path $datReqRegPath -ErrorAction SilentlyContinue
+    if ($datMarker -and "$($datMarker.PackageStamp)" -match '^\d{14}$' -and
+        "$($datMarker.PackageStampVersion)" -eq "$($datMarker.Version)" -and
+        "$($datMarker.Version)" -ne '%%PKG_VERSION%%'%%OS_CONDITION%% -and
+        [string]::CompareOrdinal("$($datMarker.PackageStamp)", '%%PKG_STAMP%%') -gt 0) {
+        Write-Output "Newer package already installed: v$($datMarker.Version) (built $($datMarker.PackageStamp)) is newer than this package (built %%PKG_STAMP%%)"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Newer package already installed: v$($datMarker.Version) (built $($datMarker.PackageStamp)), this package built %%PKG_STAMP%%"
+        exit 0
+    }
+'@
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_VERSION%%', "$Version".Replace("'", "''"))
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%OS_CONDITION%%', $osCondition)
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_STAMP%%', $PackageStamp)
+    }
+
     # Applicability decision logging -- records WHY a device is (or is not) applicable to the same
     # per-model key used by the install/detection markers, so custom reporting can see the reason
     # without parsing IME logs. Every write is stdout-silent, so it never interferes with the
@@ -23309,7 +23538,7 @@ function Set-DATApplicability {
     OS: {2}
     Version: {3}
     UpdateType: {7}
-    Generated: {5}
+    Generated: {5}%%PACKAGE_STAMP_HEADER%%
 
     Returns JSON output for Intune requirement rule evaluation.
     Output must contain a property that Intune can evaluate.
@@ -23365,6 +23594,7 @@ try {{
     }}
 
 {8}
+%%NEWER_INSTALLED%%
 %%BIOS_RECENCY%%
     # All checks passed
     $RequirementMet = $true
@@ -23392,6 +23622,10 @@ if ($RequirementMet) {{
     $scriptContent = $scriptContent.Replace('%%DEFERRAL_SNOOZE%%', $deferralSnoozeBlock)
     $scriptContent = $scriptContent.Replace('%%BIOS_COMPARE_FUNCS%%', $biosCompareFuncs)
     $scriptContent = $scriptContent.Replace('%%BIOS_RECENCY%%', $biosRecencyBlock)
+    $scriptContent = $scriptContent.Replace('%%NEWER_INSTALLED%%', $newerInstalledBlock)
+    # The stamp rides in the header so a regenerated rule (Update Requirement Script, OS re-target) keeps it
+    $stampHeader = if ($PackageStamp -match '^\d{14}$') { "`r`n    PackageStamp: $PackageStamp" } else { '' }
+    $scriptContent = $scriptContent.Replace('%%PACKAGE_STAMP_HEADER%%', $stampHeader)
     $scriptContent = $scriptContent.Replace('%%APPLICABILITY_FUNC%%', $applicabilityFunc)
     $scriptContent = $scriptContent.Replace('%%HARDWARE_MATCH%%', $hardwareMatch.MatchBlock)
 
@@ -25534,7 +25768,9 @@ function New-DATPackageScriptSet {
         # Install silently during Autopilot provisioning. When not passed, the build's setting is used.
         [bool]$SilentDuringAutopilot = $true,
         # Dell BIOS packages only: the boot logo switch for the flash command (issue #990)
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # Build stamp the install script records on the device (see Get-DATPackageStamp)
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
     if (-not $PSBoundParameters.ContainsKey('ShowInstallProgress')) { $ShowInstallProgress = [bool]$script:DATShowInstallProgress }
     if (-not $PSBoundParameters.ContainsKey('SilentDuringAutopilot')) { $SilentDuringAutopilot = Get-DATBuildSilentDuringAutopilot }
@@ -25574,6 +25810,7 @@ function New-DATPackageScriptSet {
     $installScriptParams['ShowInstallProgress'] = [bool]$ShowInstallProgress
     $installScriptParams['SilentDuringAutopilot'] = [bool]$SilentDuringAutopilot
     if ($DellBIOSLogoAction -ne 'None') { $installScriptParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
+    if (-not [string]::IsNullOrEmpty($PackageStamp)) { $installScriptParams['PackageStamp'] = $PackageStamp }
     New-DATIntuneInstallScript @installScriptParams
     Write-DATLogEntry -Value "[$TargetPlatform Pipeline] Install script created: $installScriptPath" -Severity 1 -UpdateUI
 
@@ -26496,7 +26733,10 @@ function Invoke-DATIntunePackageCreation {
 
         # Steps 1b-2b: HP password BIN, install script and toast scripts. Shared with the
         # ConfigMgr Application pipeline -- see New-DATPackageScriptSet.
-        $scriptSetParams = @{ StagingDir = $stagingDir; Version = $version }
+        # One build stamp for both scripts: the install records it, the requirement rule compares
+        # with it, so an older version still assigned cannot reinstall over this one.
+        $packageStamp = Get-DATPackageStamp
+        $scriptSetParams = @{ StagingDir = $stagingDir; Version = $version; PackageStamp = $packageStamp }
         $scriptSetCmd = Get-Command New-DATPackageScriptSet
         foreach ($key in $PSBoundParameters.Keys) {
             if ($scriptSetCmd.Parameters.ContainsKey($key) -and -not $scriptSetParams.ContainsKey($key)) {
@@ -26510,7 +26750,7 @@ function Invoke-DATIntunePackageCreation {
         $requirementScriptPath = Join-Path $scriptsDir "Require-$OEMPath-$($ModelPath -replace '\s+','-').ps1"
         New-DATIntuneRequirementScript -OutputPath $requirementScriptPath -OEM $OEM -Model $Model `
             -Baseboards $Baseboards -OS $OS -Version $version -UpdateType $UpdateType `
-            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson
+            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson -PackageStamp $packageStamp
         Write-DATLogEntry -Value "[Intune Pipeline] Requirement script created: $requirementScriptPath" -Severity 1 -UpdateUI
 
         # Step 4: Generate detection script (stored separately, not in the .intunewin)

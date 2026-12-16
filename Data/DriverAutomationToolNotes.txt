@@ -3,6 +3,15 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.7
+What's New & Fixed
+
+- Intune Install Loop — when an updated driver package was deployed, the older version stayed assigned to the same devices, and each one kept reinstalling over the other; a build that deploys a new driver or BIOS package now removes the older versions from the groups the new one is deployed to; the older packages are kept, and their other assignments, such as a pilot group, are not changed; assigning a package by hand does not unassign older versions.
+- Existing Deployments — your next Intune build checks once for older package versions that are still assigned to the same groups as the newest version; if it finds any, it lists them and offers to unassign them; the build carries on whichever you choose.
+- Newer Package Already Installed — packages built from this release on are not applicable to a device that already has a newer package for the same model, as a safety net in case an older version is still assigned; this covers Intune packages and ConfigMgr Applications; packages you have already deployed keep their old rules until you rebuild them or use Update Requirement Script; to go back to an older driver package, roll back the newer one on the device first.
+- Package Retention — package retention no longer removes excluded groups from the older versions it keeps, which could have deployed them to devices you had excluded.
+- HP Downloads — HP driver downloads no longer fail with an HPCMSL signature validation error on PCs where Windows reports the Microsoft Windows Hardware Compatibility Publisher as the signer of a file in HP's module.
+
 Version 10.5.6
 What's New & Fixed
 

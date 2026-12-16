@@ -104,6 +104,23 @@ function Write-CMTraceLog {
     }
 }
 
+function Set-DATPackageStampMarker {
+    # Records the build stamp of this package next to its version marker. The requirement rule of
+    # every other version of the package reads it and reports "Not applicable" when the version
+    # installed here is newer, so two versions left assigned together cannot reinstall each other.
+    # PackageStampVersion ties the stamp to this version: an older install script that does not
+    # write a stamp leaves this one behind, and it must not count for that other version.
+    param([Parameter(Mandatory)][string]$RegPath)
+    $stamp = '{{PackageStamp}}'
+    if ($stamp -match '^\d{14}$') {
+        Set-ItemProperty -Path $RegPath -Name 'PackageStamp' -Value $stamp -Force
+        Set-ItemProperty -Path $RegPath -Name 'PackageStampVersion' -Value '{{Version}}' -Force
+    } else {
+        Remove-ItemProperty -Path $RegPath -Name 'PackageStamp' -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $RegPath -Name 'PackageStampVersion' -ErrorAction SilentlyContinue
+    }
+}
+
 function Set-DATInstallStatus {
     <#
         Records a machine-readable status record alongside the version marker so custom
@@ -1521,6 +1538,7 @@ try {
         Set-ItemProperty -Path $VersionRegPath -Name 'Version' -Value '{{Version}}' -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'InstalledDate' -Value (Get-Date -Format 'o') -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'OS' -Value '{{OS}}' -Force
+        Set-DATPackageStampMarker -RegPath $VersionRegPath
         # Real hardware confirms the BIOS is current -- clear any stale PendingReboot marker
         # left over from a prior staged update whose reboot has since completed.
         $hadPendingRestart = $null -ne (Get-ItemProperty -Path $VersionRegPath -Name 'PendingReboot' -ErrorAction SilentlyContinue).PendingReboot
@@ -1941,6 +1959,7 @@ try {
                     Set-ItemProperty -Path $VersionRegPath -Name 'Version' -Value '{{Version}}' -Force
                     Set-ItemProperty -Path $VersionRegPath -Name 'InstalledDate' -Value (Get-Date -Format 'o') -Force
                     Set-ItemProperty -Path $VersionRegPath -Name 'OS' -Value '{{OS}}' -Force
+                    Set-DATPackageStampMarker -RegPath $VersionRegPath
                     # Read by Test-DATBiosConfirmedCurrent in the installer and the detection rule.
                     # Both values must still match for it to count.
                     Set-ItemProperty -Path $VersionRegPath -Name 'ConfirmedCurrentVersion' -Value '{{Version}}' -Force
@@ -2087,6 +2106,7 @@ try {
         Set-ItemProperty -Path $VersionRegPath -Name 'Version' -Value '{{Version}}' -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'InstalledDate' -Value (Get-Date -Format 'o') -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'OS' -Value '{{OS}}' -Force
+        Set-DATPackageStampMarker -RegPath $VersionRegPath
         if ($rebootRequiredForMarker) {
             try {
                 $bootTimeNow = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
