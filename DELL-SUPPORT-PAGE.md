@@ -71,12 +71,7 @@ Headless and scheduled builds read the same value.
    Every hardware variant is kept: two Realtek Wi-Fi drivers and several NVIDIA drivers for
    different GPUs, so no device in any configuration is left without a driver. Windows picks the
    best match at installation.
-4. **Merge.** Drivers are matched across the two sources on the start of the file name, before the
-   Dell release ID. `Realtek-High-Definition-Audio-Driver_J3VXM_…` and
-   `Realtek-High-Definition-Audio-Driver_TMP8R_…` are the same driver. Then:
-   - a driver on both sources gets the support page's version;
-   - a driver only on the support page is added;
-   - a driver only in DCU is kept, so nothing the catalog has is lost.
+4. **Merge: the newest release of every driver.** See [How the newest release is chosen](#how-the-newest-release-is-chosen).
 5. **Download and check.** The support page links to `dl.dell.com`, whose CDN refuses scripted
    downloads. The same `FOLDER…` path is on `downloads.dell.com`, the server the DCU downloads use,
    so every file is downloaded from there. Each file is checked against the support page's
@@ -89,6 +84,46 @@ lists the closest products. Set the product code yourself in the registry value
 `DellSupportProductCodes`: one `Model=product-code` pair per line, or pairs separated by `;`, for
 example `Latitude 5440=latitude-14-5440-laptop`.
 
+## How the newest release is chosen
+
+Dell renames drivers, and vendors change how they number versions, so neither the file name nor the
+version number alone says which release is newest. On the Latitude 5440, for example:
+
+- DCU's newest Intel graphics driver is *Intel Graphics Driver* VK808, while the support page has
+  it as *Intel Graphics/UHD/Iris Xe/Arc/Arc Pro Graphics Driver* T4V0G.
+- The *Intel AI Boost Driver* became the *Intel NPU Driver*, and the *Intel Processor Power
+  Management Package* became the *Intel PPM Provisioning Package*.
+- Intel graphics went from version 31.0.101.x to 32.0.101.x, and Dell's own revision (A19, A01)
+  starts over when a driver is renamed.
+
+A DCU driver and a support page driver are therefore the same driver when one of these holds, in
+this order:
+
+1. **The same release ID** (`T4V0G` in both).
+2. **Dell's list of older versions.** Every driver on the support page carries the release IDs of
+   its earlier releases (`OtherVersions` and `Predecessor`), across renames. If the DCU release is
+   in that list, the support page's release is newer, whatever the names and version numbers say.
+3. **The same file name** before the release ID (`Realtek-High-Definition-Audio-Driver_…`).
+
+When two releases are the same driver, the newer one is used:
+
+- **The release date decides.**
+- Only when the dates are the same or missing do the version numbers decide, and only when both
+  have the same number of parts. Dell's revision (`A28`) comes last.
+- When the version numbers point the other way than the date, the report says that the numbering
+  changed.
+
+A driver only on the support page is added, and a driver only in DCU is kept, so nothing the
+catalog has is lost.
+
+The support page sometimes lists an older release next to the newer one, for example Intel Rapid
+Storage Technology 20.2 (FXX89) and 20.3 (KVWVW). The older one is left out and shown in the report.
+Hardware variants are different drivers and are all kept: NVIDIA drivers for different GPU
+families, or Realtek and Intel Wi-Fi.
+
+Dell also names a *successor* for many drivers, which neither the support page nor DCU lists for the
+model, and some of which have no public page at Dell. Those are not taken; the report notes them.
+
 ## The report: DCU against the support page
 
 Every build writes a CSV to the log folder:
@@ -100,30 +135,62 @@ The build log names the file. There is one row per driver:
 | Column | Content |
 |---|---|
 | `Category`, `Driver` | The driver |
-| `Result` | `Same version`, `Replaced by support page`, `Only on support page - added`, `Only in DCU - kept`, or `Replaced by support page - DCU was newer` (not expected; also logged as a warning) |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, or `Only in driver pack - not in package` |
+| `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name` |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate` | What the DCU catalog had |
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
+| `DriverPack_Id`, `DriverPack_Version` | What the model's driver pack in Dell's `DriverPackCatalog.cab` (the XML Driver Automation Tool uses for driver packs) has for this driver: its release ID, and the version and date from its INF files |
 | `InPackage_Id`, `InPackage_File` | What the package got |
+| `Note` | Renames, a changed version numbering, and successors Dell names but does not list for the model |
+
+The first row is the driver pack itself (release ID, version and date). The pack is downloaded and
+extracted only for the report, and removed afterwards: Dell puts each driver of the pack in a folder
+named by its release ID (`Win11\x64\audio\J3NY1_A00-00`), so it can be matched with the same IDs
+as the support page and DCU. A driver that is in the driver pack but that neither the support page
+nor DCU links to gets the result `Only in driver pack - not in package` and a warning in the log:
+check whether a device needs it. For the Latitude 5440 there were two: `chipset\853YK` and
+`input\KVVGF`.
 
 ![The report for Latitude 5440](Content/Screenshots/DellSupportPageReport.png)
 
 ## Tested
 
-On a Windows Server 2025 VM, signed in, Latitude 5440 (SystemID 0C00), Windows 11, *WIM Package Only*:
+### The choice of the newest release, on eight models
 
-- The support page listed 75 downloads for the model; 29 were selected (`DRVR` and `UTIL`).
-- Report: 19 *Same version*, 3 *Replaced by support page*, 5 *Only on support page - added*,
-  2 *Only in DCU - kept*. No row had DCU newer than the support page.
-- 31 of 31 components downloaded, and every support page file matched its SHA256.
-- 361 INF files and 4,209 files in the package; the WIM is 7.9 GB.
-- 48 minutes from start to finished WIM, most of it download and extraction.
-- The only warning was `LongPathsEnabled` being off.
+On 18 December 2026 the support page list, the DCU catalog (every SystemID of each model) and the
+driver pack catalog were read for eight models, and the merge was run on them. A check then looked
+for three faults in each package: a driver that the support page lists as an older version of
+another, a driver with a newer release of the same file name in DCU or on the page, and the same
+driver twice.
+
+| Model | SystemIDs | Faults before | Faults now | Drivers before → now |
+|---|---|---|---|---|
+| Latitude 5440 | 0C00, 0C01, 0D0B | 9 | 0 | 31 → 27 |
+| Latitude 7440 | 0C0B, 0C0C, 0C0D | 5 | 0 | 24 → 21 |
+| Latitude 7450 | 0CC1, 0CC2, 0CC3, 0CC5 | 6 | 0 | 34 → 28 |
+| Latitude 3540 | 0C1C, 0C1E | 13 | 0 | 29 → 25 |
+| Latitude 5550 | 0CB9, 0CBC | 13 | 0 | 44 → 35 |
+| Precision 3581 | 0C07 | 10 | 0 | 35 → 29 |
+| XPS 13 9340 | 0C87 | 7 | 0 | 31 → 27 |
+| Dell Pro 14 Plus PB14250 | 0CDC, 0CE8, 0CF7, 0CF8, 0CF9 | 3 | 0 | 30 → 27 |
+
+Faults before are counted for the first SystemID of each model; now every SystemID had 0. The
+faults before were all older releases that came along next to the newest: renamed drivers that DCU
+had in an older release, and older releases the support page lists next to the newer one. No driver
+was missing before or now; the packages are smaller because the older duplicates are gone. The cases
+behind the faults are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`.
+
+### A full build
+
+__FULL_BUILD__
 
 ## Limits
 
 - The support page's driver list comes from an internal endpoint of Dell's site, which Dell does
   not document. If Dell changes the site, reading the list stops with an error. It does not
   produce a partial list, and DCU-only builds still work with the toggle off.
+- The driver pack is downloaded for the report on every build (2.2 GB for the Latitude 5440, about
+  four minutes in the test). If it cannot be read, the build goes on without the DriverPack columns.
 - Only the SystemID that DCU matches is compared with the support page. A model with several
   SystemIDs (the Latitude 5440 has 0C00, 0C01 and 0D0B) can differ in DCU between them.
 - Nothing here checks the package against real hardware yet. That check would list, for a
@@ -135,7 +202,8 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the merge and the report), and one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection |
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Two exported functions, for testing |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion` |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Four exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, the driver pack). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |

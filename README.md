@@ -247,10 +247,10 @@ Three engines are supported for WIM creation:
 
 The Dell catalogs that **Latest Drivers** builds use (Dell Command Update) lag the model's *Drivers & Downloads* page on dell.com, and some drivers are not in them at all — the Intel Chipset Device Software, for example. Turn on **Dell: latest versions from Dell's support page** under **Common Settings → Build & Packaging** to have every Dell Latest Drivers build take the newest version of each driver from the support page:
 
-- DCU selection runs as before; each driver then gets the support page's version if it is newer there
+- DCU selection runs as before; each driver then gets the newest release from either source, matched across Dell's renames by Dell's own list of older versions, with the release date deciding
 - Drivers that only the support page lists are added, and drivers that only DCU has are kept
 - Every file is checked against the support page's SHA256
-- A CSV report per build, under `Logs\DellDriverSources`, shows what DCU had and what went into the package
+- A CSV report per build, under `Logs\DellDriverSources`, shows what DCU had, what the support page has, what the model's driver pack in `DriverPackCatalog` has, and what went into the package
 
 <p align="center">
   <img src="Content/Screenshots/DellSupportPageToggle.png" alt="Dell support page toggle" width="700" />
