@@ -13783,6 +13783,396 @@ function Invoke-DATDellLatestComponent {
     Publish-DATDriverPackExplorerRow -Root $stagingDir -Path $outDir -OEM 'Dell' -Label "Dell driver: $($dup.Name)"
 }
 
+#region Dell support page driver list (Edge, DevTools protocol)
+
+function Get-DATDellLatestDriverSource {
+    <#
+    .SYNOPSIS
+        Returns where Dell "Latest Drivers" builds take their driver versions from: 'DCU' (default)
+        or 'SupportPage'.
+    .DESCRIPTION
+        'DCU' uses the Dell Command Update catalog alone. 'SupportPage' also reads the model's
+        driver list on Dell's support site, which Dell updates before the DCU catalog and which
+        lists drivers the catalog lacks (the Intel Chipset Device Software, #940). Read from the
+        'DellLatestDriverSource' registry value.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    $v = (Get-ItemProperty -Path $global:RegPath -Name 'DellLatestDriverSource' -ErrorAction SilentlyContinue).DellLatestDriverSource
+    if ("$v" -eq 'SupportPage') { return 'SupportPage' }
+    return 'DCU'
+}
+
+function Get-DATDellSupportProductCode {
+    <#
+    .SYNOPSIS
+        The Dell product code set for a model, or $null to look the model up by name.
+    .DESCRIPTION
+        Read from the 'DellSupportProductCodes' registry value, lines or semicolon-separated pairs
+        of Model=product-code (Latitude 5440=latitude-14-5440-laptop). Needed only when Dell's
+        product list does not have exactly one product with the model's name.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Model)
+    $v = (Get-ItemProperty -Path $global:RegPath -Name 'DellSupportProductCodes' -ErrorAction SilentlyContinue).DellSupportProductCodes
+    foreach ($pair in @("$v" -split '[;\r\n]+')) {
+        $parts = $pair -split '=', 2
+        if ($parts.Count -eq 2 -and $parts[0].Trim() -ieq $Model.Trim()) { return $parts[1].Trim() }
+    }
+    return $null
+}
+
+function New-DATEdgeSession {
+    <#
+    .SYNOPSIS
+        Starts Microsoft Edge with a temporary profile and connects to it over the DevTools
+        protocol on 127.0.0.1. Returns the session for Invoke-DATEdgeCdp and Close-DATEdgeSession.
+    .DESCRIPTION
+        Dell's support site refuses scripted HTTP clients and headless browsers, so the driver
+        list is read by a normal Edge window, as a person would open the page. The window is
+        placed off-screen, so nothing shows. A window needs a desktop: the calling process must
+        run in a signed-in user's session, not session 0 (a service, or a scheduled task set to
+        run whether the user is signed in or not).
+    #>
+    [CmdletBinding()]
+    param (
+        [int]$StartTimeoutSec = 30
+    )
+
+    if ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
+        throw "Reading Dell's support page needs a signed-in Windows session: Edge opens a window (off-screen) and Dell refuses headless browsers. Run the build from a signed-in session, or set the Dell driver source back to DCU."
+    }
+    $edge = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $edge) { throw "Microsoft Edge was not found, and reading Dell's support page needs it" }
+
+    # A free local port for the DevTools endpoint
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+
+    $profileDir = Join-Path $env:TEMP ("DATEdge-" + [guid]::NewGuid().ToString('N'))
+    $edgeArgs = @(
+        "--remote-debugging-port=$port", "--user-data-dir=`"$profileDir`"",
+        '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+        '--window-position=-32000,-32000', '--window-size=1280,900', 'about:blank'
+    )
+    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
+    $session = [pscustomobject]@{
+        Process    = $proc
+        ProfileDir = $profileDir
+        Port       = $port
+        Socket     = $null
+        NextId     = 0
+        Receive    = $null
+        Stream     = New-Object System.IO.MemoryStream
+        Buffer     = New-Object byte[] 4194304
+    }
+    try {
+        $target = $null
+        $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
+        while (-not $target -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            try {
+                # Parenthesised so that Windows PowerShell 5.1 enumerates the JSON array it returns as one object
+                $target = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/json" -UseBasicParsing -TimeoutSec 5) |
+                    Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+            } catch { $target = $null }
+        }
+        if (-not $target) { throw "Edge did not open its DevTools endpoint within $StartTimeoutSec seconds" }
+        $ws = New-Object System.Net.WebSockets.ClientWebSocket
+        $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+        $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+        $session.Socket = $ws
+        return $session
+    } catch {
+        Close-DATEdgeSession -Session $session
+        throw
+    }
+}
+
+function Receive-DATEdgeMessage {
+    <#
+    .SYNOPSIS
+        Receives one DevTools message, or $null when none arrives within TimeoutMs. A receive that
+        times out is kept on the session and awaited by the next call (a WebSocket allows only one
+        outstanding receive).
+    #>
+    param ($Session, [int]$TimeoutMs = 1000)
+    while ($true) {
+        if ($null -eq $Session.Receive) {
+            $Session.Receive = $Session.Socket.ReceiveAsync([ArraySegment[byte]]$Session.Buffer, [Threading.CancellationToken]::None)
+        }
+        if (-not $Session.Receive.Wait($TimeoutMs)) { return $null }
+        $result = $Session.Receive.Result
+        $Session.Receive = $null
+        $Session.Stream.Write($Session.Buffer, 0, $result.Count)
+        if ($result.EndOfMessage) {
+            $text = [System.Text.Encoding]::UTF8.GetString($Session.Stream.ToArray())
+            $Session.Stream.Dispose()
+            $Session.Stream = New-Object System.IO.MemoryStream
+            return ($text | ConvertFrom-Json)
+        }
+    }
+}
+
+function Invoke-DATEdgeCdp {
+    <#
+    .SYNOPSIS
+        Sends a DevTools command to the Edge session and returns its result. Events that arrive
+        meanwhile are discarded.
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Method, [hashtable]$Params = @{}, [int]$TimeoutSec = 90)
+    $Session.NextId++
+    $id = $Session.NextId
+    $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $Session.Socket.SendAsync([ArraySegment[byte]]$bytes, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $msg = Receive-DATEdgeMessage -Session $Session -TimeoutMs 1000
+        if ($null -ne $msg -and $msg.id -eq $id) {
+            if ($msg.error) { throw "Edge $Method failed: $($msg.error.message)" }
+            return $msg.result
+        }
+    }
+    throw "Edge did not answer $Method within $TimeoutSec seconds"
+}
+
+function Invoke-DATEdgeScript {
+    <#
+    .SYNOPSIS
+        Runs JavaScript in the page and returns its value (a promise is awaited).
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Expression, [int]$TimeoutSec = 90)
+    $r = Invoke-DATEdgeCdp -Session $Session -Method 'Runtime.evaluate' -TimeoutSec $TimeoutSec -Params @{
+        expression = $Expression; awaitPromise = $true; returnByValue = $true
+    }
+    if ($r.exceptionDetails) { throw "Script in Edge failed: $($r.exceptionDetails.text) $($r.exceptionDetails.exception.description)" }
+    return $r.result.value
+}
+
+function Open-DATEdgePage {
+    <#
+    .SYNOPSIS
+        Navigates the Edge session to Url and waits until the document has loaded.
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Url, [int]$TimeoutSec = 60)
+    $nav = Invoke-DATEdgeCdp -Session $Session -Method 'Page.navigate' -Params @{ url = $Url }
+    if ($nav.errorText) { throw "Edge could not open $Url ($($nav.errorText))" }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        Start-Sleep -Seconds 1
+        $state = Invoke-DATEdgeScript -Session $Session -Expression 'document.readyState'
+    } while ($state -ne 'complete' -and (Get-Date) -lt $deadline)
+    $title = Invoke-DATEdgeScript -Session $Session -Expression 'document.title'
+    if ($title -match 'Access Denied') { throw "Dell refused the browser (${Url}: Access Denied)" }
+}
+
+function Close-DATEdgeSession {
+    <#
+    .SYNOPSIS
+        Closes the DevTools connection, stops the Edge processes the session started and removes
+        its temporary profile.
+    #>
+    param ($Session)
+    if ($null -eq $Session) { return }
+    try { if ($Session.Socket) { $Session.Socket.Dispose() } } catch { }
+    try { if ($Session.Process -and -not $Session.Process.HasExited) { Stop-Process -Id $Session.Process.Id -Force -ErrorAction SilentlyContinue } } catch { }
+    $profileDir = $Session.ProfileDir
+    if ($profileDir) {
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*$profileDir*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-DATDellSupportDriverList {
+    <#
+    .SYNOPSIS
+        Reads a Dell model's driver list from Dell's support site, as the "Drivers & Downloads"
+        page shows it.
+    .DESCRIPTION
+        Opens Dell's support site in Edge (New-DATEdgeSession), looks the model up in the site's
+        product list (the same list the search box uses) and fetches the page's own driver list
+        for the model and OS from inside the page. The list carries every download the page shows,
+        with its type (DRVR, UTIL, FRMW, APP, BIOS), version, release date, download URL and SHA256.
+        The site sends the list with each letter shifted three places; it is shifted back here,
+        as the page itself does.
+        Returns ProductCode, ProductName and Drivers (the list's entries as Dell sends them).
+    .PARAMETER ProductCode
+        Dell's product code (e.g. latitude-14-5440-laptop), when the model name does not find
+        exactly one product.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Model,
+        [Parameter(Mandatory)][string]$WindowsVersion,
+        [string]$ProductCode
+    )
+
+    $osCode = if ($WindowsVersion -like '*Windows 10*') { 'WT64A' } else { 'W2021' }
+    $session = New-DATEdgeSession
+    try {
+        Write-DATLogEntry -Value "[Dell Support] Opening Dell's support site in Edge (off-screen)" -Severity 1
+        Open-DATEdgePage -Session $session -Url 'https://www.dell.com/support/home/en-us'
+        # Dell's bot protection sets its cookies from the page's own scripts: give them time
+        Start-Sleep -Seconds 5
+
+        $productName = $null
+        if ([string]::IsNullOrWhiteSpace($ProductCode)) {
+            $modelJs = ConvertTo-Json -InputObject "$Model" -Compress
+            $lookup = Invoke-DATEdgeScript -Session $session -Expression @"
+(async () => {
+  const want = $modelJs.toLowerCase().replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 10; i++) {
+    const r = await fetch('/support/productsmfe/en-us/api/catalog/autosuggest?language=en&country=us', { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, credentials: 'include' });
+    if (r.status === 200) {
+      const all = await r.json();
+      const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const exact = all.filter(p => norm(p.PN) === want || norm(p.PN) === 'dell ' + want);
+      const words = want.split(' ');
+      const near = all.filter(p => words.every(w => norm(p.PN).split(' ').includes(w))).slice(0, 15);
+      return JSON.stringify({ status: 200, count: all.length, exact: exact, near: near });
+    }
+    await new Promise(res => setTimeout(res, 3000));
+  }
+  return JSON.stringify({ status: -1 });
+})()
+"@
+            $found = $lookup | ConvertFrom-Json
+            if ($found.status -ne 200) { throw "Dell's product list could not be read from the support site" }
+            $exact = @($found.exact)
+            if ($exact.Count -eq 1) {
+                $ProductCode = $exact[0].PC; $productName = $exact[0].PN
+            } else {
+                $near = (@($found.near) | ForEach-Object { "$($_.PN) ($($_.PC))" }) -join '; '
+                throw "Dell's product list has $($exact.Count) products named '$Model' -- set the product code for this model. Close matches: $near"
+            }
+            Write-DATLogEntry -Value "[Dell Support] '$Model' is Dell product $ProductCode ($productName)" -Severity 1
+        }
+
+        Open-DATEdgePage -Session $session -Url "https://www.dell.com/support/product-details/en-us/product/$ProductCode/drivers"
+        $codeJs = ConvertTo-Json -InputObject "$ProductCode" -Compress
+        $listJson = Invoke-DATEdgeScript -Session $session -TimeoutSec 180 -Expression @"
+(async () => {
+  const unshift = t => t.replace(/[a-zA-Z]/g, c => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode((c.charCodeAt(0) - b + 23) % 26 + b); });
+  const u = '/support/driver/en-us/dep/driverlist/packdriversbyproduct?productcode=' + encodeURIComponent($codeJs) + '&oscode=$osCode&initialload=true&dapPC=&dapOS=';
+  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*' }, credentials: 'include' });
+  const t = await r.text();
+  if (r.status !== 200) return JSON.stringify({ status: r.status, error: t.substring(0, 300) });
+  let j; try { j = JSON.parse(t); } catch (e) { j = JSON.parse(unshift(t)); }
+  return JSON.stringify({ status: 200, noDrivers: j.IsNoDriversFound, drivers: j.DriverListData || [] });
+})()
+"@
+        $list = $listJson | ConvertFrom-Json
+        if ($list.status -ne 200) { throw "Dell's support site answered $($list.status) for the driver list of $ProductCode`: $($list.error)" }
+        $drivers = @($list.drivers)
+        if ($drivers.Count -eq 0) { throw "Dell's support site lists no downloads for $ProductCode ($WindowsVersion, $osCode)" }
+        Write-DATLogEntry -Value "[Dell Support] $ProductCode ($osCode): $($drivers.Count) downloads -- $((($drivers | Group-Object Type | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))" -Severity 1
+        return [pscustomobject]@{ ProductCode = $ProductCode; ProductName = $productName; OsCode = $osCode; Drivers = $drivers }
+    } finally {
+        Close-DATEdgeSession -Session $session
+    }
+}
+
+function Get-DATDellDupFileKey {
+    <#
+    .SYNOPSIS
+        The part of a Dell DUP file name before its release ID: the same driver has the same key
+        in the DCU catalog and on the support page, whatever the version
+        (Realtek-High-Definition-Audio-Driver_J3VXM_WIN64_6.0.9954.2_A88.EXE ->
+        realtek-high-definition-audio-driver).
+    #>
+    param ([string]$FileName)
+    $name = [IO.Path]::GetFileNameWithoutExtension("$FileName")
+    if ($name -match '^(.+?)_[0-9A-Z]{5}(_|$)') { return $Matches[1].ToLowerInvariant() }
+    return $name.ToLowerInvariant()
+}
+
+function Merge-DATDellSupportPageComponent {
+    <#
+    .SYNOPSIS
+        Merges the drivers on Dell's support page into the DCU selection of a Latest Drivers
+        build: the support page decides the version of every driver it lists.
+    .DESCRIPTION
+        Candidates on the support page are type DRVR and UTIL (the Intel Chipset Device Software
+        is UTIL), except category SM (the Dell Command | Deploy packs). Every candidate is kept,
+        so a model sold with different devices keeps a driver for each. A DCU component whose
+        file key (Get-DATDellDupFileKey) matches a candidate is replaced by it; a DCU component
+        the page does not list is kept, so nothing the catalog has is lost. Returns Selected and
+        Notes (log lines).
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$CatalogSelected = @(),
+        [object[]]$SupportDrivers = @()
+    )
+
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $support = foreach ($d in $SupportDrivers) {
+        if ("$($d.Type)" -notin @('DRVR', 'UTIL') -or "$($d.Cat)" -eq 'SM') { continue }
+        $file = $d.FileFrmtInfo
+        if (-not $file -or [string]::IsNullOrEmpty("$($file.HttpFileLocation)")) { continue }
+        $uri = [Uri]"$($file.HttpFileLocation)"
+        $releaseSort = [datetime]::MinValue
+        [void][datetime]::TryParse("$($d.ReleaseDateValue)", [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$releaseSort)
+        $hashAlg = $null; $hash = $null
+        foreach ($alg in 'SHA256', 'SHA1', 'MD5') {
+            if (-not [string]::IsNullOrEmpty("$($file.$alg)")) { $hashAlg = $alg; $hash = "$($file.$alg)"; break }
+        }
+        [PSCustomObject]@{
+            Type          = "$($d.Type)"
+            Category      = "$($d.CatName)"
+            Name          = "$($d.DriverName)"
+            Signature     = $null
+            Version       = "$($d.DellVer)"
+            ReleaseDate   = "$($d.ReleaseDateValue)"
+            ReleaseSort   = $releaseSort
+            Criticality   = "$($d.Imp)"
+            Identifier    = "$($d.DriverId)"
+            Hash          = $hash
+            HashAlgorithm = $hashAlg
+            Path          = $uri.AbsolutePath
+            Url           = $uri.AbsoluteUri
+            FileName      = [IO.Path]::GetFileName($uri.AbsolutePath)
+            Source        = 'SupportPage'
+        }
+    }
+    $support = @($support)
+    $supportKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($s in $support) { [void]$supportKeys.Add((Get-DATDellDupFileKey -FileName $s.FileName)) }
+
+    $selected = [System.Collections.Generic.List[object]]::new()
+    foreach ($s in $support) { $selected.Add($s) }
+    foreach ($c in $CatalogSelected) {
+        $key = Get-DATDellDupFileKey -FileName $c.FileName
+        $match = @($support | Where-Object { (Get-DATDellDupFileKey -FileName $_.FileName) -eq $key })
+        if ($match.Count -gt 0) {
+            if (-not ($match | Where-Object { $_.Identifier -eq $c.Identifier })) {
+                $notes.Add("$($c.Name): DCU $($c.Version) ($($c.Identifier)) replaced by the support page's $(($match | ForEach-Object { "$($_.Version) ($($_.Identifier))" }) -join ', ')")
+            }
+            continue
+        }
+        $selected.Add($c)
+        $notes.Add("$($c.Name) $($c.Version) ($($c.Identifier)): only in the DCU catalog -- kept")
+    }
+    foreach ($s in $support) {
+        $key = Get-DATDellDupFileKey -FileName $s.FileName
+        if (-not ($CatalogSelected | Where-Object { (Get-DATDellDupFileKey -FileName $_.FileName) -eq $key })) {
+            $notes.Add("$($s.Name) $($s.Version) ($($s.Identifier)): only on the support page -- added")
+        }
+    }
+    return [pscustomobject]@{ Selected = $selected.ToArray(); Notes = $notes.ToArray() }
+}
+
+#endregion
+
 function Invoke-DATDellLatestDriverPackage {
     <#
     .SYNOPSIS
@@ -14059,6 +14449,18 @@ function Invoke-DATDellLatestDriverPackage {
     Write-DATLogEntry -Value "[Dell] Selected $($selected.Count) driver component(s) (newest per driver, collapsed from $($applicable.Count) applicable DUPs)" -Severity 1
     foreach ($note in @($selection.Notes)) { Write-DATLogEntry -Value "[Dell] $note" -Severity 1 }
 
+    # Dell's support page decides the driver versions when the Dell source is 'SupportPage': the DCU
+    # catalog lags it and lacks drivers it lists (#940). DCU components the page does not list are kept.
+    if ((Get-DATDellLatestDriverSource) -eq 'SupportPage') {
+        if ($Architecture -ne 'x64') { throw "Dell's support page lists x64 drivers only, and this build is $Architecture" }
+        $productCode = Get-DATDellSupportProductCode -Model $Model
+        $supportList = Get-DATDellSupportDriverList -Model $Model -WindowsVersion $WindowsVersion -ProductCode $productCode
+        $merge = Merge-DATDellSupportPageComponent -CatalogSelected $selected -SupportDrivers $supportList.Drivers
+        $selected = @($merge.Selected | Sort-Object Category, Name)
+        Write-DATLogEntry -Value "[Dell] Support page source: $($selected.Count) driver component(s) after merging Dell's support page ($($supportList.ProductCode)) into the DCU selection" -Severity 1
+        foreach ($note in @($merge.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
+    }
+
     # Record why the remaining components were left out. Dell's per-model DCU slice does not always
     # carry every DUP shown on the model's support page -- the Intel Chipset Device Software is one
     # such gap (#940) -- so an empty category here is evidence the catalog lacks it rather than
@@ -14162,7 +14564,11 @@ function Invoke-DATDellLatestDriverPackage {
     # Download all selected DUPs -- concurrently when the user's Concurrent Driver Downloads setting
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
-    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
+    $dellDownloadItems = @($selected | ForEach-Object {
+        # A support page component carries its own full URL (dl.dell.com); a DCU one a catalog path
+        $dupUrl = if ($_.PSObject.Properties['Url'] -and $_.Url) { $_.Url } else { "$DellBaseURL/$($_.Path.TrimStart('/'))" }
+        [pscustomobject]@{ Url = $dupUrl; FileName = $_.FileName; Name = $_.Name }
+    })
 
     # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
     # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each

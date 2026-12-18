@@ -12,6 +12,8 @@
         'Set-DATRegistryValue',
         'Reset-DATRegistryValues',
         'Get-DATOEMSources',
+        'Get-DATDellSupportDriverList',
+        'Merge-DATDellSupportPageComponent',
         'Get-DATOEMModelInfo',
         'Get-DATOEMDownloadLinks',
         'Find-DATLenovoModelType',
