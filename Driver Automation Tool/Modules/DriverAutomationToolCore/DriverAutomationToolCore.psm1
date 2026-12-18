@@ -14139,8 +14139,10 @@ function Merge-DATDellSupportPageComponent {
             Identifier    = "$($d.DriverId)"
             Hash          = $hash
             HashAlgorithm = $hashAlg
+            # The page links to dl.dell.com, whose CDN refuses scripted downloads (HTTP 403). The same
+            # FOLDER path is on downloads.dell.com, which the DCU downloads use, so it is downloaded from there.
             Path          = $uri.AbsolutePath
-            Url           = $uri.AbsoluteUri
+            PageUrl       = $uri.AbsoluteUri
             FileName      = [IO.Path]::GetFileName($uri.AbsolutePath)
             Source        = 'SupportPage'
         }
@@ -14627,11 +14629,7 @@ function Invoke-DATDellLatestDriverPackage {
     # Download all selected DUPs -- concurrently when the user's Concurrent Driver Downloads setting
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
-    $dellDownloadItems = @($selected | ForEach-Object {
-        # A support page component carries its own full URL (dl.dell.com); a DCU one a catalog path
-        $dupUrl = if ($_.PSObject.Properties['Url'] -and $_.Url) { $_.Url } else { "$DellBaseURL/$($_.Path.TrimStart('/'))" }
-        [pscustomobject]@{ Url = $dupUrl; FileName = $_.FileName; Name = $_.Name }
-    })
+    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
 
     # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
     # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each
