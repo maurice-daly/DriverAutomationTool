@@ -14105,7 +14105,8 @@ function Merge-DATDellSupportPageComponent {
         so a model sold with different devices keeps a driver for each. A DCU component whose
         file key (Get-DATDellDupFileKey) matches a candidate is replaced by it; a DCU component
         the page does not list is kept, so nothing the catalog has is lost. Returns Selected and
-        Notes (log lines).
+        Notes (log lines) and Rows, one per driver for the report (Export-DATDellDriverSourceReport):
+        what DCU had, what the support page has and what the package gets.
     #>
     [CmdletBinding()]
     param (
@@ -14145,30 +14146,90 @@ function Merge-DATDellSupportPageComponent {
         }
     }
     $support = @($support)
-    $supportKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($s in $support) { [void]$supportKeys.Add((Get-DATDellDupFileKey -FileName $s.FileName)) }
+    $catalog = @($CatalogSelected | Where-Object { $null -ne $_ })
+    foreach ($x in @($support) + @($catalog)) { $x | Add-Member -NotePropertyName FileKey -NotePropertyValue (Get-DATDellDupFileKey -FileName $x.FileName) -Force }
 
     $selected = [System.Collections.Generic.List[object]]::new()
+    $rows = [System.Collections.Generic.List[object]]::new()
     foreach ($s in $support) { $selected.Add($s) }
-    foreach ($c in $CatalogSelected) {
-        $key = Get-DATDellDupFileKey -FileName $c.FileName
-        $match = @($support | Where-Object { (Get-DATDellDupFileKey -FileName $_.FileName) -eq $key })
-        if ($match.Count -gt 0) {
-            if (-not ($match | Where-Object { $_.Identifier -eq $c.Identifier })) {
-                $notes.Add("$($c.Name): DCU $($c.Version) ($($c.Identifier)) replaced by the support page's $(($match | ForEach-Object { "$($_.Version) ($($_.Identifier))" }) -join ', ')")
+    $joinField = { param($items, $field) (@($items | ForEach-Object { "$($_.$field)" }) -join ' / ') }
+
+    # One row per driver (file key): what DCU had, what the support page has, and what the package gets
+    $keys = @(@($support) + @($catalog) | ForEach-Object { $_.FileKey } | Select-Object -Unique)
+    foreach ($key in $keys) {
+        $fromPage = @($support | Where-Object { $_.FileKey -eq $key })
+        $fromDcu = @($catalog | Where-Object { $_.FileKey -eq $key })
+        if ($fromDcu.Count -gt 0 -and $fromPage.Count -eq 0) {
+            foreach ($c in $fromDcu) { $selected.Add($c) }
+            $result = 'Only in DCU - kept'
+            $used = $fromDcu
+            $notes.Add("$($fromDcu[0].Name) $(& $joinField $fromDcu 'Version') ($(& $joinField $fromDcu 'Identifier')): only in the DCU catalog -- kept")
+        } elseif ($fromDcu.Count -eq 0) {
+            $result = 'Only on support page - added'
+            $used = $fromPage
+            $notes.Add("$($fromPage[0].Name) $(& $joinField $fromPage 'Version') ($(& $joinField $fromPage 'Identifier')): only on the support page -- added")
+        } else {
+            $pageIds = @($fromPage | ForEach-Object { $_.Identifier })
+            $dcuNewest = @($fromDcu | Sort-Object ReleaseSort -Descending)[0]
+            $pageNewest = @($fromPage | Sort-Object ReleaseSort -Descending)[0]
+            if (@($fromDcu | Where-Object { $pageIds -notcontains $_.Identifier }).Count -eq 0) {
+                $result = 'Same version'
+            } elseif ($dcuNewest.ReleaseSort -gt $pageNewest.ReleaseSort -and $pageNewest.ReleaseSort -ne [datetime]::MinValue) {
+                # Not expected: the page is ahead of DCU. The page's version is used, but the report and log show it.
+                $result = 'Replaced by support page - DCU was newer'
+                $notes.Add("[Warning] $($dcuNewest.Name): DCU $($dcuNewest.Version) ($($dcuNewest.Identifier)) is newer than the support page's $($pageNewest.Version) ($($pageNewest.Identifier)) -- the support page's is used")
+            } else {
+                $result = 'Replaced by support page'
+                $notes.Add("$($dcuNewest.Name): DCU $(& $joinField $fromDcu 'Version') ($(& $joinField $fromDcu 'Identifier')) replaced by the support page's $(& $joinField $fromPage 'Version') ($(& $joinField $fromPage 'Identifier'))")
             }
-            continue
+            $used = $fromPage
         }
-        $selected.Add($c)
-        $notes.Add("$($c.Name) $($c.Version) ($($c.Identifier)): only in the DCU catalog -- kept")
+        $first = if ($fromPage.Count -gt 0) { $fromPage[0] } else { $fromDcu[0] }
+        $rows.Add([pscustomobject][ordered]@{
+            Category                = $first.Category
+            Driver                  = $first.Name
+            Result                  = $result
+            DCU_Id                  = & $joinField $fromDcu 'Identifier'
+            DCU_Version             = & $joinField $fromDcu 'Version'
+            DCU_ReleaseDate         = & $joinField $fromDcu 'ReleaseDate'
+            SupportPage_Id          = & $joinField $fromPage 'Identifier'
+            SupportPage_Version     = & $joinField $fromPage 'Version'
+            SupportPage_ReleaseDate = & $joinField $fromPage 'ReleaseDate'
+            SupportPage_Type        = & $joinField $fromPage 'Type'
+            InPackage_Id            = & $joinField $used 'Identifier'
+            InPackage_File          = & $joinField $used 'FileName'
+            FileKey                 = $key
+        })
     }
-    foreach ($s in $support) {
-        $key = Get-DATDellDupFileKey -FileName $s.FileName
-        if (-not ($CatalogSelected | Where-Object { (Get-DATDellDupFileKey -FileName $_.FileName) -eq $key })) {
-            $notes.Add("$($s.Name) $($s.Version) ($($s.Identifier)): only on the support page -- added")
-        }
+    $rowsSorted = @($rows | Sort-Object Category, Driver)
+    return [pscustomobject]@{ Selected = $selected.ToArray(); Notes = $notes.ToArray(); Rows = $rowsSorted }
+}
+
+
+function Export-DATDellDriverSourceReport {
+    <#
+    .SYNOPSIS
+        Writes the driver source report of a Dell support page build as CSV in the log folder
+        (DellDriverSources\<model>_<OS>_<time>.csv) and returns its path, or $null if it failed.
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$Rows = @(),
+        [Parameter(Mandatory)][string]$Model,
+        [string]$WindowsVersion
+    )
+    try {
+        $dir = Join-Path $global:LogDirectory 'DellDriverSources'
+        if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+        $name = "{0}_{1}_{2}.csv" -f (ConvertTo-DATSafePathSegment -Segment $Model), ($WindowsVersion -replace '\s', ''), (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $path = Join-Path $dir $name
+        # UTF-8 with BOM, so that Excel opens it with the right characters
+        $Rows | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
+        return $path
+    } catch {
+        Write-DATLogEntry -Value "[Dell Support] Could not write the driver source report: $($_.Exception.Message)" -Severity 2
+        return $null
     }
-    return [pscustomobject]@{ Selected = $selected.ToArray(); Notes = $notes.ToArray() }
 }
 
 #endregion
@@ -14459,6 +14520,8 @@ function Invoke-DATDellLatestDriverPackage {
         $selected = @($merge.Selected | Sort-Object Category, Name)
         Write-DATLogEntry -Value "[Dell] Support page source: $($selected.Count) driver component(s) after merging Dell's support page ($($supportList.ProductCode)) into the DCU selection" -Severity 1
         foreach ($note in @($merge.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
+        $reportPath = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion
+        if ($reportPath) { Write-DATLogEntry -Value "[Dell] Driver source report (DCU against the support page): $reportPath" -Severity 1 -UpdateUI }
     }
 
     # Record why the remaining components were left out. Dell's per-model DCU slice does not always

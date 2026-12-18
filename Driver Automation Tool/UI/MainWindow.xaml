@@ -8112,6 +8112,22 @@
                                                            Text="Applies to Dell / HP / Lenovo Latest Drivers packs" x:Name="lbl_LatestCadenceHint" Opacity="0.4"/>
                                             </Grid>
 
+                                            <!-- Dell Latest Drivers source: Dell's support page decides the driver versions (DellLatestDriverSource) -->
+                                            <Grid x:Name="grid_DellSupportPageSource" Margin="0,0,0,16" Opacity="0.4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,16,0">
+                                                    <TextBlock Text="Dell: latest versions from Dell's support page" FontSize="13" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                    <TextBlock Text="Reads the model's Drivers &amp; Downloads list on dell.com, which Dell updates before the DCU catalog, and uses its version of every driver it lists. Drivers only in DCU are kept. Edge opens off-screen, so the build must run in a signed-in session. A CSV comparing DCU with the support page is written to the log folder."
+                                                               FontSize="12" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" LineHeight="18"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="chk_DellSupportPageSource" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                          IsEnabled="False" AutomationProperties.Name="Dell: latest versions from Dell's support page"/>
+                                            </Grid>
+
                                             <!-- Divider -->
                                             <Border Height="1" Background="{DynamicResource SidebarActive}" Margin="0,0,0,14"/>
 
