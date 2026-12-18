@@ -148,8 +148,10 @@ extracted only for the report, and removed afterwards: Dell puts each driver of 
 named by its release ID (`Win11\x64\audio\J3NY1_A00-00`), so it can be matched with the same IDs
 as the support page and DCU. A driver that is in the driver pack but that neither the support page
 nor DCU links to gets the result `Only in driver pack - not in package` and a warning in the log:
-check whether a device needs it. For the Latitude 5440 there were two: `chipset\853YK` and
-`input\KVVGF`.
+check whether a device needs it. For the Latitude 5440 there were two, and both turned out to be
+older releases of drivers in the package that Dell does not link: `chipset\853YK` (`dtt_ext.inf`,
+an older Intel Dynamic Tuning) and `input\KVVGF` (`HidEventFilter.inf` 2.2.2.1; the package has the
+Intel HID Event Filter 2.2.2.18).
 
 ![The report for Latitude 5440](Content/Screenshots/DellSupportPageReport.png)
 
@@ -182,7 +184,20 @@ behind the faults are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`.
 
 ### A full build
 
-__FULL_BUILD__
+On a Windows Server 2025 VM, signed in, Latitude 5440 (SystemID 0C00), Windows 11, *WIM Package
+Only*, on 18 December 2026:
+
+- The support page listed 75 downloads for the model; 29 were candidates (`DRVR` and `UTIL`).
+- Report: 17 *Same release*, 5 *Support page newer*, 5 *Only on support page - added*, 2 *Older
+  release on support page - left out*, and 2 *Only in driver pack - not in package* (see below).
+- 27 of 27 components downloaded, and every support page file matched its SHA256.
+- 333 INF files and 3,816 files in the package; the WIM is 6.7 GB. The first version of this
+  branch, which matched on file names only, packaged 31 components and 7.9 GB, the extra four
+  being older releases of drivers that were already in it.
+- The driver pack in `DriverPackCatalog` (3M32T, A14, May 2026) has 22 drivers. Every driver it
+  shares with the package is an older or the same release in the pack.
+- 44 minutes from start to finished WIM, including about four minutes for the driver pack.
+- The only warning was `LongPathsEnabled` being off.
 
 ## Limits
 
