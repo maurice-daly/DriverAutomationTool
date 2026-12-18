@@ -14105,6 +14105,9 @@ function Get-DATDellDriverPackContent {
         [xml]$OEMLinks
     )
 
+    # Windows PowerShell 5.1 draws a progress bar for every block Invoke-WebRequest reads, which makes
+    # a 2 GB download crawl (a few hundred KB/s); this function's scope only
+    $ProgressPreference = 'SilentlyContinue'
     $proxyParams = Get-DATWebRequestProxy
     $catalogUrl = $null
     if ($OEMLinks) {
