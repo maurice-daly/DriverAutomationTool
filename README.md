@@ -257,7 +257,7 @@ The Dell catalogs that **Latest Drivers** builds use (Dell Command Update) lag t
   <br /><em>The toggle is available when Driver Package Build Type is Latest Drivers</em>
 </p>
 
-The toggle needs a signed-in Windows session with Microsoft Edge (Dell's site refuses scripted clients, so the list is read through an off-screen Edge window), x64, and about 60 GB of free space for a typical model. See [DELL-SUPPORT-PAGE.md](DELL-SUPPORT-PAGE.md) for how it works, the report columns and the test results.
+The toggle needs a signed-in Windows session with Microsoft Edge (Dell's site refuses scripted clients, so the list is read through an off-screen Edge window) and x64 builds. See [DELL-SUPPORT-PAGE.md](DELL-SUPPORT-PAGE.md) for how it works, the report columns and the test results.
 
 ## Custom Driver Pack
 

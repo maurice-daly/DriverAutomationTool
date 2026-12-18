@@ -52,8 +52,6 @@ Headless and scheduled builds read the same value.
   message if it is tried.
 - Internet access to `www.dell.com` and `downloads.dell.com`.
 - x64 builds only, which is all the support page lists.
-- **Disk space.** The test build below used about 51 GB at its peak (downloads, extracted files
-  and the WIM) and left a 7.9 GB WIM. Keep at least 60 GB free on the temp and package drives.
 - **Long paths.** Some Dell packages extract to very deep folders. Turn on `LongPathsEnabled`
   (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, value 1) on the build machine; the build
   warns if it is off.
