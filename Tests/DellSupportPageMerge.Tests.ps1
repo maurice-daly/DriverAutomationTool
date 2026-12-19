@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportPageBios'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -90,32 +90,6 @@ Assert-That ($m.Rows[0].Category -eq 'Driver pack' -and $m.Rows[0].DriverPack_Id
 Assert-That (@($m.Rows | Where-Object { $_.SupportPage_Id -eq 'J3VXM' }).DriverPack_Id -eq 'J3NY1') 'the pack''s older release is shown next to the driver'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Only in driver pack*' }).DriverPack_Id -eq 'KVVGF') 'a pack-only driver is reported'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
-
-Write-Host 'BIOS: the support page against the BIOS catalog'
-$pageBios = [pscustomobject]@{ DriverId = 'F5VX1'; DriverName = 'Dell Precision 3480 and Latitude 5440 System BIOS'; Type = 'BIOS'; Cat = 'BI'; CatName = 'BIOS'
-    DellVer = '1.36.0, 1.36.0'; ReleaseDateValue = '2026-11-18T05:36:37'
-    FileFrmtInfo = [pscustomobject]@{ HttpFileLocation = 'https://dl.dell.com/FOLDER15059085M/1/Latitude_5440_Precision_3480_1.36.0.exe'; SHA256 = '750a2a37fb4f' } }
-$drvr = New-Page 'J3VXM' 'Realtek High Definition Audio Driver' '6.0.9954.2, A88' '2026-12-10T00:00:00' 'Realtek_J3VXM_WIN64_6.0.9954.2_A88.EXE'
-function New-CatalogBios($Ver, $Date) {
-    [pscustomobject]@{ DisplayName = 'Latitude 5440'; Version = $Ver; DownloadURL = "https://downloads.dell.com/FOLDER1/1/Latitude_5440_Precision_3480_$Ver.exe"
-        FileName = "Latitude_5440_Precision_3480_$Ver.exe"; FileHash = 'BB'; HashMethod = 'SHA256'; ReleaseDate = $Date; Classification = 'BIOS'
-        MinimumVersion = '1.2.0'; SupportedDevices = '0C00;0C01' }
-}
-$b = Select-DATDellSupportPageBios -CatalogEntry (New-CatalogBios '1.35.0' '2026-10-20') -SupportDrivers @($drvr, $pageBios) -Baseboards '0C00'
-Assert-That ($b.Choice -eq 'SupportPage' -and $b.Entry.Version -eq '1.36.0') 'a newer page BIOS is used'
-Assert-That ($b.Entry.DownloadURL -eq 'https://downloads.dell.com/FOLDER15059085M/1/Latitude_5440_Precision_3480_1.36.0.exe') 'it downloads from downloads.dell.com, the same path'
-Assert-That ($b.Entry.HashMethod -eq 'SHA256' -and $b.Entry.FileHash -eq '750A2A37FB4F') 'it is checked with the page''s SHA256'
-Assert-That ($b.Entry.MinimumVersion -eq '1.2.0' -and $b.Entry.SupportedDevices -eq '0C00;0C01') 'the catalog''s minimum version and devices are kept'
-$b = Select-DATDellSupportPageBios -CatalogEntry (New-CatalogBios '1.36.0' '2026-11-18') -SupportDrivers @($pageBios)
-Assert-That ($b.Choice -eq 'Same' -and $b.Entry.FileHash -eq 'BB') 'the same BIOS keeps the catalog entry'
-$b = Select-DATDellSupportPageBios -CatalogEntry (New-CatalogBios '1.37.0' '2026-12-15') -SupportDrivers @($pageBios)
-Assert-That ($b.Choice -eq 'Catalog' -and $b.Entry.Version -eq '1.37.0') 'a newer catalog BIOS is kept'
-$b = Select-DATDellSupportPageBios -CatalogEntry (New-CatalogBios '1.40.0' '2026-10-01') -SupportDrivers @($pageBios)
-Assert-That ($b.Choice -eq 'Catalog' -and $b.Notes[-1] -like '`[Warning`]*') 'newer by date but lower by version: the catalog BIOS is kept, with a warning'
-$b = Select-DATDellSupportPageBios -CatalogEntry $null -SupportDrivers @($pageBios) -Baseboards '0C00'
-Assert-That ($b.Choice -eq 'SupportPage' -and $b.Entry.SupportedDevices -eq '0C00') 'no catalog BIOS: the page BIOS is used'
-$b = Select-DATDellSupportPageBios -CatalogEntry (New-CatalogBios '1.35.0' '2026-10-20') -SupportDrivers @($drvr)
-Assert-That ($b.Choice -eq 'Catalog' -and $b.Entry.Version -eq '1.35.0') 'no page BIOS: the catalog decides'
 
 if ($script:failed -gt 0) { Write-Host "$($script:failed) failed" -ForegroundColor Red; exit 1 }
 Write-Host 'All passed'
