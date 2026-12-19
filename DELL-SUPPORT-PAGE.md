@@ -199,6 +199,15 @@ Only*, on 18 December 2026:
 - 44 minutes from start to finished WIM, including about four minutes for the driver pack.
 - The only warning was `LongPathsEnabled` being off.
 
+### BIOS
+
+BIOS packages do not use the support page: they come from Driver Automation Tool's own BIOS
+catalog (`api.driverautomationtool.com`) whatever the build type. On 19 December 2026 a BIOS
+build of the eight models above compared that catalog with the BIOS on each model's support
+page. The catalog had the same version for all eight, including the Dell Pro 14 Plus BIOS 2.20.1
+that Dell released two days earlier, and every file downloaded from `downloads.dell.com` and
+matched its hash. So nothing is changed for BIOS.
+
 ## Limits
 
 - The support page's driver list comes from an internal endpoint of Dell's site, which Dell does
