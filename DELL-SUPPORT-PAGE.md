@@ -66,8 +66,8 @@ Headless and scheduled builds read the same value.
    is selected from the DCU catalog.
 2. **The support page is read.** Edge opens Dell's support site, and the model name (for example
    `Latitude 5440`) is looked up in the site's product list to find Dell's product code
-   (`latitude-14-5440-laptop`). The page's own driver list for that product and Windows version is
-   then fetched from inside the page. The site sends the list with every letter shifted three
+   (`latitude-14-5440-laptop`); see [Which product is the model](#which-product-is-the-model). The
+   page's own driver list for that product and Windows version is then fetched from inside the page. The site sends the list with every letter shifted three
    places, and it is shifted back here the same way the page's own script does.
 3. **Selection.** From the support page list, everything of type `DRVR` and `UTIL` is taken.
    The Intel Chipset Device Software is a `UTIL`. Two things are left out: the *Dell Command |
@@ -83,10 +83,51 @@ Headless and scheduled builds read the same value.
 6. **Package.** Extraction, the INF check and the WIM are Driver Automation Tool's existing Latest
    Drivers pipeline, unchanged.
 
-If Dell's product list does not have exactly one product with the model's name, the build stops and
-lists the closest products. Set the product code yourself in the registry value
-`DellSupportProductCodes`: one `Model=product-code` pair per line, or pairs separated by `;`, for
-example `Latitude 5440=latitude-14-5440-laptop`.
+### Which product is the model
+
+Dell's support site knows a model by its product code, not by its SystemID, and one model name can
+find several products: a laptop and a 2-in-1, or the form factors and *Plus* versions of a desktop.
+The model name can also differ from the site's (DCU's *OptiPlex SFF 7020* is *OptiPlex Small Form
+Factor 7020* on the site). The model's SystemIDs, which Driver Automation Tool already has for
+every model, decide:
+
+1. Every product with the model's name is read; if none matches, every product with the model's
+   family and numbers (*OptiPlex … 7020*).
+2. Each product's download list is compared with the DCU catalog for the model's SystemIDs,
+   Dell's older releases of each download included. The BIOS decides first, since every platform
+   has its own BIOS. Among the products whose BIOS matches, the one sharing the most release IDs
+   with DCU is used, and on a tie the one whose name is closest to the model's.
+3. A product that shares nothing with DCU is never used. If no product matches, the model stops
+   with an error that lists the products tried and how each matched.
+
+Nothing has to be set by hand. The registry value `DellSupportProductCodes` (`Model=product-code`
+pairs, one per line or separated by `;`) still overrides the lookup, should Dell's product list
+ever not find a model.
+
+Tested on 19 December 2026 with nine DCU models (SystemIDs from the DCU catalog):
+
+| DCU model | Products found by name | Chosen |
+|---|---|---|
+| Latitude 5440 | 1 | `latitude-14-5440-laptop` |
+| Latitude 7440 | 1 | `latitude-14-7440-2-in-1-laptop` |
+| Latitude 3450 | 2 | `latitude-14-3450-laptop` (the other shares no BIOS and no download) |
+| OptiPlex SFF 7020 | 0 by name, 10 by family and number | `optiplex-7020-small-ff` |
+| OptiPlex Tower 7020 | 1 | `optiplex-7020t-desktop` |
+| OptiPlex Micro 7020 | 1 | `optiplex-7020-micro` |
+| Dell Pro 14 Plus PB14250 | 1 | `dell-pro-pb14250-2-in-1-laptop` |
+| Dell Pro 14 Plus PB14255 | 1 | `dell-pro-pb14255-2-in-1-laptop` |
+| Precision 3680 Tower | 2 | `precision-t3680-workstation` (70 shared downloads against 68) |
+
+### When the support page cannot be read
+
+The model stops: no package is built for it, and the build goes on with the next model. The log
+and Driver Automation Tool's failure report give the reason and what to check, for example
+*Could not read Dell's support page for Latitude 5440: Dell refused the browser (Access Denied).
+Check that https://www.dell.com/support opens in Edge in this Windows session, or turn off 'Dell:
+latest versions from Dell's support page'.* The build does not fall back to DCU alone, since a
+package that silently lacks drivers is what the option is there to prevent. With package type
+*All*, the model's BIOS package also stops, as it does for any driver failure in Driver Automation
+Tool.
 
 ## How the newest release is chosen
 
@@ -231,7 +272,7 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | File | Change |
 |---|---|
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion` |
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Four exported functions, for testing |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
-| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, the driver pack). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, the driver pack, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |

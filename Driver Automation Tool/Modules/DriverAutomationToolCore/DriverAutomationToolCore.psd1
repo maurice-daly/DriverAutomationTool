@@ -16,6 +16,7 @@
         'Merge-DATDellSupportPageComponent',
         'Compare-DATDellRelease',
         'Get-DATDellDriverPackContent',
+        'Select-DATDellSupportProduct',
         'Get-DATOEMModelInfo',
         'Get-DATOEMDownloadLinks',
         'Find-DATLenovoModelType',

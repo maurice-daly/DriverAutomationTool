@@ -8,12 +8,13 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 
 $script:failed = 0
+function Write-DATLogEntry { param($Value, $Severity) }
 function Assert-That([bool]$Condition, [string]$What) {
     if ($Condition) { Write-Host "  ok    $What" } else { Write-Host "  FAIL  $What" -ForegroundColor Red; $script:failed++ }
 }
@@ -90,6 +91,26 @@ Assert-That ($m.Rows[0].Category -eq 'Driver pack' -and $m.Rows[0].DriverPack_Id
 Assert-That (@($m.Rows | Where-Object { $_.SupportPage_Id -eq 'J3VXM' }).DriverPack_Id -eq 'J3NY1') 'the pack''s older release is shown next to the driver'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Only in driver pack*' }).DriverPack_Id -eq 'KVVGF') 'a pack-only driver is reported'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
+
+Write-Host 'Which product on the support site is the model'
+function New-Dl($Id, $Type = 'DRVR', [string[]]$Older = @()) { [pscustomobject]@{ DriverId = $Id; Type = $Type; OtherVersions = $Older; Predecessor = '' } }
+$laptop = [pscustomobject]@{ Code = 'optiplex-7010-micro'; Name = 'OptiPlex 7010 Micro'; Drivers = @((New-Dl 'BIOS1' 'BIOS' @('BIOS0')), (New-Dl 'AUD1'), (New-Dl 'NIC1')) }
+$tower  = [pscustomobject]@{ Code = 'optiplex-7010-tower'; Name = 'OptiPlex 7010 Tower'; Drivers = @((New-Dl 'BIOS9' 'BIOS'), (New-Dl 'AUD1'), (New-Dl 'NIC1'), (New-Dl 'GPU1')) }
+$p = Select-DATDellSupportProduct -Model 'OptiPlex 7010' -Candidates @($laptop, $tower) -ReferenceIds @('AUD1', 'NIC1', 'GPU1', 'BIOS0') -ReferenceBiosIds @('BIOS0')
+Assert-That ($p.ProductCode -eq 'optiplex-7010-micro') 'the BIOS decides, also through Dell''s older BIOS releases'
+$p = Select-DATDellSupportProduct -Model 'OptiPlex 7010' -Candidates @($laptop, $tower) -ReferenceIds @('AUD1', 'NIC1', 'GPU1')
+Assert-That ($p.ProductCode -eq 'optiplex-7010-tower') 'without a BIOS match, the most shared release IDs decide'
+$p = Select-DATDellSupportProduct -Model 'OptiPlex 7010' -Candidates @($laptop, $tower) -ReferenceIds @('XXX1') -NoThrow
+Assert-That ($null -eq $p) 'a product that shares nothing with DCU is never chosen'
+$p = Select-DATDellSupportProduct -Model 'OptiPlex 7010' -Candidates @($laptop, $tower) -NoThrow
+Assert-That ($null -eq $p) 'two products and no SystemIDs: no guess'
+$p = Select-DATDellSupportProduct -Model 'OptiPlex 7010' -Candidates @($tower)
+Assert-That ($p.ProductCode -eq 'optiplex-7010-tower' -and @($p.Notes).Count -eq 0) 'one product and no SystemIDs: the name decides'
+
+$plus = [pscustomobject]@{ Code = 'optiplex-7020t-plus-desktop'; Name = 'OptiPlex Tower Plus 7020'; Drivers = $tower.Drivers }
+$towerNamed = [pscustomobject]@{ Code = 'optiplex-7020t-desktop'; Name = 'OptiPlex Tower 7020'; Drivers = $tower.Drivers }
+$p = Select-DATDellSupportProduct -Model 'OptiPlex Tower 7020' -Candidates @($plus, $towerNamed) -ReferenceIds @('AUD1', 'NIC1', 'GPU1', 'BIOS9') -ReferenceBiosIds @('BIOS9')
+Assert-That ($p.ProductCode -eq 'optiplex-7020t-desktop' -and @($p.Notes | Where-Object { $_ -like '*Warning*' }).Count -eq 0) 'equal matches with the same list: the closest name, no warning'
 
 if ($script:failed -gt 0) { Write-Host "$($script:failed) failed" -ForegroundColor Red; exit 1 }
 Write-Host 'All passed'

@@ -14005,14 +14005,22 @@ function Get-DATDellSupportDriverList {
         as the page itself does.
         Returns ProductCode, ProductName and Drivers (the list's entries as Dell sends them).
     .PARAMETER ProductCode
-        Dell's product code (e.g. latitude-14-5440-laptop), when the model name does not find
-        exactly one product.
+        Dell's product code (e.g. latitude-14-5440-laptop). Not needed: the product is found from
+        the model name and checked against the model's SystemIDs (ReferenceIds).
+    .PARAMETER ReferenceIds
+        Release IDs in the DCU catalog for the model's SystemIDs. When the model name finds several
+        products, or one whose downloads do not match, the product whose list shares the model's
+        BIOS and most release IDs is used (Select-DATDellSupportProduct).
+    .PARAMETER ReferenceBiosIds
+        The BIOS release IDs among ReferenceIds.
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$Model,
         [Parameter(Mandatory)][string]$WindowsVersion,
-        [string]$ProductCode
+        [string]$ProductCode,
+        [string[]]$ReferenceIds = @(),
+        [string[]]$ReferenceBiosIds = @()
     )
 
     $osCode = if ($WindowsVersion -like '*Windows 10*') { 'WT64A' } else { 'W2021' }
@@ -14023,8 +14031,31 @@ function Get-DATDellSupportDriverList {
         # Dell's bot protection sets its cookies from the page's own scripts: give them time
         Start-Sleep -Seconds 5
 
+        # One product's driver list, read from inside the product's own page
+        $readList = {
+            param ([string]$Code)
+            Open-DATEdgePage -Session $session -Url "https://www.dell.com/support/product-details/en-us/product/$Code/drivers"
+            $codeJs = ConvertTo-Json -InputObject "$Code" -Compress
+            $listJson = Invoke-DATEdgeScript -Session $session -TimeoutSec 180 -Expression @"
+(async () => {
+  const unshift = t => t.replace(/[a-zA-Z]/g, c => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode((c.charCodeAt(0) - b + 23) % 26 + b); });
+  const u = '/support/driver/en-us/dep/driverlist/packdriversbyproduct?productcode=' + encodeURIComponent($codeJs) + '&oscode=$osCode&initialload=true&dapPC=&dapOS=';
+  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*' }, credentials: 'include' });
+  const t = await r.text();
+  if (r.status !== 200) return JSON.stringify({ status: r.status, error: t.substring(0, 300) });
+  let j; try { j = JSON.parse(t); } catch (e) { j = JSON.parse(unshift(t)); }
+  return JSON.stringify({ status: 200, noDrivers: j.IsNoDriversFound, drivers: j.DriverListData || [] });
+})()
+"@
+            $list = $listJson | ConvertFrom-Json
+            if ($list.status -ne 200) { throw "Dell's support site answered $($list.status) for the driver list of $Code`: $($list.error)" }
+            @($list.drivers)
+        }
+
         $productName = $null
-        if ([string]::IsNullOrWhiteSpace($ProductCode)) {
+        if (-not [string]::IsNullOrWhiteSpace($ProductCode)) {
+            $drivers = @(& $readList $ProductCode)
+        } else {
             $modelJs = ConvertTo-Json -InputObject "$Model" -Compress
             $lookup = Invoke-DATEdgeScript -Session $session -Expression @"
 (async () => {
@@ -14036,7 +14067,12 @@ function Get-DATDellSupportDriverList {
       const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
       const exact = all.filter(p => norm(p.PN) === want || norm(p.PN) === 'dell ' + want);
       const words = want.split(' ');
-      const near = all.filter(p => words.every(w => norm(p.PN).split(' ').includes(w))).slice(0, 15);
+      const has = (p, w) => norm(p.PN).split(' ').includes(w);
+      // Close names: every word of the model's name, or its family and its numbers
+      // (OptiPlex SFF 7020 is called OptiPlex Small Form Factor 7020 on the site)
+      const key = words.filter((w, i) => i === 0 || /\d/.test(w));
+      const near = all.filter(p => words.every(w => has(p, w)))
+        .concat(all.filter(p => key.every(w => has(p, w)) && !words.every(w => has(p, w)))).slice(0, 15);
       return JSON.stringify({ status: 200, count: all.length, exact: exact, near: near });
     }
     await new Promise(res => setTimeout(res, 3000));
@@ -14047,37 +14083,123 @@ function Get-DATDellSupportDriverList {
             $found = $lookup | ConvertFrom-Json
             if ($found.status -ne 200) { throw "Dell's product list could not be read from the support site" }
             $exact = @($found.exact)
-            if ($exact.Count -eq 1) {
-                $ProductCode = $exact[0].PC; $productName = $exact[0].PN
-            } else {
-                $near = (@($found.near) | ForEach-Object { "$($_.PN) ($($_.PC))" }) -join '; '
-                throw "Dell's product list has $($exact.Count) products named '$Model' -- set the product code for this model. Close matches: $near"
+            $near = @($found.near | Where-Object { $exact.PC -notcontains $_.PC })
+            # The name decides when it finds one product and no SystemIDs are known. Otherwise every
+            # product with the name (or, if none or the one does not match, every close name) is
+            # read and checked against the model's SystemIDs in the DCU catalog.
+            $tryProducts = {
+                param ($Products)
+                @(foreach ($p in @($Products | Select-Object -First 10)) {
+                    $list = @()
+                    try { $list = @(& $readList "$($p.PC)") } catch {
+                        Write-DATLogEntry -Value "[Dell Support] $($p.PN) ($($p.PC)): $($_.Exception.Message)" -Severity 2
+                    }
+                    [pscustomobject]@{ Code = "$($p.PC)"; Name = "$($p.PN)"; Drivers = $list }
+                })
             }
+            if ($exact.Count -eq 1 -and $ReferenceIds.Count -eq 0) {
+                $pick = [pscustomobject]@{ ProductCode = "$($exact[0].PC)"; ProductName = "$($exact[0].PN)"; Drivers = @(& $readList "$($exact[0].PC)"); Notes = @() }
+            } else {
+                # @() throughout: Windows PowerShell 5.1 gives a single object no Count
+                $candidates = @(& $tryProducts $exact)
+                $pick = if ($candidates.Count -gt 0) {
+                    Select-DATDellSupportProduct -Model $Model -Candidates $candidates -ReferenceIds $ReferenceIds -ReferenceBiosIds $ReferenceBiosIds -NoThrow
+                }
+                if (-not $pick -and $near.Count -gt 0) {
+                    $candidates = @($candidates) + @(& $tryProducts $near)
+                    $pick = Select-DATDellSupportProduct -Model $Model -Candidates $candidates -ReferenceIds $ReferenceIds -ReferenceBiosIds $ReferenceBiosIds -NoThrow
+                }
+                if (-not $pick) {
+                    $tried = if (@($candidates).Count -gt 0) { (@($candidates) | ForEach-Object { "$($_.Name) ($($_.Code))" }) -join '; ' } else { 'none' }
+                    throw "No product on Dell's support site matches $Model and its SystemIDs. Products tried: $tried"
+                }
+            }
+            foreach ($note in @($pick.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
+            $ProductCode = $pick.ProductCode; $productName = $pick.ProductName; $drivers = @($pick.Drivers)
             Write-DATLogEntry -Value "[Dell Support] '$Model' is Dell product $ProductCode ($productName)" -Severity 1
         }
 
-        Open-DATEdgePage -Session $session -Url "https://www.dell.com/support/product-details/en-us/product/$ProductCode/drivers"
-        $codeJs = ConvertTo-Json -InputObject "$ProductCode" -Compress
-        $listJson = Invoke-DATEdgeScript -Session $session -TimeoutSec 180 -Expression @"
-(async () => {
-  const unshift = t => t.replace(/[a-zA-Z]/g, c => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode((c.charCodeAt(0) - b + 23) % 26 + b); });
-  const u = '/support/driver/en-us/dep/driverlist/packdriversbyproduct?productcode=' + encodeURIComponent($codeJs) + '&oscode=$osCode&initialload=true&dapPC=&dapOS=';
-  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*' }, credentials: 'include' });
-  const t = await r.text();
-  if (r.status !== 200) return JSON.stringify({ status: r.status, error: t.substring(0, 300) });
-  let j; try { j = JSON.parse(t); } catch (e) { j = JSON.parse(unshift(t)); }
-  return JSON.stringify({ status: 200, noDrivers: j.IsNoDriversFound, drivers: j.DriverListData || [] });
-})()
-"@
-        $list = $listJson | ConvertFrom-Json
-        if ($list.status -ne 200) { throw "Dell's support site answered $($list.status) for the driver list of $ProductCode`: $($list.error)" }
-        $drivers = @($list.drivers)
         if ($drivers.Count -eq 0) { throw "Dell's support site lists no downloads for $ProductCode ($WindowsVersion, $osCode)" }
         Write-DATLogEntry -Value "[Dell Support] $ProductCode ($osCode): $($drivers.Count) downloads -- $((($drivers | Group-Object Type | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))" -Severity 1
         return [pscustomobject]@{ ProductCode = $ProductCode; ProductName = $productName; OsCode = $osCode; Drivers = $drivers }
     } finally {
         Close-DATEdgeSession -Session $session
     }
+}
+
+function Select-DATDellSupportProduct {
+    <#
+    .SYNOPSIS
+        Chooses which product on Dell's support site is the model, from the products its name
+        finds, by the model's SystemIDs.
+    .DESCRIPTION
+        The support site knows products by product code, not by SystemID, and one model name can
+        find several products (a laptop and a 2-in-1, the form factors of a desktop). The DCU
+        catalog knows the model by SystemID. Each candidate's download list is compared with the
+        DCU release IDs for the model's SystemIDs, Dell's older releases of each download
+        included (OtherVersions, Predecessor):
+        - the BIOS decides first: every platform has its own BIOS, so a candidate whose BIOS is
+          one of the model's BIOS releases in DCU is the model;
+        - among those, or when no BIOS matches, the most shared release IDs decide.
+        A candidate that shares nothing with DCU is never chosen. With no ReferenceIds, only a
+        single candidate is accepted.
+        Returns ProductCode, ProductName, Drivers and Notes, or throws (with -NoThrow: $null)
+        when no candidate matches.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Model,
+        [object[]]$Candidates = @(),
+        [string[]]$ReferenceIds = @(),
+        [string[]]$ReferenceBiosIds = @(),
+        [switch]$NoThrow
+    )
+    $fail = { param ($Text) if ($NoThrow) { return $null } throw $Text }
+    $refs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($ReferenceIds) + @($ReferenceBiosIds)) { if ($id) { [void]$refs.Add("$id".Trim()) } }
+    $biosRefs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($ReferenceBiosIds)) { if ($id) { [void]$biosRefs.Add("$id".Trim()) } }
+    $idsOf = { param ($d) @(@("$($d.DriverId)") + @($d.OtherVersions) + @($d.Predecessor) | ForEach-Object { if ($_ -is [string]) { $_ } elseif ($_.DriverId) { "$($_.DriverId)" } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() }) }
+
+    $candidates = @($Candidates | Where-Object { $_ } | Group-Object Code | ForEach-Object { $_.Group[0] })
+    if ($candidates.Count -eq 0) { return & $fail "Dell's product list has no product named '$Model'" }
+    if ($refs.Count -eq 0) {
+        if ($candidates.Count -eq 1) { $c = $candidates[0]; return [pscustomobject]@{ ProductCode = $c.Code; ProductName = $c.Name; Drivers = @($c.Drivers); Notes = @() } }
+        return & $fail "Dell's product list has $($candidates.Count) products for '$Model' ($((@($candidates | ForEach-Object { $_.Code })) -join ', ')) and no SystemIDs to choose by"
+    }
+
+    $scored = foreach ($c in $candidates) {
+        $shared = 0; $bios = $false
+        foreach ($d in @($c.Drivers)) {
+            $ids = & $idsOf $d
+            if (@($ids | Where-Object { $refs.Contains($_) }).Count -gt 0) { $shared++ }
+            if ("$($d.Type)" -eq 'BIOS' -and @($ids | Where-Object { $biosRefs.Contains($_) }).Count -gt 0) { $bios = $true }
+        }
+        [pscustomobject]@{ Candidate = $c; Shared = $shared; Bios = $bios; Total = @($c.Drivers).Count }
+    }
+    $summary = (@($scored | ForEach-Object { "$($_.Candidate.Code): BIOS $(if ($_.Bios) { 'matches' } else { 'does not match' }), $($_.Shared) of $($_.Total) downloads in DCU" })) -join '; '
+    $pool = @($scored | Where-Object { $_.Bios })
+    if ($pool.Count -eq 0) { $pool = @($scored | Where-Object { $_.Shared -gt 0 }) }
+    if ($pool.Count -eq 0) {
+        Write-DATLogEntry -Value "[Dell Support] No product for '$Model' matches its SystemIDs: $summary" -Severity 2
+        return & $fail "No product for '$Model' shares a download with the DCU catalog for its SystemIDs ($summary)"
+    }
+    # Equal matches: the name closest to the model's (OptiPlex Tower 7020 before OptiPlex Tower Plus 7020)
+    $words = { param ($Text) @("$Text".ToLowerInvariant() -replace '^dell\s+', '' -split '\s+' | Where-Object { $_ }) }
+    $modelWords = & $words $Model
+    foreach ($e in $pool) {
+        $nameWords = & $words $e.Candidate.Name
+        $e | Add-Member -NotePropertyName Distance -NotePropertyValue (@($modelWords | Where-Object { $nameWords -notcontains $_ }).Count + @($nameWords | Where-Object { $modelWords -notcontains $_ }).Count)
+    }
+    $best = $pool | Sort-Object @{ Expression = 'Shared'; Descending = $true }, @{ Expression = 'Distance'; Ascending = $true } | Select-Object -First 1
+    $notes = @()
+    if ($candidates.Count -gt 1 -or -not $best.Bios) {
+        $notes += "Chose $($best.Candidate.Code) for $Model by its SystemIDs ($summary)"
+    }
+    $bestIds = @($best.Candidate.Drivers | ForEach-Object { "$($_.DriverId)" } | Sort-Object) -join ','
+    $tied = @($pool | Where-Object { $_ -ne $best -and $_.Shared -eq $best.Shared -and (@($_.Candidate.Drivers | ForEach-Object { "$($_.DriverId)" } | Sort-Object) -join ',') -ne $bestIds })
+    if ($tied.Count -gt 0) { $notes += "[Warning] $((@($tied | ForEach-Object { $_.Candidate.Code })) -join ', ') matched as well as $($best.Candidate.Code), with other downloads -- $($best.Candidate.Code) was used, as its name is closest" }
+    return [pscustomobject]@{ ProductCode = $best.Candidate.Code; ProductName = $best.Candidate.Name; Drivers = @($best.Candidate.Drivers); Notes = $notes }
 }
 
 function Get-DATDellDriverPackContent {
@@ -14790,8 +14912,28 @@ function Invoke-DATDellLatestDriverPackage {
     # catalog lags it and lacks drivers it lists (#940). DCU components the page does not list are kept.
     if ((Get-DATDellLatestDriverSource) -eq 'SupportPage') {
         if ($Architecture -ne 'x64') { throw "Dell's support page lists x64 drivers only, and this build is $Architecture" }
-        $productCode = Get-DATDellSupportProductCode -Model $Model
-        $supportList = Get-DATDellSupportDriverList -Model $Model -WindowsVersion $WindowsVersion -ProductCode $productCode
+        # The release IDs DCU has for the model's SystemIDs, BIOS included: they tell which product on
+        # the support site is this model when its name finds several
+        $refIds = [System.Collections.Generic.List[string]]::new()
+        $refBiosIds = [System.Collections.Generic.List[string]]::new()
+        foreach ($c in $components) {
+            $rid = Get-DcuAttr -Node $c -Names @('releaseID', 'packageID', 'identifier')
+            if (-not $rid) { continue }
+            if ($systemSKUs.Count -gt 0) {
+                $compSysIds = @($c.SupportedSystems.Brand.Model | ForEach-Object { Get-DcuAttr -Node $_ -Names @('systemID', 'SystemID', 'systemId') }) | Where-Object { $_ }
+                if ($compSysIds.Count -gt 0 -and -not ($compSysIds | Where-Object { $systemSKUs -contains $_ })) { continue }
+            }
+            $refIds.Add($rid)
+            $ctype = Get-DcuAttr -Node $c.ComponentType -Names @('value', 'Value')
+            if (-not $ctype) { $ctype = Get-DcuAttr -Node $c -Names @('componentType', 'ComponentType') }
+            if ("$ctype" -ieq 'BIOS') { $refBiosIds.Add($rid) }
+        }
+        try {
+            $supportList = Get-DATDellSupportDriverList -Model $Model -WindowsVersion $WindowsVersion `
+                -ProductCode (Get-DATDellSupportProductCode -Model $Model) -ReferenceIds $refIds -ReferenceBiosIds $refBiosIds
+        } catch {
+            throw "Could not read Dell's support page for $Model`: $($_.Exception.Message). Check that https://www.dell.com/support opens in Edge in this Windows session, or turn off 'Dell: latest versions from Dell's support page'."
+        }
         # The model's driver pack (DriverPackCatalog), driver by driver, for the report only
         $packContent = $null
         try {
