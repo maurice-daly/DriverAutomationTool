@@ -13783,6 +13783,854 @@ function Invoke-DATDellLatestComponent {
     Publish-DATDriverPackExplorerRow -Root $stagingDir -Path $outDir -OEM 'Dell' -Label "Dell driver: $($dup.Name)"
 }
 
+#region Dell support page driver list (Edge, DevTools protocol)
+
+function Get-DATDellLatestDriverSource {
+    <#
+    .SYNOPSIS
+        Returns where Dell "Latest Drivers" builds take their driver versions from: 'DCU' (default)
+        or 'SupportPage'.
+    .DESCRIPTION
+        'DCU' uses the Dell Command Update catalog alone. 'SupportPage' also reads the model's
+        driver list on Dell's support site, which Dell updates before the DCU catalog and which
+        lists drivers the catalog lacks (the Intel Chipset Device Software, #940). Read from the
+        'DellLatestDriverSource' registry value.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    $v = (Get-ItemProperty -Path $global:RegPath -Name 'DellLatestDriverSource' -ErrorAction SilentlyContinue).DellLatestDriverSource
+    if ("$v" -eq 'SupportPage') { return 'SupportPage' }
+    return 'DCU'
+}
+
+function Get-DATDellSupportProductCode {
+    <#
+    .SYNOPSIS
+        The Dell product code set for a model, or $null to look the model up by name.
+    .DESCRIPTION
+        Read from the 'DellSupportProductCodes' registry value, lines or semicolon-separated pairs
+        of Model=product-code (Latitude 5440=latitude-14-5440-laptop). Needed only when Dell's
+        product list does not have exactly one product with the model's name.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Model)
+    $v = (Get-ItemProperty -Path $global:RegPath -Name 'DellSupportProductCodes' -ErrorAction SilentlyContinue).DellSupportProductCodes
+    foreach ($pair in @("$v" -split '[;\r\n]+')) {
+        $parts = $pair -split '=', 2
+        if ($parts.Count -eq 2 -and $parts[0].Trim() -ieq $Model.Trim()) { return $parts[1].Trim() }
+    }
+    return $null
+}
+
+function New-DATEdgeSession {
+    <#
+    .SYNOPSIS
+        Starts Microsoft Edge with a temporary profile and connects to it over the DevTools
+        protocol on 127.0.0.1. Returns the session for Invoke-DATEdgeCdp and Close-DATEdgeSession.
+    .DESCRIPTION
+        Dell's support site refuses scripted HTTP clients and headless browsers, so the driver
+        list is read by a normal Edge window, as a person would open the page. The window is
+        placed off-screen, so nothing shows. A window needs a desktop: the calling process must
+        run in a signed-in user's session, not session 0 (a service, or a scheduled task set to
+        run whether the user is signed in or not).
+    #>
+    [CmdletBinding()]
+    param (
+        [int]$StartTimeoutSec = 30
+    )
+
+    if ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
+        throw "Reading Dell's support page needs a signed-in Windows session: Edge opens a window (off-screen) and Dell refuses headless browsers. Run the build from a signed-in session, or set the Dell driver source back to DCU."
+    }
+    $edge = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $edge) { throw "Microsoft Edge was not found, and reading Dell's support page needs it" }
+
+    # A free local port for the DevTools endpoint
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+
+    $profileDir = Join-Path $env:TEMP ("DATEdge-" + [guid]::NewGuid().ToString('N'))
+    $edgeArgs = @(
+        "--remote-debugging-port=$port", "--user-data-dir=`"$profileDir`"",
+        '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+        '--window-position=-32000,-32000', '--window-size=1280,900', 'about:blank'
+    )
+    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
+    $session = [pscustomobject]@{
+        Process    = $proc
+        ProfileDir = $profileDir
+        Port       = $port
+        Socket     = $null
+        NextId     = 0
+        Receive    = $null
+        Stream     = New-Object System.IO.MemoryStream
+        Buffer     = New-Object byte[] 4194304
+    }
+    try {
+        $target = $null
+        $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
+        while (-not $target -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            try {
+                # Parenthesised so that Windows PowerShell 5.1 enumerates the JSON array it returns as one object
+                $target = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/json" -UseBasicParsing -TimeoutSec 5) |
+                    Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+            } catch { $target = $null }
+        }
+        if (-not $target) { throw "Edge did not open its DevTools endpoint within $StartTimeoutSec seconds" }
+        $ws = New-Object System.Net.WebSockets.ClientWebSocket
+        $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+        $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+        $session.Socket = $ws
+        return $session
+    } catch {
+        Close-DATEdgeSession -Session $session
+        throw
+    }
+}
+
+function Receive-DATEdgeMessage {
+    <#
+    .SYNOPSIS
+        Receives one DevTools message, or $null when none arrives within TimeoutMs. A receive that
+        times out is kept on the session and awaited by the next call (a WebSocket allows only one
+        outstanding receive).
+    #>
+    param ($Session, [int]$TimeoutMs = 1000)
+    while ($true) {
+        if ($null -eq $Session.Receive) {
+            $Session.Receive = $Session.Socket.ReceiveAsync([ArraySegment[byte]]$Session.Buffer, [Threading.CancellationToken]::None)
+        }
+        if (-not $Session.Receive.Wait($TimeoutMs)) { return $null }
+        $result = $Session.Receive.Result
+        $Session.Receive = $null
+        $Session.Stream.Write($Session.Buffer, 0, $result.Count)
+        if ($result.EndOfMessage) {
+            $text = [System.Text.Encoding]::UTF8.GetString($Session.Stream.ToArray())
+            $Session.Stream.Dispose()
+            $Session.Stream = New-Object System.IO.MemoryStream
+            return ($text | ConvertFrom-Json)
+        }
+    }
+}
+
+function Invoke-DATEdgeCdp {
+    <#
+    .SYNOPSIS
+        Sends a DevTools command to the Edge session and returns its result. Events that arrive
+        meanwhile are discarded.
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Method, [hashtable]$Params = @{}, [int]$TimeoutSec = 90)
+    $Session.NextId++
+    $id = $Session.NextId
+    $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $Session.Socket.SendAsync([ArraySegment[byte]]$bytes, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $msg = Receive-DATEdgeMessage -Session $Session -TimeoutMs 1000
+        if ($null -ne $msg -and $msg.id -eq $id) {
+            if ($msg.error) { throw "Edge $Method failed: $($msg.error.message)" }
+            return $msg.result
+        }
+    }
+    throw "Edge did not answer $Method within $TimeoutSec seconds"
+}
+
+function Invoke-DATEdgeScript {
+    <#
+    .SYNOPSIS
+        Runs JavaScript in the page and returns its value (a promise is awaited).
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Expression, [int]$TimeoutSec = 90)
+    $r = Invoke-DATEdgeCdp -Session $Session -Method 'Runtime.evaluate' -TimeoutSec $TimeoutSec -Params @{
+        expression = $Expression; awaitPromise = $true; returnByValue = $true
+    }
+    if ($r.exceptionDetails) { throw "Script in Edge failed: $($r.exceptionDetails.text) $($r.exceptionDetails.exception.description)" }
+    return $r.result.value
+}
+
+function Open-DATEdgePage {
+    <#
+    .SYNOPSIS
+        Navigates the Edge session to Url and waits until the document has loaded.
+    #>
+    param ($Session, [Parameter(Mandatory)][string]$Url, [int]$TimeoutSec = 60)
+    $nav = Invoke-DATEdgeCdp -Session $Session -Method 'Page.navigate' -Params @{ url = $Url }
+    if ($nav.errorText) { throw "Edge could not open $Url ($($nav.errorText))" }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        Start-Sleep -Seconds 1
+        $state = Invoke-DATEdgeScript -Session $Session -Expression 'document.readyState'
+    } while ($state -ne 'complete' -and (Get-Date) -lt $deadline)
+    $title = Invoke-DATEdgeScript -Session $Session -Expression 'document.title'
+    if ($title -match 'Access Denied') { throw "Dell refused the browser (${Url}: Access Denied)" }
+}
+
+function Close-DATEdgeSession {
+    <#
+    .SYNOPSIS
+        Closes the DevTools connection, stops the Edge processes the session started and removes
+        its temporary profile.
+    #>
+    param ($Session)
+    if ($null -eq $Session) { return }
+    try { if ($Session.Socket) { $Session.Socket.Dispose() } } catch { }
+    try { if ($Session.Process -and -not $Session.Process.HasExited) { Stop-Process -Id $Session.Process.Id -Force -ErrorAction SilentlyContinue } } catch { }
+    $profileDir = $Session.ProfileDir
+    if ($profileDir) {
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*$profileDir*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-DATDellSupportDriverList {
+    <#
+    .SYNOPSIS
+        Reads a Dell model's driver list from Dell's support site, as the "Drivers & Downloads"
+        page shows it.
+    .DESCRIPTION
+        Opens Dell's support site in Edge (New-DATEdgeSession), looks the model up in the site's
+        product list (the same list the search box uses) and fetches the page's own driver list
+        for the model and OS from inside the page. The list carries every download the page shows,
+        with its type (DRVR, UTIL, FRMW, APP, BIOS), version, release date, download URL and SHA256.
+        The site sends the list with each letter shifted three places; it is shifted back here,
+        as the page itself does.
+        Returns ProductCode, ProductName and Drivers (the list's entries as Dell sends them).
+    .PARAMETER ProductCode
+        Dell's product code (e.g. latitude-14-5440-laptop). Not needed: the product is found from
+        the model name and checked against the model's SystemIDs (ReferenceIds).
+    .PARAMETER ReferenceIds
+        Release IDs in the DCU catalog for the model's SystemIDs. When the model name finds several
+        products, or one whose downloads do not match, the product whose list shares the model's
+        BIOS and most release IDs is used (Select-DATDellSupportProduct).
+    .PARAMETER ReferenceBiosIds
+        The BIOS release IDs among ReferenceIds.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Model,
+        [Parameter(Mandatory)][string]$WindowsVersion,
+        [string]$ProductCode,
+        [string[]]$ReferenceIds = @(),
+        [string[]]$ReferenceBiosIds = @()
+    )
+
+    $osCode = if ($WindowsVersion -like '*Windows 10*') { 'WT64A' } else { 'W2021' }
+    $session = New-DATEdgeSession
+    try {
+        Write-DATLogEntry -Value "[Dell Support] Opening Dell's support site in Edge (off-screen)" -Severity 1
+        Open-DATEdgePage -Session $session -Url 'https://www.dell.com/support/home/en-us'
+        # Dell's bot protection sets its cookies from the page's own scripts: give them time
+        Start-Sleep -Seconds 5
+
+        # One product's driver list, read from inside the product's own page
+        $readList = {
+            param ([string]$Code)
+            Open-DATEdgePage -Session $session -Url "https://www.dell.com/support/product-details/en-us/product/$Code/drivers"
+            $codeJs = ConvertTo-Json -InputObject "$Code" -Compress
+            $listJson = Invoke-DATEdgeScript -Session $session -TimeoutSec 180 -Expression @"
+(async () => {
+  const unshift = t => t.replace(/[a-zA-Z]/g, c => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode((c.charCodeAt(0) - b + 23) % 26 + b); });
+  const u = '/support/driver/en-us/dep/driverlist/packdriversbyproduct?productcode=' + encodeURIComponent($codeJs) + '&oscode=$osCode&initialload=true&dapPC=&dapOS=';
+  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*' }, credentials: 'include' });
+  const t = await r.text();
+  if (r.status !== 200) return JSON.stringify({ status: r.status, error: t.substring(0, 300) });
+  let j; try { j = JSON.parse(t); } catch (e) { j = JSON.parse(unshift(t)); }
+  return JSON.stringify({ status: 200, noDrivers: j.IsNoDriversFound, drivers: j.DriverListData || [] });
+})()
+"@
+            $list = $listJson | ConvertFrom-Json
+            if ($list.status -ne 200) { throw "Dell's support site answered $($list.status) for the driver list of $Code`: $($list.error)" }
+            @($list.drivers)
+        }
+
+        $productName = $null
+        if (-not [string]::IsNullOrWhiteSpace($ProductCode)) {
+            $drivers = @(& $readList $ProductCode)
+        } else {
+            $modelJs = ConvertTo-Json -InputObject "$Model" -Compress
+            $lookup = Invoke-DATEdgeScript -Session $session -Expression @"
+(async () => {
+  const want = $modelJs.toLowerCase().replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 10; i++) {
+    const r = await fetch('/support/productsmfe/en-us/api/catalog/autosuggest?language=en&country=us', { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, credentials: 'include' });
+    if (r.status === 200) {
+      const all = await r.json();
+      const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const exact = all.filter(p => norm(p.PN) === want || norm(p.PN) === 'dell ' + want);
+      const words = want.split(' ');
+      const has = (p, w) => norm(p.PN).split(' ').includes(w);
+      // Close names: every word of the model's name, or its family and its numbers
+      // (OptiPlex SFF 7020 is called OptiPlex Small Form Factor 7020 on the site)
+      const key = words.filter((w, i) => i === 0 || /\d/.test(w));
+      const near = all.filter(p => words.every(w => has(p, w)))
+        .concat(all.filter(p => key.every(w => has(p, w)) && !words.every(w => has(p, w)))).slice(0, 15);
+      return JSON.stringify({ status: 200, count: all.length, exact: exact, near: near });
+    }
+    await new Promise(res => setTimeout(res, 3000));
+  }
+  return JSON.stringify({ status: -1 });
+})()
+"@
+            $found = $lookup | ConvertFrom-Json
+            if ($found.status -ne 200) { throw "Dell's product list could not be read from the support site" }
+            $exact = @($found.exact)
+            $near = @($found.near | Where-Object { $exact.PC -notcontains $_.PC })
+            # The name decides when it finds one product and no SystemIDs are known. Otherwise every
+            # product with the name (or, if none or the one does not match, every close name) is
+            # read and checked against the model's SystemIDs in the DCU catalog.
+            $tryProducts = {
+                param ($Products)
+                @(foreach ($p in @($Products | Select-Object -First 10)) {
+                    $list = @()
+                    try { $list = @(& $readList "$($p.PC)") } catch {
+                        Write-DATLogEntry -Value "[Dell Support] $($p.PN) ($($p.PC)): $($_.Exception.Message)" -Severity 2
+                    }
+                    [pscustomobject]@{ Code = "$($p.PC)"; Name = "$($p.PN)"; Drivers = $list }
+                })
+            }
+            if ($exact.Count -eq 1 -and $ReferenceIds.Count -eq 0) {
+                $pick = [pscustomobject]@{ ProductCode = "$($exact[0].PC)"; ProductName = "$($exact[0].PN)"; Drivers = @(& $readList "$($exact[0].PC)"); Notes = @() }
+            } else {
+                # @() throughout: Windows PowerShell 5.1 gives a single object no Count
+                $candidates = @(& $tryProducts $exact)
+                $pick = if ($candidates.Count -gt 0) {
+                    Select-DATDellSupportProduct -Model $Model -Candidates $candidates -ReferenceIds $ReferenceIds -ReferenceBiosIds $ReferenceBiosIds -NoThrow
+                }
+                if (-not $pick -and $near.Count -gt 0) {
+                    $candidates = @($candidates) + @(& $tryProducts $near)
+                    $pick = Select-DATDellSupportProduct -Model $Model -Candidates $candidates -ReferenceIds $ReferenceIds -ReferenceBiosIds $ReferenceBiosIds -NoThrow
+                }
+                if (-not $pick) {
+                    $tried = if (@($candidates).Count -gt 0) { (@($candidates) | ForEach-Object { "$($_.Name) ($($_.Code))" }) -join '; ' } else { 'none' }
+                    throw "No product on Dell's support site matches $Model and its SystemIDs. Products tried: $tried"
+                }
+            }
+            foreach ($note in @($pick.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
+            $ProductCode = $pick.ProductCode; $productName = $pick.ProductName; $drivers = @($pick.Drivers)
+            Write-DATLogEntry -Value "[Dell Support] '$Model' is Dell product $ProductCode ($productName)" -Severity 1
+        }
+
+        if ($drivers.Count -eq 0) { throw "Dell's support site lists no downloads for $ProductCode ($WindowsVersion, $osCode)" }
+        Write-DATLogEntry -Value "[Dell Support] $ProductCode ($osCode): $($drivers.Count) downloads -- $((($drivers | Group-Object Type | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))" -Severity 1
+        return [pscustomobject]@{ ProductCode = $ProductCode; ProductName = $productName; OsCode = $osCode; Drivers = $drivers }
+    } finally {
+        Close-DATEdgeSession -Session $session
+    }
+}
+
+function Select-DATDellSupportProduct {
+    <#
+    .SYNOPSIS
+        Chooses which product on Dell's support site is the model, from the products its name
+        finds, by the model's SystemIDs.
+    .DESCRIPTION
+        The support site knows products by product code, not by SystemID, and one model name can
+        find several products (a laptop and a 2-in-1, the form factors of a desktop). The DCU
+        catalog knows the model by SystemID. Each candidate's download list is compared with the
+        DCU release IDs for the model's SystemIDs, Dell's older releases of each download
+        included (OtherVersions, Predecessor):
+        - the BIOS decides first: every platform has its own BIOS, so a candidate whose BIOS is
+          one of the model's BIOS releases in DCU is the model;
+        - among those, or when no BIOS matches, the most shared release IDs decide.
+        A candidate that shares nothing with DCU is never chosen. With no ReferenceIds, only a
+        single candidate is accepted.
+        Returns ProductCode, ProductName, Drivers and Notes, or throws (with -NoThrow: $null)
+        when no candidate matches.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Model,
+        [object[]]$Candidates = @(),
+        [string[]]$ReferenceIds = @(),
+        [string[]]$ReferenceBiosIds = @(),
+        [switch]$NoThrow
+    )
+    $fail = { param ($Text) if ($NoThrow) { return $null } throw $Text }
+    $refs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($ReferenceIds) + @($ReferenceBiosIds)) { if ($id) { [void]$refs.Add("$id".Trim()) } }
+    $biosRefs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($ReferenceBiosIds)) { if ($id) { [void]$biosRefs.Add("$id".Trim()) } }
+    $idsOf = { param ($d) @(@("$($d.DriverId)") + @($d.OtherVersions) + @($d.Predecessor) | ForEach-Object { if ($_ -is [string]) { $_ } elseif ($_.DriverId) { "$($_.DriverId)" } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() }) }
+
+    $candidates = @($Candidates | Where-Object { $_ } | Group-Object Code | ForEach-Object { $_.Group[0] })
+    if ($candidates.Count -eq 0) { return & $fail "Dell's product list has no product named '$Model'" }
+    if ($refs.Count -eq 0) {
+        if ($candidates.Count -eq 1) { $c = $candidates[0]; return [pscustomobject]@{ ProductCode = $c.Code; ProductName = $c.Name; Drivers = @($c.Drivers); Notes = @() } }
+        return & $fail "Dell's product list has $($candidates.Count) products for '$Model' ($((@($candidates | ForEach-Object { $_.Code })) -join ', ')) and no SystemIDs to choose by"
+    }
+
+    $scored = foreach ($c in $candidates) {
+        $shared = 0; $bios = $false
+        foreach ($d in @($c.Drivers)) {
+            $ids = & $idsOf $d
+            if (@($ids | Where-Object { $refs.Contains($_) }).Count -gt 0) { $shared++ }
+            if ("$($d.Type)" -eq 'BIOS' -and @($ids | Where-Object { $biosRefs.Contains($_) }).Count -gt 0) { $bios = $true }
+        }
+        [pscustomobject]@{ Candidate = $c; Shared = $shared; Bios = $bios; Total = @($c.Drivers).Count }
+    }
+    $summary = (@($scored | ForEach-Object { "$($_.Candidate.Code): BIOS $(if ($_.Bios) { 'matches' } else { 'does not match' }), $($_.Shared) of $($_.Total) downloads in DCU" })) -join '; '
+    $pool = @($scored | Where-Object { $_.Bios })
+    if ($pool.Count -eq 0) { $pool = @($scored | Where-Object { $_.Shared -gt 0 }) }
+    if ($pool.Count -eq 0) {
+        Write-DATLogEntry -Value "[Dell Support] No product for '$Model' matches its SystemIDs: $summary" -Severity 2
+        return & $fail "No product for '$Model' shares a download with the DCU catalog for its SystemIDs ($summary)"
+    }
+    # Equal matches: the name closest to the model's (OptiPlex Tower 7020 before OptiPlex Tower Plus 7020)
+    $words = { param ($Text) @("$Text".ToLowerInvariant() -replace '^dell\s+', '' -split '\s+' | Where-Object { $_ }) }
+    $modelWords = & $words $Model
+    foreach ($e in $pool) {
+        $nameWords = & $words $e.Candidate.Name
+        $e | Add-Member -NotePropertyName Distance -NotePropertyValue (@($modelWords | Where-Object { $nameWords -notcontains $_ }).Count + @($nameWords | Where-Object { $modelWords -notcontains $_ }).Count)
+    }
+    $best = $pool | Sort-Object @{ Expression = 'Shared'; Descending = $true }, @{ Expression = 'Distance'; Ascending = $true } | Select-Object -First 1
+    $notes = @()
+    if ($candidates.Count -gt 1 -or -not $best.Bios) {
+        $notes += "Chose $($best.Candidate.Code) for $Model by its SystemIDs ($summary)"
+    }
+    $bestIds = @($best.Candidate.Drivers | ForEach-Object { "$($_.DriverId)" } | Sort-Object) -join ','
+    $tied = @($pool | Where-Object { $_ -ne $best -and $_.Shared -eq $best.Shared -and (@($_.Candidate.Drivers | ForEach-Object { "$($_.DriverId)" } | Sort-Object) -join ',') -ne $bestIds })
+    if ($tied.Count -gt 0) { $notes += "[Warning] $((@($tied | ForEach-Object { $_.Candidate.Code })) -join ', ') matched as well as $($best.Candidate.Code), with other downloads -- $($best.Candidate.Code) was used, as its name is closest" }
+    return [pscustomobject]@{ ProductCode = $best.Candidate.Code; ProductName = $best.Candidate.Name; Drivers = @($best.Candidate.Drivers); Notes = $notes }
+}
+
+function Get-DATDellDriverPackContent {
+    <#
+    .SYNOPSIS
+        What the model's driver pack in Dell's DriverPackCatalog offers, driver by driver, for
+        the report of a support page build.
+    .DESCRIPTION
+        Finds the newest driver pack for the model's SystemIDs and Windows version in
+        DriverPackCatalog.cab, downloads it, checks its MD5 from the catalog and extracts it in
+        WorkDirectory. Dell puts each driver of the pack in a folder named by its release ID
+        (Latitude-5440\Win11\x64\audio\J3NY1_A00-00), which is the same ID the support page and
+        DCU use, so the drivers can be matched by it. The version and date are read from each
+        driver's INF files (DriverVer). The extracted files are removed afterwards.
+        Returns Pack (the pack's release ID, version, date and file) and Drivers (Identifier,
+        Category, Name, Version, ReleaseDate), or $null when the catalog has no pack for the model.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Model,
+        [string[]]$SystemSKUs = @(),
+        [Parameter(Mandatory)][string]$WindowsVersion,
+        [string]$Architecture = 'x64',
+        [Parameter(Mandatory)][string]$WorkDirectory,
+        [xml]$OEMLinks
+    )
+
+    # Windows PowerShell 5.1 draws a progress bar for every block Invoke-WebRequest reads, which makes
+    # a 2 GB download crawl (a few hundred KB/s); this function's scope only
+    $ProgressPreference = 'SilentlyContinue'
+    $proxyParams = Get-DATWebRequestProxy
+    $catalogUrl = $null
+    if ($OEMLinks) {
+        $catalogUrl = (($OEMLinks.OEM.Manufacturer | Where-Object { $_.Name -match 'Dell' }).Link |
+                Where-Object { $_.Type -eq 'XMLCabinetSource' } | Select-Object -ExpandProperty URL -First 1)
+    }
+    if ([string]::IsNullOrEmpty($catalogUrl)) { $catalogUrl = 'https://downloads.dell.com/catalog/DriverPackCatalog.cab' }
+    $work = Join-Path $WorkDirectory 'DriverPackReport'
+    if (Test-Path $work) { Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -Path $work -ItemType Directory -Force | Out-Null
+    try {
+        $cab = Join-Path $work 'DriverPackCatalog.cab'
+        Invoke-WebRequest -Uri $catalogUrl -OutFile $cab -UseBasicParsing -TimeoutSec 300 @proxyParams
+        & expand.exe "$cab" -F:* "$work" -R 2>&1 | Out-Null
+        $xmlFile = Get-ChildItem -Path $work -Filter '*.xml' | Select-Object -First 1
+        if (-not $xmlFile) { throw "DriverPackCatalog.xml not found after extraction" }
+        [xml]$catalog = Get-Content -Path $xmlFile.FullName -Raw
+        $osCode = if ($WindowsVersion -like '*Windows 10*') { 'Windows10' } else { 'Windows11' }
+        $modelKey = ($Model -replace '\s+', ' ').Trim()
+        $packs = foreach ($pkg in @($catalog.DriverPackManifest.DriverPackage)) {
+            $models = @($pkg.SupportedSystems.Brand.Model)
+            $hit = @($models | Where-Object {
+                    ($SystemSKUs.Count -gt 0 -and $SystemSKUs -contains "$($_.systemID)") -or
+                    ($SystemSKUs.Count -eq 0 -and ("$($_.name)" -ieq $modelKey -or "$($_.Display.'#cdata-section')".Trim() -ieq $modelKey))
+                })
+            if ($hit.Count -eq 0) { continue }
+            $os = @($pkg.SupportedOperatingSystems.OperatingSystem | Where-Object { "$($_.osCode)" -like "$osCode*" -and "$($_.osArch)" -ieq $Architecture })
+            if ($os.Count -eq 0) { continue }
+            $date = [datetime]::MinValue
+            [void][datetime]::TryParse("$($pkg.dateTime)", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$date)
+            [pscustomobject]@{ Identifier = "$($pkg.releaseID)"; Version = "$($pkg.dellVersion)"; Date = $date; Path = "$($pkg.path)"; MD5 = "$($pkg.hashMD5)"; Size = "$($pkg.size)" }
+        }
+        $pack = @($packs | Sort-Object Date -Descending) | Select-Object -First 1
+        if (-not $pack) {
+            Write-DATLogEntry -Value "[Dell Support] DriverPackCatalog has no $osCode $Architecture driver pack for $Model" -Severity 2
+            return $null
+        }
+        $baseUrl = ($catalogUrl -replace '/catalog/.*$', '')
+        $packUrl = "$baseUrl/$($pack.Path.TrimStart('/'))"
+        $packFile = Join-Path $work ([IO.Path]::GetFileName($pack.Path))
+        Write-DATLogEntry -Value "[Dell Support] Driver pack for the report: $($pack.Identifier) $($pack.Version) ($($pack.Date.ToString('yyyy-MM-dd'))), $packUrl" -Severity 1
+        Invoke-WebRequest -Uri $packUrl -OutFile $packFile -UseBasicParsing -TimeoutSec 3600 @proxyParams
+        if ($pack.MD5) {
+            $md5 = (Get-FileHash -Path $packFile -Algorithm MD5).Hash
+            if ($md5 -ne $pack.MD5.ToUpperInvariant()) { throw "the driver pack's MD5 $md5 does not match the catalog's $($pack.MD5)" }
+        }
+        $extractDir = Join-Path $work 'Extracted'
+        New-Item -Path $extractDir -ItemType Directory -Force | Out-Null
+        if ($packFile -like '*.cab') {
+            & expand.exe "$packFile" -F:* "$extractDir" 2>&1 | Out-Null
+        } else {
+            $p = Start-Process -FilePath $packFile -ArgumentList "/s /e=`"$extractDir`"" -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -ne 0) { throw "the driver pack did not extract (exit code $($p.ExitCode))" }
+        }
+        $drivers = foreach ($dir in @(Get-ChildItem -Path $extractDir -Recurse -Directory | Where-Object { $_.Name -match '^[0-9A-Z]{5}_A\d{2}' })) {
+            $id = $dir.Name.Substring(0, 5)
+            $best = $null
+            foreach ($inf in @(Get-ChildItem -Path $dir.FullName -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue)) {
+                $line = Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=\s*([0-9/]+)\s*,\s*([0-9.]+)' -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $line) { continue }
+                $verText = $line.Matches[0].Groups[2].Value
+                $dateText = $line.Matches[0].Groups[1].Value
+                $ver = $null; [void][version]::TryParse($verText, [ref]$ver)
+                if (-not $best -or ($ver -and $best.Ver -and $ver -gt $best.Ver)) {
+                    $best = [pscustomobject]@{ Ver = $ver; VerText = $verText; Date = $dateText; Inf = $inf.Name }
+                }
+            }
+            $infNames = @(Get-ChildItem -Path $dir.FullName -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique)
+            [pscustomobject]@{
+                Identifier  = $id
+                Category    = $dir.Parent.Name
+                Name        = "$($dir.Parent.Name): $((@($infNames | Select-Object -First 3)) -join ', ')$(if ($infNames.Count -gt 3) { ', ...' })"
+                Version     = if ($best) { "$($best.VerText) (INF $($best.Date))" } else { '' }
+                ReleaseDate = if ($best) { $best.Date } else { '' }
+            }
+        }
+        $drivers = @($drivers)
+        Write-DATLogEntry -Value "[Dell Support] Driver pack $($pack.Identifier) holds $($drivers.Count) drivers" -Severity 1
+        return [pscustomobject]@{ Pack = $pack; Drivers = $drivers }
+    } finally {
+        Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-DATDellDupFileKey {
+    <#
+    .SYNOPSIS
+        The part of a Dell DUP file name before its release ID: the same driver has the same key
+        in the DCU catalog and on the support page, whatever the version
+        (Realtek-High-Definition-Audio-Driver_J3VXM_WIN64_6.0.9954.2_A88.EXE ->
+        realtek-high-definition-audio-driver).
+    #>
+    param ([string]$FileName)
+    $name = [IO.Path]::GetFileNameWithoutExtension("$FileName")
+    if ($name -match '^(.+?)_[0-9A-Z]{5}(_|$)') { return $Matches[1].ToLowerInvariant() }
+    return $name.ToLowerInvariant()
+}
+
+function ConvertTo-DATDellVersionInfo {
+    <#
+    .SYNOPSIS
+        Splits a Dell version text into the vendor's version numbers and Dell's revision:
+        '6.0.9954.2, A88' -> Numbers 6,0,9954,2 and Revision 88; 'A28' -> Revision 28 only.
+    #>
+    param ([string]$Text)
+    $numbers = @()
+    $revision = -1
+    if ("$Text" -match '(?:^|[\s,])A(\d{2,3})\b') { $revision = [int]$Matches[1] }
+    if ("$Text" -match '(\d+(?:\.\d+)+)') {
+        $numbers = @($Matches[1] -split '\.' | ForEach-Object { [decimal]$_ })
+    }
+    return [pscustomobject]@{ Numbers = $numbers; Revision = $revision }
+}
+
+function Compare-DATDellRelease {
+    <#
+    .SYNOPSIS
+        Which of two releases of one driver is newer.
+    .DESCRIPTION
+        The release date decides. Dell renames drivers and vendors change how they number their
+        versions (Intel's graphics went from 31.0.101 to 32.0.101, the Intel NPU driver was called
+        AI Boost), so the version numbers decide only when the dates are the same or missing, and
+        only when both have the same number of parts. Dell's revision (A28) comes last.
+        Returns Result (1: A is newer, -1: B is newer, 0: they cannot be told apart), Basis
+        (Date, Version, Revision or None) and VersionDisagrees (the version numbers point the
+        other way than the date, which is how a changed numbering shows).
+    #>
+    param ($A, $B)
+    $va = ConvertTo-DATDellVersionInfo -Text "$($A.VendorVersion) $($A.Version)"
+    $vb = ConvertTo-DATDellVersionInfo -Text "$($B.VendorVersion) $($B.Version)"
+    $byVersion = 0
+    if ($va.Numbers.Count -gt 0 -and $va.Numbers.Count -eq $vb.Numbers.Count) {
+        for ($i = 0; $i -lt $va.Numbers.Count -and $byVersion -eq 0; $i++) {
+            $byVersion = [Math]::Sign($va.Numbers[$i] - $vb.Numbers[$i])
+        }
+    }
+    $byDate = 0
+    $da = if ($A.ReleaseSort -is [datetime]) { $A.ReleaseSort.Date } else { [datetime]::MinValue }
+    $db = if ($B.ReleaseSort -is [datetime]) { $B.ReleaseSort.Date } else { [datetime]::MinValue }
+    if ($da -ne [datetime]::MinValue -and $db -ne [datetime]::MinValue) { $byDate = [Math]::Sign(($da - $db).Ticks) }
+    if ($byDate -ne 0) {
+        return [pscustomobject]@{ Result = $byDate; Basis = 'Date'; VersionDisagrees = ($byVersion -ne 0 -and $byVersion -ne $byDate) }
+    }
+    if ($byVersion -ne 0) { return [pscustomobject]@{ Result = $byVersion; Basis = 'Version'; VersionDisagrees = $false } }
+    if ($va.Revision -ge 0 -and $vb.Revision -ge 0 -and $va.Revision -ne $vb.Revision) {
+        return [pscustomobject]@{ Result = [Math]::Sign($va.Revision - $vb.Revision); Basis = 'Revision'; VersionDisagrees = $false }
+    }
+    return [pscustomobject]@{ Result = 0; Basis = 'None'; VersionDisagrees = $false }
+}
+
+function Merge-DATDellSupportPageComponent {
+    <#
+    .SYNOPSIS
+        Merges the drivers on Dell's support page into the DCU selection of a Latest Drivers
+        build, so that the package gets the newest release of every driver from either source.
+    .DESCRIPTION
+        Candidates on the support page are type DRVR and UTIL (the Intel Chipset Device Software
+        is UTIL), except category SM (the Dell Command | Deploy packs). Every candidate is kept,
+        so a model sold with different devices keeps a driver for each, unless another candidate
+        on the page lists it as one of its older versions.
+        A DCU component is the same driver as a candidate when it has the same release ID, when
+        the candidate lists the component's release ID among its older versions (Dell's
+        OtherVersions and Predecessor: this follows Dell's renames, such as Intel AI Boost to
+        Intel NPU Driver), or when the file names match before the release ID. The newer of the
+        two is used (Compare-DATDellRelease: the release date first); a release the page lists
+        as older is always the older one. A DCU component the page does not list is kept, so
+        nothing the catalog has is lost.
+        DriverPack (optional) is the content of the model's driver pack from DriverPackCatalog
+        (Get-DATDellDriverPackContent): it is matched the same way and shown in the report.
+        Returns Selected, Notes (log lines) and Rows, one per driver for the report
+        (Export-DATDellDriverSourceReport).
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$CatalogSelected = @(),
+        [object[]]$SupportDrivers = @(),
+        [object[]]$DriverPack = @(),
+        [object]$DriverPackInfo,
+        [object[]]$CatalogApplicable = @()
+    )
+
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $support = foreach ($d in $SupportDrivers) {
+        if ("$($d.Type)" -notin @('DRVR', 'UTIL') -or "$($d.Cat)" -eq 'SM') { continue }
+        $file = $d.FileFrmtInfo
+        if (-not $file -or [string]::IsNullOrEmpty("$($file.HttpFileLocation)")) { continue }
+        $uri = [Uri]"$($file.HttpFileLocation)"
+        $releaseSort = [datetime]::MinValue
+        [void][datetime]::TryParse("$($d.ReleaseDateValue)", [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$releaseSort)
+        $hashAlg = $null; $hash = $null
+        foreach ($alg in 'SHA256', 'SHA1', 'MD5') {
+            if (-not [string]::IsNullOrEmpty("$($file.$alg)")) { $hashAlg = $alg; $hash = "$($file.$alg)"; break }
+        }
+        # Dell's own links from this release to its older ones, also across renames
+        $older = @(@($d.OtherVersions) + @($d.Predecessor) | ForEach-Object {
+                if ($_ -is [string]) { $_ } elseif ($_.DriverId) { "$($_.DriverId)" } else { $null }
+            } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().ToUpperInvariant() } | Select-Object -Unique)
+        [PSCustomObject]@{
+            Type          = "$($d.Type)"
+            Category      = "$($d.CatName)"
+            Name          = "$($d.DriverName)"
+            Signature     = $null
+            Version       = "$($d.DellVer)"
+            VendorVersion = (("$($d.DellVer)" -split ',')[0]).Trim()
+            ReleaseDate   = "$($d.ReleaseDateValue)"
+            ReleaseSort   = $releaseSort
+            Criticality   = "$($d.Imp)"
+            Identifier    = "$($d.DriverId)".ToUpperInvariant()
+            OlderIds      = $older
+            Successor     = "$($d.Successor)".Trim().ToUpperInvariant()
+            Hash          = $hash
+            HashAlgorithm = $hashAlg
+            # The page links to dl.dell.com, whose CDN refuses scripted downloads (HTTP 403). The same
+            # FOLDER path is on downloads.dell.com, which the DCU downloads use, so it is downloaded from there.
+            Path          = $uri.AbsolutePath
+            PageUrl       = $uri.AbsoluteUri
+            FileName      = [IO.Path]::GetFileName($uri.AbsolutePath)
+            Source        = 'SupportPage'
+        }
+    }
+    $support = @($support)
+    $catalog = @($CatalogSelected | Where-Object { $null -ne $_ })
+    foreach ($x in @($support) + @($catalog)) { $x | Add-Member -NotePropertyName FileKey -NotePropertyValue (Get-DATDellDupFileKey -FileName $x.FileName) -Force }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $joinField = { param($items, $field) (@($items | ForEach-Object { "$($_.$field)" }) -join ' / ') }
+    $dcuReleases = {
+        param($c)
+        @(@($c) + @($CatalogApplicable | Where-Object { $_.Category -eq $c.Category -and $_.Signature -and $_.Signature -eq $c.Signature }) |
+            ForEach-Object { "$($_.Identifier)".ToUpperInvariant() } | Select-Object -Unique)
+    }
+    $packFor = {
+        param($ids)
+        @($DriverPack | Where-Object { $ids -contains "$($_.Identifier)".ToUpperInvariant() })
+    }
+
+    # 1. The page sometimes lists an older release next to the newer one (Intel RST 20.2 and 20.3).
+    #    An entry is left out when another entry lists it as an older version, or has the same file
+    #    name and is newer (Compare-DATDellRelease).
+    $newerOnPage = {
+        param($s)
+        @($support | Where-Object {
+                $_ -ne $s -and ($_.OlderIds -contains $s.Identifier -or
+                    ($_.FileKey -eq $s.FileKey -and (Compare-DATDellRelease -A $_ -B $s).Result -gt 0))
+            })
+    }
+    $listedOlder = @($support | Where-Object { @(& $newerOnPage $_).Count -gt 0 })
+    foreach ($s in $listedOlder) {
+        $newer = @(& $newerOnPage $s)
+        $notes.Add("$($s.Name) $($s.Version) ($($s.Identifier)): the support page also lists its newer release $(& $joinField $newer 'Identifier') -- left out")
+        $rows.Add([pscustomobject][ordered]@{
+            Category = $s.Category; Driver = $s.Name; Result = 'Older release on support page - left out'; Match = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            SupportPage_Id = $s.Identifier; SupportPage_Version = $s.Version; SupportPage_ReleaseDate = $s.ReleaseDate; SupportPage_Type = $s.Type
+            DriverPack_Id = ''; DriverPack_Version = ''
+            InPackage_Id = & $joinField $newer 'Identifier'; InPackage_File = & $joinField $newer 'FileName'
+            Note = ''; FileKey = $s.FileKey
+        })
+    }
+    $support = @($support | Where-Object { $listedOlder -notcontains $_ })
+
+    # 2. Links between the DCU selection and the page: release ID, Dell's older versions, file name
+    $links = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in $catalog) {
+        $cid = "$($c.Identifier)".ToUpperInvariant()
+        foreach ($s in $support) {
+            $match = $null
+            if ($cid -and $cid -eq $s.Identifier) { $match = 'Release ID' }
+            elseif ($cid -and $s.OlderIds -contains $cid) { $match = "Dell's older versions" }
+            elseif ($c.FileKey -eq $s.FileKey) { $match = 'File name' }
+            if (-not $match) { continue }
+            $cmp = Compare-DATDellRelease -A $s -B $c
+            $pageNewer = switch ($match) {
+                'Release ID' { 0 }
+                # Dell lists the DCU release as an older version of this one: the page's is newer, whatever the dates say
+                "Dell's older versions" { 1 }
+                default { $cmp.Result }
+            }
+            $links.Add([pscustomobject]@{ Dcu = $c; Page = $s; Match = $match; PageNewer = $pageNewer; Compare = $cmp })
+        }
+    }
+
+    # 3. The newer of each linked pair is used. A tie goes to the page, as both are the same release.
+    $selected = [System.Collections.Generic.List[object]]::new()
+    $dcuDropped = @($catalog | Where-Object { $c = $_; @($links | Where-Object { $_.Dcu -eq $c -and $_.PageNewer -ge 0 }).Count -gt 0 })
+    $pageDropped = @($support | Where-Object { $s = $_; @($links | Where-Object { $_.Page -eq $s -and $_.PageNewer -lt 0 }).Count -gt 0 })
+    foreach ($s in $support) { if ($pageDropped -notcontains $s) { $selected.Add($s) } }
+    foreach ($c in $catalog) { if ($dcuDropped -notcontains $c) { $selected.Add($c) } }
+
+    foreach ($s in $support) {
+        $own = @($links | Where-Object { $_.Page -eq $s })
+        $dcu = @($own | ForEach-Object { $_.Dcu })
+        $noteParts = [System.Collections.Generic.List[string]]::new()
+        if ($own.Count -eq 0) {
+            $result = 'Only on support page - added'
+            $used = @($s)
+            $notes.Add("$($s.Name) $($s.Version) ($($s.Identifier)): only on the support page -- added")
+        } elseif ($pageDropped -contains $s) {
+            $result = 'DCU newer - DCU kept'
+            $used = @($own | Where-Object { $_.PageNewer -lt 0 } | ForEach-Object { $_.Dcu })
+            $notes.Add("$($s.Name): DCU $(& $joinField $used 'Version') ($(& $joinField $used 'Identifier')) is newer than the support page's $($s.Version) ($($s.Identifier)) -- DCU's is used")
+        } elseif (@($own | Where-Object { $_.PageNewer -gt 0 }).Count -gt 0) {
+            $result = 'Support page newer'
+            $used = @($s)
+            $notes.Add("$($s.Name): DCU $(& $joinField $dcu 'Version') ($(& $joinField $dcu 'Identifier')) replaced by the support page's $($s.Version) ($($s.Identifier))")
+        } else {
+            $result = 'Same release'
+            $used = @($s)
+        }
+        foreach ($l in $own) {
+            if ($l.Match -ne 'Release ID' -and $l.Dcu.FileKey -ne $s.FileKey) { $noteParts.Add("Renamed: DCU has it as '$($l.Dcu.Name)'") }
+            if ($l.Match -eq "Dell's older versions" -and $l.Compare.Result -lt 0) {
+                $noteParts.Add("DCU's release date is later, but Dell lists $($l.Dcu.Identifier) as an older version")
+            }
+            if ($l.Compare.VersionDisagrees) { $noteParts.Add("Version numbering changed ($($l.Dcu.VendorVersion) $($l.Dcu.Version) / $($s.Version)): the release date decided") }
+        }
+        if ($s.Successor) { $noteParts.Add("Dell names $($s.Successor) as its successor, which the support page does not list for this model") }
+        $pack = & $packFor (@($s.Identifier) + @($s.OlderIds) + @($dcu | ForEach-Object { & $dcuReleases $_ }))
+        $rows.Add([pscustomobject][ordered]@{
+            Category = $s.Category; Driver = $s.Name; Result = $result; Match = (@($own | ForEach-Object { $_.Match } | Select-Object -Unique) -join ' / ')
+            DCU_Id = & $joinField $dcu 'Identifier'; DCU_Version = & $joinField $dcu 'Version'; DCU_ReleaseDate = & $joinField $dcu 'ReleaseDate'
+            SupportPage_Id = $s.Identifier; SupportPage_Version = $s.Version; SupportPage_ReleaseDate = $s.ReleaseDate; SupportPage_Type = $s.Type
+            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'
+            InPackage_Id = & $joinField $used 'Identifier'; InPackage_File = & $joinField $used 'FileName'
+            Note = (@($noteParts | Select-Object -Unique) -join '; '); FileKey = $s.FileKey
+        })
+    }
+    foreach ($c in @($catalog | Where-Object { $cc = $_; @($links | Where-Object { $_.Dcu -eq $cc }).Count -eq 0 })) {
+        $notes.Add("$($c.Name) $($c.Version) ($($c.Identifier)): only in the DCU catalog -- kept")
+        $pack = & $packFor @(& $dcuReleases $c)
+        $rows.Add([pscustomobject][ordered]@{
+            Category = $c.Category; Driver = $c.Name; Result = 'Only in DCU - kept'; Match = ''
+            DCU_Id = $c.Identifier; DCU_Version = $c.Version; DCU_ReleaseDate = $c.ReleaseDate
+            SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
+            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'
+            InPackage_Id = $c.Identifier; InPackage_File = $c.FileName
+            Note = ''; FileKey = $c.FileKey
+        })
+    }
+
+    # 4. What the driver pack has that neither source links to
+    if (@($DriverPack).Count -gt 0) {
+        $known = @(@($support) + @($listedOlder) | ForEach-Object { @($_.Identifier) + @($_.OlderIds) }) + @($catalog | ForEach-Object { & $dcuReleases $_ })
+        foreach ($p in @($DriverPack | Where-Object { $known -notcontains "$($_.Identifier)".ToUpperInvariant() })) {
+            $notes.Add("[Warning] Driver pack: $($p.Name) $($p.Version) ($($p.Identifier)) is in the driver pack, but neither the support page nor DCU links to it")
+            $rows.Add([pscustomobject][ordered]@{
+                Category = $p.Category; Driver = $p.Name; Result = 'Only in driver pack - not in package'; Match = ''
+                DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+                SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
+                DriverPack_Id = $p.Identifier; DriverPack_Version = $p.Version
+                InPackage_Id = ''; InPackage_File = ''
+                Note = 'Check whether a device needs it'; FileKey = ''
+            })
+        }
+    }
+
+    $rowsSorted = @($rows | Sort-Object Category, Driver)
+    if ($DriverPackInfo) {
+        # The pack itself first, so the report says which pack the DriverPack columns come from
+        $packRow = [pscustomobject][ordered]@{
+            Category = 'Driver pack'; Driver = [IO.Path]::GetFileName("$($DriverPackInfo.Path)"); Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
+            DriverPack_Id = "$($DriverPackInfo.Identifier)"
+            DriverPack_Version = "$($DriverPackInfo.Version) ($(if ($DriverPackInfo.Date -is [datetime]) { $DriverPackInfo.Date.ToString('yyyy-MM-dd') }))"
+            InPackage_Id = ''; InPackage_File = ''; Note = "$(@($DriverPack).Count) drivers"; FileKey = ''
+        }
+        $rowsSorted = @($packRow) + $rowsSorted
+    }
+    return [pscustomobject]@{ Selected = $selected.ToArray(); Notes = $notes.ToArray(); Rows = $rowsSorted }
+}
+
+
+function Export-DATDellDriverSourceReport {
+    <#
+    .SYNOPSIS
+        Writes the driver source report of a Dell support page build as CSV in the log folder
+        (DellDriverSources\<model>_<OS>_<time>.csv) and returns its path, or $null if it failed.
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$Rows = @(),
+        [Parameter(Mandatory)][string]$Model,
+        [string]$WindowsVersion
+    )
+    try {
+        $dir = Join-Path $global:LogDirectory 'DellDriverSources'
+        if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+        $name = "{0}_{1}_{2}.csv" -f (ConvertTo-DATSafePathSegment -Segment $Model), ($WindowsVersion -replace '\s', ''), (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $path = Join-Path $dir $name
+        # UTF-8 with BOM, so that Excel opens it with the right characters
+        $Rows | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
+        return $path
+    } catch {
+        Write-DATLogEntry -Value "[Dell Support] Could not write the driver source report: $($_.Exception.Message)" -Severity 2
+        return $null
+    }
+}
+
+#endregion
+
 function Invoke-DATDellLatestDriverPackage {
     <#
     .SYNOPSIS
@@ -14035,6 +14883,7 @@ function Invoke-DATDellLatestDriverPackage {
             Name          = $nameText
             Signature     = Get-DcuNameSignature -Name $nameText
             Version       = Get-DcuAttr -Node $c -Names @('dellVersion', 'vendorVersion', 'version')
+            VendorVersion = Get-DcuAttr -Node $c -Names @('vendorVersion')
             ReleaseDate   = $releaseDateRaw
             ReleaseSort   = $releaseSort
             Criticality   = $critText
@@ -14058,6 +14907,49 @@ function Invoke-DATDellLatestDriverPackage {
     $selected = @($selection.Selected | Sort-Object Category, Name)
     Write-DATLogEntry -Value "[Dell] Selected $($selected.Count) driver component(s) (newest per driver, collapsed from $($applicable.Count) applicable DUPs)" -Severity 1
     foreach ($note in @($selection.Notes)) { Write-DATLogEntry -Value "[Dell] $note" -Severity 1 }
+
+    # Dell's support page decides the driver versions when the Dell source is 'SupportPage': the DCU
+    # catalog lags it and lacks drivers it lists (#940). DCU components the page does not list are kept.
+    if ((Get-DATDellLatestDriverSource) -eq 'SupportPage') {
+        if ($Architecture -ne 'x64') { throw "Dell's support page lists x64 drivers only, and this build is $Architecture" }
+        # The release IDs DCU has for the model's SystemIDs, BIOS included: they tell which product on
+        # the support site is this model when its name finds several
+        $refIds = [System.Collections.Generic.List[string]]::new()
+        $refBiosIds = [System.Collections.Generic.List[string]]::new()
+        foreach ($c in $components) {
+            $rid = Get-DcuAttr -Node $c -Names @('releaseID', 'packageID', 'identifier')
+            if (-not $rid) { continue }
+            if ($systemSKUs.Count -gt 0) {
+                $compSysIds = @($c.SupportedSystems.Brand.Model | ForEach-Object { Get-DcuAttr -Node $_ -Names @('systemID', 'SystemID', 'systemId') }) | Where-Object { $_ }
+                if ($compSysIds.Count -gt 0 -and -not ($compSysIds | Where-Object { $systemSKUs -contains $_ })) { continue }
+            }
+            $refIds.Add($rid)
+            $ctype = Get-DcuAttr -Node $c.ComponentType -Names @('value', 'Value')
+            if (-not $ctype) { $ctype = Get-DcuAttr -Node $c -Names @('componentType', 'ComponentType') }
+            if ("$ctype" -ieq 'BIOS') { $refBiosIds.Add($rid) }
+        }
+        try {
+            $supportList = Get-DATDellSupportDriverList -Model $Model -WindowsVersion $WindowsVersion `
+                -ProductCode (Get-DATDellSupportProductCode -Model $Model) -ReferenceIds $refIds -ReferenceBiosIds $refBiosIds
+        } catch {
+            throw "Could not read Dell's support page for $Model`: $($_.Exception.Message). Check that https://www.dell.com/support opens in Edge in this Windows session, or turn off 'Dell: latest versions from Dell's support page'."
+        }
+        # The model's driver pack (DriverPackCatalog), driver by driver, for the report only
+        $packContent = $null
+        try {
+            $packContent = Get-DATDellDriverPackContent -Model $Model -SystemSKUs $systemSKUs -WindowsVersion $WindowsVersion `
+                -Architecture $Architecture -WorkDirectory $catalogDir -OEMLinks $OEMLinks
+        } catch {
+            Write-DATLogEntry -Value "[Dell Support] The driver pack could not be read for the report: $($_.Exception.Message)" -Severity 2
+        }
+        $merge = Merge-DATDellSupportPageComponent -CatalogSelected $selected -SupportDrivers $supportList.Drivers `
+            -DriverPack @(if ($packContent) { $packContent.Drivers }) -DriverPackInfo $(if ($packContent) { $packContent.Pack }) -CatalogApplicable $applicable
+        $selected = @($merge.Selected | Sort-Object Category, Name)
+        Write-DATLogEntry -Value "[Dell] Support page source: $($selected.Count) driver component(s) after merging Dell's support page ($($supportList.ProductCode)) into the DCU selection" -Severity 1
+        foreach ($note in @($merge.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
+        $reportPath = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion
+        if ($reportPath) { Write-DATLogEntry -Value "[Dell] Driver source report (DCU against the support page): $reportPath" -Severity 1 -UpdateUI }
+    }
 
     # Record why the remaining components were left out. Dell's per-model DCU slice does not always
     # carry every DUP shown on the model's support page -- the Intel Chipset Device Software is one

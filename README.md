@@ -243,6 +243,22 @@ Three engines are supported for WIM creation:
 | Config Export/Import | Backup and restore all settings via .reg file |
 | Telemetry | Opt-in anonymous telemetry — only package counts and model data, no PII |
 
+### Dell: Latest Versions from Dell's Support Page
+
+The Dell catalogs that **Latest Drivers** builds use (Dell Command Update) lag the model's *Drivers & Downloads* page on dell.com, and some drivers are not in them at all — the Intel Chipset Device Software, for example. Turn on **Dell: latest versions from Dell's support page** under **Common Settings → Build & Packaging** to have every Dell Latest Drivers build take the newest version of each driver from the support page:
+
+- DCU selection runs as before; each driver then gets the newest release from either source, matched across Dell's renames by Dell's own list of older versions, with the release date deciding
+- Drivers that only the support page lists are added, and drivers that only DCU has are kept
+- Every file is checked against the support page's SHA256
+- A CSV report per build, under `Logs\DellDriverSources`, shows what DCU had, what the support page has, what the model's driver pack in `DriverPackCatalog` has, and what went into the package
+
+<p align="center">
+  <img src="Content/Screenshots/DellSupportPageToggle.png" alt="Dell support page toggle" width="700" />
+  <br /><em>The toggle is available when Driver Package Build Type is Latest Drivers</em>
+</p>
+
+The toggle needs a signed-in Windows session with Microsoft Edge (Dell's site refuses scripted clients, so the list is read through an off-screen Edge window) and x64 builds. See [DELL-SUPPORT-PAGE.md](DELL-SUPPORT-PAGE.md) for how it works, the report columns and the test results.
+
 ## Custom Driver Pack
 
 Create custom driver packages from the drivers installed on the current system (via PNPUtil) or from a local folder of INF files — ideal for devices not covered by OEM catalogs.
