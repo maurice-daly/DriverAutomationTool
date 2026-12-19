@@ -8977,6 +8977,23 @@ function Start-DATModelProcessing {
                 # it here makes skip-if-current reliable regardless of the pre-fetch outcome.
                 $biosCatalog = Get-DATBiosCatalog
                 $biosEntry = Find-DATBiosPackage -OEM $oem -Baseboards $baseboards -Model $modelName -Catalog $biosCatalog
+                # Dell's support page has the BIOS before the BIOS catalog does: use the newer of the two
+                if ($oem -eq 'Dell' -and (Get-DATDellLatestDriverSource) -eq 'SupportPage') {
+                    try {
+                        $dellSupportList = Get-DATDellSupportDriverList -Model $modelName -WindowsVersion $windowsVersion `
+                            -ProductCode (Get-DATDellSupportProductCode -Model $modelName)
+                        $dellBiosPick = Select-DATDellSupportPageBios -CatalogEntry $biosEntry -SupportDrivers $dellSupportList.Drivers -Baseboards $baseboards
+                        foreach ($note in @($dellBiosPick.Notes)) {
+                            Write-DATLogEntry -Value "[$currentIndex/$totalModels] [Dell Support] BIOS: $note" -Severity $(if ($note.StartsWith('[Warning]')) { 2 } else { 1 })
+                        }
+                        if ($dellBiosPick.Choice -eq 'SupportPage') {
+                            $biosEntry = $dellBiosPick.Entry
+                            $catalogBIOSVersion = $biosEntry.Version
+                        }
+                    } catch {
+                        Write-DATLogEntry -Value "[$currentIndex/$totalModels] [Warning] - Dell's support page could not be read for the BIOS of $modelName ($($_.Exception.Message)) -- using the BIOS catalog" -Severity 2
+                    }
+                }
                 if ($biosEntry -and -not [string]::IsNullOrEmpty($biosEntry.Version) -and [string]::IsNullOrEmpty($catalogBIOSVersion)) {
                     $catalogBIOSVersion = $biosEntry.Version
                     Write-DATLogEntry -Value "[$currentIndex/$totalModels] Resolved catalog BIOS version v$catalogBIOSVersion for $oem $modelName from BIOS catalog" -Severity 1
@@ -14016,6 +14033,14 @@ function Get-DATDellSupportDriverList {
     )
 
     $osCode = if ($WindowsVersion -like '*Windows 10*') { 'WT64A' } else { 'W2021' }
+    # The driver build and the BIOS build of one model read the same list: read it once per hour
+    if ($null -eq $script:DATDellSupportListCache) { $script:DATDellSupportListCache = @{} }
+    $cacheKey = "$Model|$osCode|$ProductCode".ToLowerInvariant()
+    $cached = $script:DATDellSupportListCache[$cacheKey]
+    if ($cached -and $cached.Time -gt (Get-Date).AddHours(-1)) {
+        Write-DATLogEntry -Value "[Dell Support] Using the support page list read at $($cached.Time.ToString('HH:mm')) for $Model ($osCode)" -Severity 1
+        return $cached.List
+    }
     $session = New-DATEdgeSession
     try {
         Write-DATLogEntry -Value "[Dell Support] Opening Dell's support site in Edge (off-screen)" -Severity 1
@@ -14074,7 +14099,9 @@ function Get-DATDellSupportDriverList {
         $drivers = @($list.drivers)
         if ($drivers.Count -eq 0) { throw "Dell's support site lists no downloads for $ProductCode ($WindowsVersion, $osCode)" }
         Write-DATLogEntry -Value "[Dell Support] $ProductCode ($osCode): $($drivers.Count) downloads -- $((($drivers | Group-Object Type | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))" -Severity 1
-        return [pscustomobject]@{ ProductCode = $ProductCode; ProductName = $productName; OsCode = $osCode; Drivers = $drivers }
+        $result = [pscustomobject]@{ ProductCode = $ProductCode; ProductName = $productName; OsCode = $osCode; Drivers = $drivers }
+        $script:DATDellSupportListCache[$cacheKey] = @{ Time = Get-Date; List = $result }
+        return $result
     } finally {
         Close-DATEdgeSession -Session $session
     }
@@ -14256,6 +14283,113 @@ function Compare-DATDellRelease {
         return [pscustomobject]@{ Result = [Math]::Sign($va.Revision - $vb.Revision); Basis = 'Revision'; VersionDisagrees = $false }
     }
     return [pscustomobject]@{ Result = 0; Basis = 'None'; VersionDisagrees = $false }
+}
+
+function Select-DATDellSupportPageBios {
+    <#
+    .SYNOPSIS
+        Chooses between the BIOS in DAT's BIOS catalog and the BIOS on Dell's support page for a
+        model, so a Dell BIOS package gets the newest release.
+    .DESCRIPTION
+        The support page lists the model's BIOS (type BIOS) with its version, release date,
+        download link and SHA256, usually before DAT's BIOS catalog has it. The two are compared
+        with Compare-DATDellRelease (the release date first, then the version). A BIOS is
+        firmware, so when the date and the version numbers disagree the catalog BIOS is kept:
+        a page release that is newer by date but lower by version is not used. When the catalog
+        has no BIOS for the model, the page BIOS is used.
+        Returns Entry (the BIOS to use, in the shape Find-DATBiosPackage returns), Choice
+        ('Catalog', 'SupportPage' or 'Same'), Notes (log lines) and SupportPage (the page BIOS
+        or $null).
+    #>
+    [CmdletBinding()]
+    param (
+        [object]$CatalogEntry,
+        [object[]]$SupportDrivers = @(),
+        [string]$Baseboards
+    )
+
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $parseDate = {
+        param ($Text)
+        $d = [datetime]::MinValue
+        if (-not [string]::IsNullOrWhiteSpace("$Text")) {
+            [void][datetime]::TryParse("$Text", [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$d)
+            if ($d -eq [datetime]::MinValue) { try { $d = [datetime]"$Text" } catch { } }
+        }
+        $d
+    }
+
+    $page = @(foreach ($d in $SupportDrivers) {
+            if ("$($d.Type)" -ne 'BIOS') { continue }
+            $file = $d.FileFrmtInfo
+            if (-not $file -or [string]::IsNullOrEmpty("$($file.HttpFileLocation)") -or [string]::IsNullOrEmpty("$($file.SHA256)")) { continue }
+            $uri = [Uri]"$($file.HttpFileLocation)"
+            [pscustomobject]@{
+                Identifier    = "$($d.DriverId)".ToUpperInvariant()
+                Name          = "$($d.DriverName)"
+                Version       = (("$($d.DellVer)" -split ',')[0]).Trim()
+                VendorVersion = (("$($d.DellVer)" -split ',')[0]).Trim()
+                ReleaseDate   = "$($d.ReleaseDateValue)"
+                ReleaseSort   = & $parseDate $d.ReleaseDateValue
+                # dl.dell.com refuses scripted downloads; the same FOLDER path is on downloads.dell.com
+                DownloadURL   = "https://downloads.dell.com$($uri.AbsolutePath)"
+                FileName      = [IO.Path]::GetFileName($uri.AbsolutePath)
+                SHA256        = "$($file.SHA256)".ToUpperInvariant()
+            }
+        }) | Sort-Object ReleaseSort -Descending
+    $pageBios = $page | Select-Object -First 1
+    if ($page.Count -gt 1) { $notes.Add("The support page lists $($page.Count) BIOS releases ($((@($page | ForEach-Object { "$($_.Identifier) $($_.Version)" })) -join ', ')) -- the newest by date is compared") }
+
+    $result = { param ($Entry, $Choice) [pscustomobject]@{ Entry = $Entry; Choice = $Choice; Notes = @($notes); SupportPage = $pageBios } }
+    $pageEntry = if ($pageBios) {
+        [pscustomobject]@{
+            DisplayName      = $pageBios.Name
+            Version          = $pageBios.Version
+            DownloadURL      = $pageBios.DownloadURL
+            FileName         = $pageBios.FileName
+            FileHash         = $pageBios.SHA256
+            HashMethod       = 'SHA256'
+            ReleaseDate      = $pageBios.ReleaseDate
+            Classification   = 'BIOS'
+            MinimumVersion   = if ($CatalogEntry) { $CatalogEntry.MinimumVersion } else { $null }
+            SupportedDevices = if ($CatalogEntry -and $CatalogEntry.SupportedDevices) { $CatalogEntry.SupportedDevices } else { $Baseboards }
+            Source           = 'SupportPage'
+            ReleaseId        = $pageBios.Identifier
+        }
+    }
+
+    if (-not $pageBios) {
+        $notes.Add('The support page lists no BIOS for the model -- the BIOS catalog decides')
+        return & $result $CatalogEntry 'Catalog'
+    }
+    if (-not $CatalogEntry) {
+        $notes.Add("The BIOS catalog has no BIOS for the model -- using the support page's $($pageBios.Version) ($($pageBios.Identifier), $($pageBios.ReleaseSort.ToString('yyyy-MM-dd')))")
+        return & $result $pageEntry 'SupportPage'
+    }
+
+    $catalog = [pscustomobject]@{
+        Version       = "$($CatalogEntry.Version)"
+        VendorVersion = "$($CatalogEntry.Version)"
+        ReleaseSort   = & $parseDate $CatalogEntry.ReleaseDate
+    }
+    $cmp = Compare-DATDellRelease -A $pageBios -B $catalog
+    $catDate = if ($catalog.ReleaseSort -ne [datetime]::MinValue) { $catalog.ReleaseSort.ToString('yyyy-MM-dd') } else { 'no date' }
+    $both = "support page $($pageBios.Version) ($($pageBios.Identifier), $($pageBios.ReleaseSort.ToString('yyyy-MM-dd'))), BIOS catalog $($catalog.Version) ($catDate)"
+    if ($cmp.VersionDisagrees) {
+        $notes.Add("[Warning] The release dates and version numbers disagree ($both) -- keeping the BIOS catalog's, a BIOS is not taken on its date alone")
+        return & $result $CatalogEntry 'Catalog'
+    }
+    if ($cmp.Result -gt 0) {
+        $notes.Add("The support page has the newer BIOS ($both, decided by $($cmp.Basis.ToLowerInvariant())) -- using the support page's")
+        return & $result $pageEntry 'SupportPage'
+    }
+    if ($cmp.Result -lt 0) {
+        $notes.Add("The BIOS catalog has the newer BIOS ($both) -- keeping the catalog's")
+        return & $result $CatalogEntry 'Catalog'
+    }
+    $notes.Add("The same BIOS in both ($both) -- keeping the catalog's")
+    return & $result $CatalogEntry 'Same'
 }
 
 function Merge-DATDellSupportPageComponent {
