@@ -19,16 +19,20 @@ Driver Automation Tool can build Dell packages from two sources, and both lag th
   without a driver after installation.
 
 For a Latitude 5440 on Windows 11, compared on 18 December 2026 with a DCU catalog published the
-same day:
+same day and the model's newest driver pack in `DriverPackCatalog` (3M32T A14, May 2026):
 
-| Driver | Support page | DCU catalog |
-|---|---|---|
-| Intel Chipset Device Software | C3XRM 10.1.20579.8853 A04, Aug 2026 | **missing** |
-| Intel PPM Provisioning Package | D6RT2 A00 | **missing** |
-| Realtek High Definition Audio | J3VXM A88, Jun 2026 | TMP8R A87, Apr 2026 |
-| Dell ControlVault3 Driver and Firmware | M32RD A33, Dec 2025 | RKJWJ A32, Sep 2025 |
-| Dell Wireless 5823e LTE and GNSS | WDYFN A02 | RH9HM A00 |
-| NVIDIA graphics | three more GPU-family variants | fewer variants |
+| Driver | Support page | DCU catalog | Driver pack |
+|---|---|---|---|
+| Intel Chipset Device Software | C3XRM 10.1.20579.8853 A04, Aug 2026 | **missing** | TH1TK, older release |
+| Intel PPM Provisioning Package | D6RT2 A00 | **missing** | **missing** |
+| Realtek High Definition Audio | J3VXM A88, Jun 2026 | TMP8R A87, Apr 2026 | J3NY1, older release (INF May 2025) |
+| Dell ControlVault3 Driver and Firmware | M32RD A33, Dec 2025 | RKJWJ A32, Sep 2025 | M32RD, the same release |
+| Dell Wireless 5823e LTE and GNSS | WDYFN A02 | RH9HM A00 | WDYFN, the same release |
+| NVIDIA graphics | three more GPU-family variants | fewer variants | one variant, an older release (20CRH) |
+
+The driver pack also has two drivers that neither the support page nor DCU lists for the model:
+an older Intel Dynamic Tuning driver (853YK) and Intel HID Event Filter 2.2.2.1 (KVVGF), both
+replaced by newer releases on the support page.
 
 ## How to turn it on
 
