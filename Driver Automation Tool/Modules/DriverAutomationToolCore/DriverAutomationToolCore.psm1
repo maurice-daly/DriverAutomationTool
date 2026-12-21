@@ -14520,16 +14520,25 @@ function Invoke-DATDellLatestComponent {
     $dupFile = Join-Path $dupDir $dup.FileName
 
     # Integrity: verify the catalog hash when available; DUPs are Authenticode-signed as a fallback.
+    $hashVerified = $false
     if ($dup.Hash -and $dup.HashAlgorithm) {
         $actual = Get-DATVerificationHash -FilePath $dupFile -Algorithm $dup.HashAlgorithm
         if ($actual -and ($actual -ieq $dup.Hash)) {
             Write-DATLogEntry -Value "[Dell] Hash verified ($($dup.HashAlgorithm)): $($dup.FileName)" -Severity 1
+            $hashVerified = $true
         } elseif ($actual) {
             Write-DATLogEntry -Value "[Dell] Hash mismatch ($($dup.HashAlgorithm)) for $($dup.FileName) -- expected $($dup.Hash), got $actual. Skipping component." -Severity 3
             Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason "Hash mismatch ($($dup.HashAlgorithm)) -- file integrity check failed"
             Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
             return
         }
+    }
+    if (-not $hashVerified -and -not (Test-DATFileSignature -FilePath $dupFile -AllowedPublishers $script:DATDellFlashPublishers -Context "Dell DUP $($dup.FileName)")) {
+        # No hash to check against (none published, as can happen on the support page, or none
+        # computed): the DUP is run to extract it, so it must be signed by Dell
+        Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason 'No published hash, and the file is not signed by Dell'
+        Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
+        return
     }
 
     # Extract the driver DUP to raw INF payloads (Dell DUP switches: /s /e=<folder>, /l=<log>).
@@ -14654,6 +14663,10 @@ function New-DATEdgeSession {
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $edge) { throw "Microsoft Edge was not found, and reading Dell's support page needs it" }
+    # Checked before it is run, as the other external tools are
+    if (-not (Test-DATExternalToolTrusted -FilePath $edge -AllowedPublishers @('Microsoft Corporation') -Context 'Microsoft Edge')) {
+        throw "Microsoft Edge at $edge is not signed by Microsoft, so it was not started"
+    }
 
     # A free local port for the DevTools endpoint
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
@@ -15015,8 +15028,11 @@ function Get-DATDellDriverPackContent {
         the report of a support page build.
     .DESCRIPTION
         Finds the newest driver pack for the model's SystemIDs and Windows version in
-        DriverPackCatalog.cab, downloads it, checks its MD5 from the catalog and extracts it in
-        WorkDirectory. Dell puts each driver of the pack in a folder named by its release ID
+        DriverPackCatalog.cab, downloads it, checks it and extracts it in WorkDirectory. The
+        catalog the tool already read for Model Selection is used when it is loaded. Downloads go
+        through Invoke-DATContentDownload, so they follow the Download Engine setting, the proxy
+        and the HTTPS rule. The pack must match the catalog's MD5, and an .exe pack must also be
+        signed by Dell before it is run to extract it. Dell puts each driver of the pack in a folder named by its release ID
         (Latitude-5440\Win11\x64\audio\J3NY1_A00-00), which is the same ID the support page and
         DCU use, so the drivers can be matched by it. The version and date are read from each
         driver's INF files (DriverVer). The extracted files are removed afterwards.
@@ -15033,10 +15049,6 @@ function Get-DATDellDriverPackContent {
         [xml]$OEMLinks
     )
 
-    # Windows PowerShell 5.1 draws a progress bar for every block Invoke-WebRequest reads, which makes
-    # a 2 GB download crawl (a few hundred KB/s); this function's scope only
-    $ProgressPreference = 'SilentlyContinue'
-    $proxyParams = Get-DATWebRequestProxy
     $catalogUrl = $null
     if ($OEMLinks) {
         $catalogUrl = (($OEMLinks.OEM.Manufacturer | Where-Object { $_.Name -match 'Dell' }).Link |
@@ -15047,12 +15059,17 @@ function Get-DATDellDriverPackContent {
     if (Test-Path $work) { Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -Path $work -ItemType Directory -Force | Out-Null
     try {
-        $cab = Join-Path $work 'DriverPackCatalog.cab'
-        Invoke-WebRequest -Uri $catalogUrl -OutFile $cab -UseBasicParsing -TimeoutSec 300 @proxyParams
-        & expand.exe "$cab" -F:* "$work" -R 2>&1 | Out-Null
-        $xmlFile = Get-ChildItem -Path $work -Filter '*.xml' | Select-Object -First 1
-        if (-not $xmlFile) { throw "DriverPackCatalog.xml not found after extraction" }
-        [xml]$catalog = Get-Content -Path $xmlFile.FullName -Raw
+        # Model Selection has usually read this catalog already (Get-DATOEMModelInfo)
+        $catalog = $global:DellModelXML
+        if ($null -eq $catalog) {
+            Invoke-DATContentDownload -DownloadURL $catalogUrl -DownloadDestination $work
+            $cab = Join-Path $work ([IO.Path]::GetFileName(([Uri]$catalogUrl).AbsolutePath))
+            if (-not (Test-Path -LiteralPath $cab)) { throw "DriverPackCatalog could not be downloaded from $catalogUrl" }
+            $null = & "$env:SystemRoot\System32\expand.exe" "$cab" -F:* "$work" -R 2>&1
+            $xmlFile = Get-ChildItem -Path $work -Filter '*.xml' | Select-Object -First 1
+            if (-not $xmlFile) { throw "DriverPackCatalog.xml not found after extraction" }
+            [xml]$catalog = Get-Content -Path $xmlFile.FullName -Raw
+        }
         $osCode = if ($WindowsVersion -like '*Windows 10*') { 'Windows10' } else { 'Windows11' }
         $modelKey = ($Model -replace '\s+', ' ').Trim()
         $packs = foreach ($pkg in @($catalog.DriverPackManifest.DriverPackage)) {
@@ -15077,16 +15094,23 @@ function Get-DATDellDriverPackContent {
         $packUrl = "$baseUrl/$($pack.Path.TrimStart('/'))"
         $packFile = Join-Path $work ([IO.Path]::GetFileName($pack.Path))
         Write-DATLogEntry -Value "[Dell Support] Driver pack for the report: $($pack.Identifier) $($pack.Version) ($($pack.Date.ToString('yyyy-MM-dd'))), $packUrl" -Severity 1
-        Invoke-WebRequest -Uri $packUrl -OutFile $packFile -UseBasicParsing -TimeoutSec 3600 @proxyParams
+        Invoke-DATContentDownload -DownloadURL $packUrl -DownloadDestination $work
+        if (-not (Test-Path -LiteralPath $packFile)) { throw "the driver pack could not be downloaded from $packUrl" }
         if ($pack.MD5) {
-            $md5 = (Get-FileHash -Path $packFile -Algorithm MD5).Hash
+            $md5 = (Get-FileHash -LiteralPath $packFile -Algorithm MD5).Hash
             if ($md5 -ne $pack.MD5.ToUpperInvariant()) { throw "the driver pack's MD5 $md5 does not match the catalog's $($pack.MD5)" }
+        } elseif ($packFile -like '*.cab') {
+            throw "the catalog gives no MD5 for the driver pack $($pack.Identifier), so it cannot be checked"
         }
         $extractDir = Join-Path $work 'Extracted'
         New-Item -Path $extractDir -ItemType Directory -Force | Out-Null
         if ($packFile -like '*.cab') {
-            & expand.exe "$packFile" -F:* "$extractDir" 2>&1 | Out-Null
+            $null = & "$env:SystemRoot\System32\expand.exe" "$packFile" -F:* "$extractDir" 2>&1
         } else {
+            # The pack extracts itself, so it is run: only when Dell signed it (as for Flash64W)
+            if (-not (Test-DATFileSignature -FilePath $packFile -AllowedPublishers $script:DATDellFlashPublishers -Context 'Dell driver pack')) {
+                throw "the driver pack $($pack.Identifier) is not signed by Dell, so it was not run"
+            }
             $p = Start-Process -FilePath $packFile -ArgumentList "/s /e=`"$extractDir`"" -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode -ne 0) { throw "the driver pack did not extract (exit code $($p.ExitCode))" }
         }

@@ -48,7 +48,8 @@ Headless and scheduled builds read the same value.
 
 **Requirements**
 
-- Microsoft Edge (built into Windows).
+- Microsoft Edge (built into Windows). It must be signed by Microsoft: it is checked before it is
+  started, as Driver Automation Tool checks its other external tools.
 - **A signed-in Windows session.** Dell's site refuses scripted HTTP clients and headless browsers.
   The build therefore opens a normal Edge window, placed off-screen so that nothing shows. A
   window needs a desktop, so the build cannot run in session 0. A service, or a scheduled task set
@@ -78,8 +79,11 @@ Headless and scheduled builds read the same value.
 4. **Merge: the newest release of every driver.** See [How the newest release is chosen](#how-the-newest-release-is-chosen).
 5. **Download and check.** The support page links to `dl.dell.com`, whose CDN refuses scripted
    downloads. The same `FOLDER…` path is on `downloads.dell.com`, the server the DCU downloads use,
-   so every file is downloaded from there. Each file is checked against the support page's
-   **SHA256** before it is used. A file that does not match is skipped and recorded as a failure.
+   so every file is downloaded from there, by the same downloader as the DCU files, which follows
+   the *Download Engine* setting. Each file is checked against the support page's **SHA256**
+   before it is used. A file that does not match is skipped and recorded as a failure. A file
+   with no hash to check against must be signed by Dell (*Dell Technologies Inc.* or *Dell Inc.*),
+   since it is run to extract it; this also covers DCU files without a hash.
 6. **Package.** Extraction, the INF check and the WIM are Driver Automation Tool's existing Latest
    Drivers pipeline, unchanged.
 
@@ -189,7 +193,11 @@ The build log names the file. There is one row per driver:
 | `Note` | Renames, a changed version numbering, and successors Dell names but does not list for the model |
 
 The first row is the driver pack itself (release ID, version and date). The pack is downloaded and
-extracted only for the report, and removed afterwards: Dell puts each driver of the pack in a folder
+extracted only for the report, and removed afterwards. It is found in the DriverPackCatalog the tool
+already read for Model Selection, downloaded by Driver Automation Tool's own downloader (so it
+follows the *Download Engine* setting and the proxy), and checked against the catalog's MD5. An
+`.exe` pack is also checked for Dell's signature before it is run to extract itself, and a `.cab`
+pack without an MD5 in the catalog is not used. Dell puts each driver of the pack in a folder
 named by its release ID (`Win11\x64\audio\J3NY1_A00-00`), so it can be matched with the same IDs
 as the support page and DCU. A driver that is in the driver pack but that neither the support page
 nor DCU links to gets the result `Only in driver pack - not in package` and a warning in the log:
@@ -271,8 +279,9 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion` |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion`, and in `Invoke-DATDellLatestComponent` the signature check for a DUP with no hash to check against |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, the driver pack, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, and a DUP without a hash only when Dell signed it). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
