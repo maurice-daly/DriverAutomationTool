@@ -323,6 +323,10 @@
 						 - The make and model are what the device reported. The Windows version, architecture and package version are the selected package's, so a package chosen by -OSVersionFallback shows its own Windows version, and a fallback package reads 'fallback driver pack'.
 						 - The message only appears when the task sequence shows its progress window. Failing to show it adds a line to the log and never stops the run. Debug mode logs the message instead.
 						 - New task sequence variables for later steps, such as a custom error dialog: MDMDetectedManufacturer, MDMDetectedModel and MDMDetectedSystemSKU hold what the device reported and are set before matching, so they are there when no package matches. MDMDriverPackageID, MDMDriverPackageName and MDMDriverPackageVersion hold the selected package and are set before the download.
+	4.3.12 - (2026-12-21) - Fixed Surface devices whose SystemSKU contains a colon or a plus sign not being matched by SystemSKU:
+						 - The SystemSKU list in the package description was cut off at the second colon, so 'Surface_Laptop_4_1950:1951' and every SystemSKU after it were lost. The computer model fallback could not help where the package name says more than the device does, such as 'Surface Laptop 4 with AMD Processor' for a 'Surface Laptop 4', so Surface Laptop 4 and Surface Laptop 3 with Intel processors found no package.
+						 - A description with one SystemSKU was compared with the device value as a regular expression, so 'Surface_Pro_7+_1960' or 'Surface_Studio_2+_2028' did not match itself. The value is now compared as plain text.
+						 - Existing packages do not need to be rebuilt. The description of other manufacturers' packages is read as before.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = "BareMetal")]
 param(
@@ -2441,6 +2445,12 @@ public class DATPinnedCertificateValidation
 				Architecture = $null
 			}
 			
+			# Microsoft uses a colon inside some SystemSKU values (Surface_Laptop_4_1950:1951), where the split above ends the
+			# list. For Microsoft everything after the first colon is the list, up to a later '(Label:...)' group if there is one
+			if (($DriverPackageItem.Manufacturer -eq "Microsoft") -and ($DriverPackageItem.Description -match ":")) {
+				$DriverPackageDetails.SystemSKU = ($DriverPackageItem.Description.Split(":", 2)[1] -replace "(?s)\s*\([^():]*:.*$", "").Replace("(", "").Replace(")", "")
+			}
+			
 			# Add driver package model details depending on manufacturer to custom driver package details object
 			# - HP computer models require the manufacturer name to be a part of the model name, other manufacturers do not
 			try {
@@ -2898,7 +2908,9 @@ public class DATPinnedCertificateValidation
 				return $SystemSKUDetectionResult
 			}
 		}
-		elseif ($DriverPackageInput -match $ComputerData.SystemSKU) {
+		elseif ((-not ([string]::IsNullOrEmpty($ComputerData.SystemSKU))) -and ($DriverPackageInput -match [regex]::Escape($ComputerData.SystemSKU.Replace("(", "").Replace(")", "")))) {
+			# Escaped, as the plus sign in Surface_Pro_7+_1960 is part of the value and not a pattern. Parentheses are removed
+			# because Confirm-DriverPackage has removed them from the package input
 			# SystemSKU match found based upon single item detected in computer data input
 			Write-CMLogEntry -Value " - Matched SystemSKU: $($ComputerData.SystemSKU)" -Severity 1
 			
@@ -3374,7 +3386,7 @@ public class DATPinnedCertificateValidation
 	}
 	
 	Write-CMLogEntry -Value "[ApplyDriverPackage]: Apply Driver Package process initiated" -Severity 1
-	Write-CMLogEntry -Value " - Script version: 4.3.11" -Severity 1
+	Write-CMLogEntry -Value " - Script version: 4.3.12" -Severity 1
 	if ($PSCmdLet.ParameterSetName -like "Debug") {
 		Write-CMLogEntry -Value " - Apply driver package process initiated in debug mode" -Severity 1
 	}
