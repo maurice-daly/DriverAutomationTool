@@ -252,6 +252,13 @@ Only*, on 18 December 2026:
 - 44 minutes from start to finished WIM, including about four minutes for the driver pack.
 - The only warning was `LongPathsEnabled` being off.
 
+The same build was run again on 21 December 2026, after the merge with 10.5.9 and the integrity
+checks (headless, 45 minutes). Edge passed its check (signed by *Microsoft Corporation*). The
+driver pack was signed by *Dell Technologies Inc.*, and it was run only after its check. The
+catalog and the pack were downloaded with curl through Driver Automation Tool's downloader; a
+headless build has no catalog loaded, so the catalog was downloaded. Every DUP had a hash, so none
+needed the signature fallback. The package was the same: 27 components and a 6.7 GB WIM.
+
 ### BIOS
 
 BIOS packages do not use the support page: they come from Driver Automation Tool's own BIOS
