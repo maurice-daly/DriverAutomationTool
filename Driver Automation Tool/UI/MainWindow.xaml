@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.8" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.9" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -1529,6 +1529,13 @@
                                 <StackPanel x:Name="zone_ReferenceModels" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
                                     <Border x:Name="pill_ReferenceModels" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
                                             ToolTip="New: HP and Lenovo models that have no SCCM driver pack are now listed when the DAT API is the catalog source. They are built from the OEM's individual drivers whatever the build type. Select one to see its driver source in Package Details.">
+                                        <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                    </Border>
+                                </StackPanel>
+                                <!-- Surface models are rows in the grid too, so this marker is also on the page title -->
+                                <StackPanel x:Name="zone_SurfaceReleases" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+                                    <Border x:Name="pill_SurfaceReleases" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                            ToolTip="New: a Surface model is listed for every Windows release its driver pack covers, such as 25H2 and 26H2 for a 24H2 pack, when the DAT API catalog says which those are. Select one to see its pack in Package Details.">
                                         <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
@@ -9966,7 +9973,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.8" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.9" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"

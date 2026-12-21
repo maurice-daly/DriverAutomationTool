@@ -1,6 +1,6 @@
 @{
     RootModule        = 'DriverAutomationToolCore.psm1'
-    ModuleVersion     = '10.5.8.0'
+    ModuleVersion     = '10.5.9.0'
     GUID              = 'a3e0e746-8e3a-4c5b-b8d0-3b2e4f6a9c1d'
     Author            = 'Maurice Daly'
     CompanyName       = 'Maurice Daly'
@@ -169,6 +169,8 @@
         'Repair-DATCatalogSurfaceSku',
         'Find-DATBiosPackage',
         'Find-DATDriverCatalogVersion',
+        'Get-DATSurfacePackSelection',
+        'Get-DATSurfacePackNote',
         'Get-DATFlash64W',
         'ConvertTo-DATDellBiosLogoAction',
         'Invoke-DATBiosPackaging',

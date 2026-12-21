@@ -96,6 +96,8 @@ public class ModelItem : INotifyPropertyChanged {
     // DAT API catalog Source. HPReference / LenovoReference mark a model with no SCCM driver pack,
     // which is built in Latest Drivers mode whatever the build type.
     public string Source     { get; set; }
+    // Surface only: the lowest Windows build the model's driver pack installs on
+    public string MinimumWindowsBuild { get; set; }
     private bool _isKnownModel;
     public bool IsKnownModel {
         get { return _isKnownModel; }
@@ -9392,8 +9394,12 @@ $grid_Models.Add_SelectionChanged({
     $txt_ModelDetail_Build.Text      = $item.Build
     $txt_ModelDetail_Baseboards.Text = if ($item.Baseboards) { $item.Baseboards } else { '--' }
 
-    # Driver source: shown only for a model with no SCCM driver pack
+    # Driver source: shown for a model with no SCCM driver pack, and for a Surface pack made for another
+    # Windows release than the one listed (Microsoft does not rename a pack that also fits later ones)
     $sourceLabel = Get-DATCatalogSourceLabel -Source "$(try { $item.Source } catch { '' })"
+    if (-not $sourceLabel -and $item.OEM -eq 'Microsoft') {
+        $sourceLabel = Get-DATSurfacePackNote -MinimumWindowsBuild "$(try { $item.MinimumWindowsBuild } catch { '' })" -OS "$($item.OS) $($item.Build)"
+    }
     $sourceVisibility = if ($sourceLabel) { 'Visible' } else { 'Collapsed' }
     if ($null -ne $lbl_ModelDetail_Source) { $lbl_ModelDetail_Source.Visibility = $sourceVisibility }
     if ($null -ne $txt_ModelDetail_Source) {
@@ -9850,6 +9856,18 @@ $btn_RefreshModels.Add_Click({
                             # HPReference / LenovoReference: no SCCM driver pack, so the build routes
                             # the model to Latest Drivers (Invoke-DATOEMDownloadModule -CatalogSource)
                             Source     = if ($Entry.Source) { [string]$Entry.Source } else { '' }
+                            # Surface only (empty for every other manufacturer)
+                            MinimumWindowsBuild = if ($Entry.MinimumWindowsBuild) { [string]$Entry.MinimumWindowsBuild } else { '' }
+                        }
+                    }
+
+                    # The pack each Surface model uses for each selected release, when the catalog says
+                    # which it is. A pack is named for the lowest release it installs on, so matching the
+                    # name to the release would leave 25H2 with no Surface models at all.
+                    $surfacePacks = @{}
+                    if ($RequiredOEMs -contains 'Microsoft') {
+                        foreach ($pack in @(Get-DATSurfacePackSelection -Catalog $driverCatalogRaw -OS $OSList)) {
+                            $surfacePacks["$($pack.Model)|$($pack.Architecture)|$($pack.OS)"] = $pack
                         }
                     }
 
@@ -9923,6 +9941,17 @@ $btn_RefreshModels.Add_Click({
                             }
                         }
 
+                        # Surface: listed for each release the catalog says this pack is the one for
+                        $surfaceKey = if ($entry.Manufacturer -eq 'Microsoft') { "$("$($entry.DisplayName)".Trim())|$entryArchNorm" } else { '' }
+                        if ($surfaceKey) {
+                            foreach ($SingleOS in $OSList) {
+                                $surfacePack = $surfacePacks["$surfaceKey|$SingleOS"]
+                                if ($surfacePack -and [object]::ReferenceEquals($surfacePack.Entry, $entry)) {
+                                    $OEMSupportedModels += New-DATCatalogModelRow -Entry $entry -RowOS $surfacePack.WindowsVersion -RowBuild $surfacePack.WindowsBuild -RowArchitecture $entryArchNorm
+                                }
+                            }
+                        }
+
                         # Dell packs are build-agnostic by design: one row with Build 'All' (packaged as
                         # plain "Windows 11", so the generated scripts apply to every build).
                         # Fujitsu publishes one pack per model for a Windows version, never per build,
@@ -9948,6 +9977,9 @@ $btn_RefreshModels.Add_Click({
                             $WindowsVersion = "$($osParts[0]) $($osParts[1])"  # "Windows 11"
                             $WindowsBuild = if ($osParts.Count -ge 3) { $osParts[2] } else { '' }  # "25H2"
                             $winNum = $osParts[1]  # "11" or "10"
+
+                            # Listed above, or left out because Microsoft has no pack for this release
+                            if ($surfaceKey -and $surfacePacks.ContainsKey("$surfaceKey|$SingleOS")) { continue }
 
                             # Build-specific entry (generic ones were handled above): it must be for this
                             # Windows version and, when a build is selected, exactly that build.
@@ -10378,8 +10410,22 @@ $btn_RefreshModels.Add_Click({
                                     $_.SupportedOS  -match $WindowsVersion -and
                                     $_.SupportedArchitecture -eq $MSArchFilter
                                 }
+                                # The pack for this release, when the catalog says which it is
+                                $surfacePacks = @{}
+                                foreach ($pack in @(Get-DATSurfacePackSelection -Catalog $DATMSFiltered -OS $SingleOS)) { $surfacePacks[$pack.Model] = $pack }
+                                $noPackCount = 0
                                 foreach ($entry in ($DATMSFiltered | Group-Object -Property DisplayName)) {
-                                    $latestEntry = $entry.Group | Sort-Object { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } } -Descending | Select-Object -First 1
+                                    # Known to the API, so step 2 must not add it even when it is left out here
+                                    [void]$DATMSModelNames.Add($entry.Name)
+                                    $latestEntry = if ($surfacePacks.ContainsKey($entry.Name.Trim())) { $surfacePacks[$entry.Name.Trim()].Entry }
+                                                   else {
+                                                       # Without that, the pack named for this release, or the newest when none is
+                                                       $entry.Group | Sort-Object -Descending -Property @(
+                                                           { "$($_.SupportedOS)" -match "\b$WindowsBuild\b" }
+                                                           { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } }
+                                                       ) | Select-Object -First 1
+                                                   }
+                                    if ($null -eq $latestEntry) { $noPackCount++; continue }
                                     $OEMSupportedModels += [PSCustomObject]@{
                                         OEM         = "Microsoft"
                                         Model       = $entry.Name
@@ -10388,9 +10434,10 @@ $btn_RefreshModels.Add_Click({
                                         'OS Build'  = $WindowsBuild
                                         Version     = if ($latestEntry.ReleaseDate) { $latestEntry.ReleaseDate } else { '' }
                                         DownloadURL = if ($latestEntry.DownloadURL) { $latestEntry.DownloadURL } else { '' }
+                                        MinimumWindowsBuild = if ($latestEntry.MinimumWindowsBuild) { [string]$latestEntry.MinimumWindowsBuild } else { '' }
                                     }
-                                    [void]$DATMSModelNames.Add($entry.Name)
                                 }
+                                if ($noPackCount -gt 0) { Write-Log "Microsoft: $noPackCount model(s) not listed for $SingleOS -- Microsoft publishes no driver pack for them on that release." }
                             }
                             $datCount = $DATMSModelNames.Count
                             Write-Log "Microsoft: DAT API catalog returned $datCount unique model(s)." -Level Success
@@ -10955,6 +11002,7 @@ $btn_RefreshModels.Add_Click({
                             try { $modelItem.DownloadURL = if ($model.DownloadURL) { $model.DownloadURL } else { '' } } catch { }
                             try { $modelItem.DriverPackVersion = if ($model.DriverPackVersion) { $model.DriverPackVersion } else { '' } } catch { }
                             try { $modelItem.Source = if ($model.Source) { [string]$model.Source } else { '' } } catch { }
+                            try { $modelItem.MinimumWindowsBuild = if ($model.MinimumWindowsBuild) { [string]$model.MinimumWindowsBuild } else { '' } } catch { }
                             $script:ModelData.Add($modelItem)
                         }
                     }
@@ -14592,6 +14640,8 @@ $btn_Build.Add_Click({
             PackageType      = $perModelPkgType
             # The build routes a model with no SCCM driver pack (HPReference / LenovoReference) to Latest Drivers
             Source           = $(try { [string]$model.Source } catch { '' })
+            # Surface only: goes into the scripts of the package this build creates
+            MinimumWindowsBuild = $(try { [string]$model.MinimumWindowsBuild } catch { '' })
         }
         $global:SelectedModels.Add($modelObj) | Out-Null
     }
@@ -33147,7 +33197,8 @@ function Select-DATDriverPackExplorerModel {
     Set-DATDriverPackExplorerModelText -Text $Row.Model
     $script:popup_DPXModel.IsOpen = $false
     $baseboards = if ($Row.Baseboards) { " (baseboards $($Row.Baseboards))" } else { '' }
-    $script:txt_DPXStatus.Text = "$($Row.Model)$baseboards is ready to read."
+    $packNote = if ($Row.PSObject.Properties['PackNote'] -and $Row.PackNote) { " $($Row.PackNote)." } else { '' }
+    $script:txt_DPXStatus.Text = "$($Row.Model)$baseboards is ready to read.$packNote"
     Update-DATDriverPackExplorerControl
 }
 
@@ -35434,7 +35485,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.8"
+$script:versionString = "v10.5.9"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -36897,6 +36948,9 @@ $script:WhatsNewFeatures = @(
     # 10.5.8: speech bubbles that point out features on first use ($script:FeatureTips). The bubbles
     # find the user by themselves, so the marker sits on the settings card that controls them.
     [pscustomobject]@{ Id = 'feature-tips-10.5.8';             Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_FeatureTips';                Zone = 'zone_FeatureTips';                Controls = @('chk_ShowFeatureTips', 'btn_ResetFeatureTips') }
+    # 10.5.9: Model Selection lists a Surface model for every release its pack covers, not only the one
+    # the pack is named after. They are grid rows, so the marker sits on the page title.
+    [pscustomobject]@{ Id = 'surface-releases-10.5.9';         Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_SurfaceReleases';            Zone = 'zone_SurfaceReleases';            Controls = @() }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -36996,21 +37050,18 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.8.0'
+$script:WhatsNewReleaseVersion = '10.5.9.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Tips That Point the Way'; Text = 'Speech bubbles now point out features that are easy to miss, such as saving your ticked models as a profile, and the right-click menus on the model and package lists. Each tip shows once, the first time you click where it would help. Turn tips off, or show them all again, in Common Settings, under General.' }
-    [pscustomobject]@{ Category = 'Prompts Nobody Saw'; Text = 'An update prompt that never reached the screen still counted as a deferral and snoozed the update for the full reminder interval. That happened when Focus Assist hid it, the screen was locked or the user had switched away. Devices could use up every deferral without anyone seeing a prompt. A prompt nobody saw is no longer counted, and the install tries again after an hour. If the prompt keeps going unseen, one deferral is counted per reminder interval, so the deferral limit still applies.' }
-    [pscustomobject]@{ Category = 'Shared and Remote PCs'; Text = 'On a PC with more than one signed-in user, the prompt could go to a session nobody was using. It now goes to the user at the screen, or to an active remote session. When every signed-in session is disconnected, the install waits and tries again instead of showing the prompt to no one.' }
-    [pscustomobject]@{ Category = 'Software Center During a Snooze'; Text = 'Clicking Install in Software Center while a ConfigMgr update was snoozed returned a retry code with no prompt. When the deployment has no deadline, the prompt now shows again so the user can install straight away. If they snooze or ignore it, the existing snooze stands and no extra deferral is used.' }
-    [pscustomobject]@{ Category = 'Existing Packages'; Text = 'These changes are in the install script, so packages you have already deployed keep the old behaviour until you rebuild them.' }
-    [pscustomobject]@{ Category = 'Corrupt Driver Packs'; Text = 'A driver pack that could not be extracted was still packaged when any file was left behind, and the build reported success. The build of that model now stops with the reason, and nothing is packaged. It also stops when a pack holds no .inf files. If a model already has an empty package, use Force Rebuild of Current Version on it.' }
-    [pscustomobject]@{ Category = 'Package Storage on a Network Share'; Text = 'Intune builds could fail with access denied when Package Storage Path was on a file server where your account is not an administrator. The tool had restricted the package folder to administrators, which shut your own account out. Your account now keeps its access, and folders locked by an earlier version are cleared on the next build.' }
-    [pscustomobject]@{ Category = '.NET Download Engine'; Text = 'Dell and Lenovo Latest Drivers builds, and the Dell Flash64W download, used curl even when Download Engine was set to .NET HttpClient. They now follow the setting. Latest Drivers then download one at a time, because concurrent downloads need curl.' }
-    [pscustomobject]@{ Category = 'Download Only Results'; Text = 'Dell and Lenovo Latest Drivers builds, and HP builds from SoftPaqs, were reported as failed in Download Only mode even though the drivers had been saved. They now show as successful in the build summary, the failure list and Teams. If the extracted drivers cannot all be copied to the storage folder, the model is still reported as failed.' }
+    [pscustomobject]@{ Category = 'Surface on 25H2 and 26H2'; Text = 'Microsoft names a Surface driver pack after the lowest Windows release it installs on. The 24H2 pack is also the one for 25H2 and 26H2, but the tool offered it for 24H2 only. Model Selection now lists a Surface model for every release its pack covers, and Package Details names the pack. When Microsoft has no pack for a release, the build stops and says so. This needs the DAT API catalog to say which releases a pack covers. Models without that information are listed as before.' }
+    [pscustomobject]@{ Category = 'Surface Packages After a Feature Update'; Text = 'When the catalog gives the lowest Windows build a Surface pack supports, Intune packages and ConfigMgr Applications check that build instead of one exact release, so they still apply after a feature update. Rebuild existing packages to get this.' }
+    [pscustomobject]@{ Category = 'Surface SKUs With a Colon or Plus Sign'; Text = 'Microsoft uses these characters in some Surface SKUs, and the tool rejected them. Intune and ConfigMgr Application builds for Surface Laptop 4, Pro 7+ and Studio 2+ stopped with "No usable baseboard/SKU value remained after validation". Packages for Laptop 3 with Intel processors and Laptop 5 were built, but left some devices out. To cover those devices, use Force Rebuild of Current Version on these two models.' }
+    [pscustomobject]@{ Category = 'Surface in Task Sequences'; Text = 'Surface Laptop 4, and Laptop 3 with Intel processors, got no driver package in a task sequence because of the same SKUs. Version 4.3.12 of Invoke-CMApplyDriverPackage.ps1 fixes this. Replace the copy your task sequences use. ConfigMgr packages do not need to be rebuilt.' }
+    [pscustomobject]@{ Category = 'Scheduled Surface Builds'; Text = 'Scheduled builds could not find the driver pack for many Surface models with Intel or AMD processors, Surface Laptop 4 among them. They now use the same catalog as Model Selection.' }
+    [pscustomobject]@{ Category = 'Surface Packs for the Selected Release'; Text = 'With Use DAT API as catalog source turned off, Model Selection gave a Surface model its newest driver pack whichever Windows release you selected, so a 23H2 build could get the 24H2 pack. It now gives the pack made for that release, and the newest one only when there is none.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

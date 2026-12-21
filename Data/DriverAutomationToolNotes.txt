@@ -3,6 +3,16 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.9
+What's New & Fixed
+
+- Surface on 25H2 and 26H2 — Microsoft names a Surface driver pack after the lowest Windows release it installs on; the 24H2 pack is also the one for 25H2 and 26H2, but the tool offered it for 24H2 only; Model Selection now lists a Surface model for every release its pack covers, and Package Details names the pack; when Microsoft has no pack for a release, the build stops and says so; this needs the DAT API catalog to say which releases a pack covers, and models without that information are listed as before.
+- Surface Packages After a Feature Update — when the catalog gives the lowest Windows build a Surface pack supports, Intune packages and ConfigMgr Applications check that build instead of one exact release, so they still apply after a feature update; rebuild existing packages to get this.
+- Surface SKUs With a Colon or Plus Sign — Microsoft uses these characters in some Surface SKUs, and the tool rejected them; Intune and ConfigMgr Application builds for Surface Laptop 4, Pro 7+ and Studio 2+ stopped with "No usable baseboard/SKU value remained after validation"; packages for Laptop 3 with Intel processors and Laptop 5 were built, but left some devices out; to cover those devices, use Force Rebuild of Current Version on these two models.
+- Surface in Task Sequences — Surface Laptop 4, and Laptop 3 with Intel processors, got no driver package in a task sequence because of the same SKUs; version 4.3.12 of Invoke-CMApplyDriverPackage.ps1 fixes this; replace the copy your task sequences use; ConfigMgr packages do not need to be rebuilt.
+- Scheduled Surface Builds — scheduled builds could not find the driver pack for many Surface models with Intel or AMD processors, Surface Laptop 4 among them; they now use the same catalog as Model Selection.
+- Surface Packs for the Selected Release — with Use DAT API as catalog source turned off, Model Selection gave a Surface model its newest driver pack whichever Windows release you selected, so a 23H2 build could get the 24H2 pack; it now gives the pack made for that release, and the newest one only when there is none.
+
 Version 10.5.8
 What's New & Fixed
 

@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.8.0
+     Version:       10.5.9.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.8.0"
-$global:ScriptBuildDate = "17-12-2026"
+[version]$global:ScriptRelease = "10.5.9.0"
+$global:ScriptBuildDate = "21-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -1308,6 +1308,235 @@ function Test-DATCatalogOSMatch {
     return ($entryMajor -eq $targetMajor)
 }
 
+#region Surface driver packs
+
+# Microsoft names a Surface MSI after the lowest Windows build it installs on and does not rename it
+# for later releases, so the 26100 (24H2) pack is also the right one for 25H2 and 26H2. The DAT API
+# catalog says so on each Microsoft row, in fields that are all optional:
+#   MinimumWindowsBuild : the lowest OS build the pack installs on, such as '26100'
+#   PackStatus          : Current or Archived
+#   SupportedReleases   : the feature updates the pack is the right pick for, such as '24H2,25H2,26H2'.
+#                         The API has already allowed for the pack's status and the device's servicing.
+# Windows 11 26H1 (build 28000) is a branch of its own for Snapdragon X2 devices. Its packs apply to
+# nothing else and no other pack applies to it, so build numbers are never compared across it.
+$script:DATSurfaceBranchBuild = 28000
+$script:DATSurfaceBranchRelease = '26H1'
+
+function ConvertTo-DATWindowsBuildNumber {
+    # A Windows build number as an integer, or 0 when the value is not one
+    param ([AllowNull()][AllowEmptyString()][string]$Value)
+    if ("$Value".Trim() -match '^\d{5}$') { return [int]"$Value".Trim() }
+    return 0
+}
+
+function Select-DATSurfaceDriverPack {
+    <#
+    .SYNOPSIS
+        Picks the driver pack for one Surface model and Windows release from its catalog rows.
+    .DESCRIPTION
+        With SupportedReleases on any of the rows, only a row that lists the release is used: the one
+        with the highest MinimumWindowsBuild, then the newest. When none lists it Entry is $null and
+        HasReleaseData is $true, which means Microsoft has no pack for that release. The newest pack
+        is not a substitute.
+
+        With no SupportedReleases on any row (an older API or a cached catalog), the newest row whose
+        SupportedOS names the release is used, or the newest of all when none does or no release was
+        asked for.
+    .PARAMETER Entry
+        The model's catalog rows, already filtered to one Windows version and architecture.
+    .PARAMETER WindowsBuild
+        The feature update, such as 25H2.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowNull()][AllowEmptyCollection()][object[]]$Entry,
+        [AllowNull()][AllowEmptyString()][string]$WindowsBuild
+    )
+
+    $rows = @($Entry | Where-Object { $null -ne $_ })
+    $release = "$WindowsBuild".Trim().ToUpper()
+    $hasReleaseData = ($release -ne '') -and (@($rows | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.SupportedReleases)") }).Count -gt 0)
+
+    if ($hasReleaseData) {
+        $picked = $rows | Where-Object {
+            $minimum = ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)"
+            (@("$($_.SupportedReleases)" -split '[,;\s]+' | ForEach-Object { $_.ToUpper() }) -contains $release) -and
+            ($minimum -eq 0 -or (($minimum -ge $script:DATSurfaceBranchBuild) -eq ($release -eq $script:DATSurfaceBranchRelease)))
+        } | Sort-Object -Descending -Property @(
+            { ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)" }
+            { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } }
+        ) | Select-Object -First 1
+    } else {
+        $picked = $rows | Sort-Object -Descending -Property @(
+            { $release -ne '' -and "$($_.SupportedOS)" -match "\b$([regex]::Escape($release))\b" }
+            { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } }
+        ) | Select-Object -First 1
+    }
+    return [pscustomobject]@{ Entry = $picked; HasReleaseData = $hasReleaseData }
+}
+
+function Get-DATSurfacePackSelection {
+    <#
+    .SYNOPSIS
+        Picks the pack for every Surface model in the driver catalog, for each selected OS.
+    .DESCRIPTION
+        Returns one object per model, architecture and OS: Model, Architecture (x64 or Arm64), OS,
+        WindowsVersion, WindowsBuild and Entry, the catalog row to use. Entry is $null when Microsoft
+        has no pack for that model on that release.
+
+        A model whose rows carry no SupportedReleases is left out, and so is an OS with no feature
+        update in it. The caller then lists the model as it did before the catalog had that field.
+    .PARAMETER Catalog
+        The driver catalog (from Get-DATDriverCatalog).
+    .PARAMETER OS
+        The selected operating systems, such as 'Windows 11 25H2'.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowNull()][AllowEmptyCollection()][object[]]$Catalog,
+        [AllowNull()][AllowEmptyCollection()][string[]]$OS
+    )
+
+    $surfaceRows = @($Catalog | Where-Object { $_.Manufacturer -eq 'Microsoft' -and -not [string]::IsNullOrWhiteSpace("$($_.DisplayName)") })
+    if ($surfaceRows.Count -eq 0) { return }
+    foreach ($name in @($OS)) {
+        if ("$name" -notmatch '^\s*(Windows\s+\d+)\s+(\d{2}H\d)\s*$') { continue }
+        $windowsVersion = $Matches[1]
+        $windowsBuild = $Matches[2].ToUpper()
+        $groups = $surfaceRows | Where-Object { Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $windowsVersion } |
+            Group-Object { "$($_.DisplayName)".Trim() + '|' + $(if ("$($_.SupportedArchitecture)" -match 'arm') { 'Arm64' } else { 'x64' }) }
+        foreach ($group in $groups) {
+            $selection = Select-DATSurfaceDriverPack -Entry $group.Group -WindowsBuild $windowsBuild
+            if (-not $selection.HasReleaseData) { continue }
+            $separator = $group.Name.LastIndexOf('|')
+            [pscustomobject]@{
+                Model          = $group.Name.Substring(0, $separator)
+                Architecture   = $group.Name.Substring($separator + 1)
+                OS             = $name
+                WindowsVersion = $windowsVersion
+                WindowsBuild   = $windowsBuild
+                Entry          = $selection.Entry
+            }
+        }
+    }
+}
+
+function Get-DATSurfacePackNote {
+    <#
+    .SYNOPSIS
+        Says which release a Surface pack was made for, when that is not the release being built.
+    .DESCRIPTION
+        For example 'Using 24H2 pack (minimum build 26100) for Windows 11 25H2'. Returns an empty
+        string when the two are the same, or when either is not known.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$MinimumWindowsBuild,
+        [AllowNull()][AllowEmptyString()][string]$OS
+    )
+
+    $minimum = ConvertTo-DATWindowsBuildNumber -Value $MinimumWindowsBuild
+    if ($minimum -eq 0 -or "$OS" -notmatch '(\d{2}H\d)') { return '' }
+    $target = $Matches[1]
+    $packRelease = $script:DATCatalogBuildLabels["$minimum"]
+    if ([string]::IsNullOrEmpty($packRelease)) { $packRelease = "build $minimum" }
+    if ($packRelease -eq $target) { return '' }
+    return "Using $packRelease pack (minimum build $minimum) for $("$OS".Trim())"
+}
+
+function Get-DATSurfacePackMinimumBuild {
+    # The lowest Windows build the Surface pack at this address installs on, or '' when it is not
+    # known. The catalog row of that exact file says so. A build saved with the model stands in when
+    # the catalog has no such row, unless the file is named for another build: the pack then changed
+    # after the value was saved, and the wrong minimum would offer it to devices it does not fit.
+    param (
+        [AllowNull()][AllowEmptyString()][string]$DownloadURL,
+        [AllowNull()][AllowEmptyString()][string]$SavedMinimumBuild
+    )
+
+    try {
+        $row = @(Get-DATDriverCatalog) | Where-Object {
+            $_.Manufacturer -eq 'Microsoft' -and $_.DownloadURL -eq $DownloadURL -and
+            (ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)") -gt 0
+        } | Select-Object -First 1
+        if ($row) { return "$($row.MinimumWindowsBuild)".Trim() }
+    } catch {
+        Write-DATLogEntry -Value "[Microsoft] Minimum Windows build lookup skipped: $($_.Exception.Message)" -Severity 2
+    }
+
+    $saved = ConvertTo-DATWindowsBuildNumber -Value $SavedMinimumBuild
+    if ($saved -eq 0) { return '' }
+    if ("$DownloadURL" -match '(?i)_Win1[01]_(\d{5})_' -and [int]$Matches[1] -ne $saved) { return '' }
+    return "$saved"
+}
+
+function Get-DATMinimumBuildCheck {
+    <#
+    .SYNOPSIS
+        The Windows build check of a Surface driver package, for its requirement and detection scripts.
+    .DESCRIPTION
+        A Surface pack installs on the build it is named for and on every later one, so the exact
+        feature update the other manufacturers' packs need does not apply. Windows 11 26H1 (build
+        28000) is a separate branch: only packs made for it install there, and they install nowhere
+        else.
+
+        Returns a hashtable: Block, the script text, and Header, the line both scripts carry so that
+        a regenerated script (Update-DATIntuneAppRuleScript) keeps the check. Both are empty when the
+        package is not a Surface driver package or its minimum build is not known.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$OEM,
+        [Parameter(Mandatory)][string]$UpdateType,
+        [AllowNull()][AllowEmptyString()][string]$MinimumWindowsBuild,
+        [Parameter(Mandatory)][ValidateSet('Requirement', 'Detection')][string]$ScriptType
+    )
+
+    $minimum = ConvertTo-DATWindowsBuildNumber -Value $MinimumWindowsBuild
+    if ($OEM -ne 'Microsoft' -or $UpdateType -eq 'BIOS' -or $minimum -eq 0) { return @{ Block = ''; Header = '' } }
+
+    $block = @'
+
+    # Check 3.5: Surface driver packs install on the build they are named for and every later one (minimum %%MINIMUM%%)
+    $cvKey = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    $deviceBuild = [int]$cvKey.CurrentBuildNumber
+    if ($deviceBuild -lt %%MINIMUM%%) {
+%%TOO_OLD%%
+        exit 0
+    }
+'@
+    # A 26H1 pack needs 28000 as it is. Every other pack has to be kept off that branch.
+    if ($minimum -lt $script:DATSurfaceBranchBuild) {
+        $block += @'
+
+    # Windows 11 %%BRANCH%% (build %%BRANCH_BUILD%%) is a separate branch with driver packs of its own
+    if ($deviceBuild -ge %%BRANCH_BUILD%%) {
+%%OTHER_BRANCH%%
+        exit 0
+    }
+'@
+    }
+    # Any output from a detection script means "installed", so only the requirement script says why
+    $tooOld = '        # Not applicable, so not detected'
+    $otherBranch = $tooOld
+    if ($ScriptType -eq 'Requirement') {
+        $tooOld = @'
+        Write-Output "Windows build too low: got '$deviceBuild', this pack needs %%MINIMUM%% or later"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Windows build too low: got '$deviceBuild', this pack needs %%MINIMUM%% or later"
+'@
+        $otherBranch = @'
+        Write-Output "Windows branch mismatch: got build '$deviceBuild', this pack is not for Windows 11 %%BRANCH%%"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Windows branch mismatch: got build '$deviceBuild', this pack is not for Windows 11 %%BRANCH%%"
+'@
+    }
+    $block = $block.Replace('%%TOO_OLD%%', $tooOld).Replace('%%OTHER_BRANCH%%', $otherBranch)
+    $block = $block.Replace('%%MINIMUM%%', "$minimum").Replace('%%BRANCH_BUILD%%', "$($script:DATSurfaceBranchBuild)").Replace('%%BRANCH%%', $script:DATSurfaceBranchRelease)
+    return @{ Block = $block; Header = "`r`n    MinimumWindowsBuild: $minimum" }
+}
+
+#endregion Surface driver packs
+
 function Get-DATOEMModelInfo {
     [CmdletBinding()]
     param (
@@ -1523,9 +1752,13 @@ function Get-DATOEMModelInfo {
                             (Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $WindowsVersion) -and
                             $_.SupportedArchitecture -eq $MSArchFilter
                         }
-                        $DATMicrosoftModels = $DATMSFiltered | Group-Object -Property DisplayName
+                        $DATMicrosoftModels = @($DATMSFiltered | Group-Object -Property DisplayName)
+                        $msNoPackCount = 0
                         foreach ($MSModelGroup in $DATMicrosoftModels) {
-                            $latestEntry = $MSModelGroup.Group | Sort-Object { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } } -Descending | Select-Object -First 1
+                            # Known to the API even when not listed below, so the OSD catalog must not add it
+                            $DATModelNames += $MSModelGroup.Name
+                            $latestEntry = (Select-DATSurfaceDriverPack -Entry $MSModelGroup.Group -WindowsBuild $WindowsBuild).Entry
+                            if ($null -eq $latestEntry) { $msNoPackCount++; continue }
                             $msVersion = if ($latestEntry.ReleaseDate) { $latestEntry.ReleaseDate } else { '' }
                             $OEMSupportedModels += [PSCustomObject]@{
                                 OEM        = "Microsoft"
@@ -1534,10 +1767,13 @@ function Get-DATOEMModelInfo {
                                 OS         = $WindowsVersion
                                 'OS Build' = $WindowsBuild
                                 Version    = $msVersion
+                                MinimumWindowsBuild = "$($latestEntry.MinimumWindowsBuild)"
                             }
-                            $DATModelNames += $MSModelGroup.Name
                         }
-                        Write-DATLogEntry -Value "[Microsoft] DAT catalog: $($DATMicrosoftModels.Count) model(s) found" -Severity 1
+                        Write-DATLogEntry -Value "[Microsoft] DAT catalog: $($DATMicrosoftModels.Count - $msNoPackCount) model(s) found" -Severity 1
+                        if ($msNoPackCount -gt 0) {
+                            Write-DATLogEntry -Value "[Microsoft] $msNoPackCount model(s) not listed: Microsoft publishes no driver pack for them on $WindowsVersion $WindowsBuild" -Severity 1
+                        }
                     }
                 } catch {
                     Write-DATLogEntry -Value "[Microsoft] DAT catalog unavailable: $($_.Exception.Message) -- falling back to OSD catalog" -Severity 2
@@ -4828,7 +5064,10 @@ function ConvertTo-DATSafeBaseboardList {
         # model name (issue #956), parens and all. A quote, backtick, dollar, semicolon or line
         # break is never part of one, and each of those is what a breakout needs; parens are as
         # inert here as the brackets already on this allow-list -- see ConvertTo-DATSafePathSegment.
-        if ($token -match '^[A-Za-z0-9][A-Za-z0-9 ._/\[\]\(\)\-]*$') {
+        # So are the colon and plus sign in Microsoft's own System SKUs, such as
+        # Surface_Laptop_4_1950:1951 and Surface_Pro_7+_1960; the generated scripts escape each
+        # value before matching, so the plus is not read as a pattern either.
+        if ($token -match '^[A-Za-z0-9][A-Za-z0-9 ._/:+\[\]\(\)\-]*$') {
             # Redundant while the allow-list rejects quotes, and deliberately kept so the emitted
             # value stays inert if that expression is ever widened.
             $safe += $token.Replace("'", "''")
@@ -6994,7 +7233,9 @@ function New-DATConfigMgrApplication {
         [ValidateSet('High','Normal','Low')][string]$Priority = 'Normal',
         [switch]$ForceUpdate,
         # Build stamp of the install script in the source folder (see Get-DATPackageStamp)
-        [AllowEmptyString()][string]$PackageStamp = ''
+        [AllowEmptyString()][string]$PackageStamp = '',
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     $appName = Get-DATConfigMgrApplicationName -OEM $OEM -Model $Model -OS $OS -Architecture $Architecture `
@@ -7023,9 +7264,10 @@ function New-DATConfigMgrApplication {
     $detectionPath   = Join-Path $workDir "Detect-$PackageType.ps1"
     $requirementPath = Join-Path $workDir "Require-$PackageType.ps1"
     New-DATIntuneDetectionScript -OutputPath $detectionPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
-        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate | Out-Null
+        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -MinimumWindowsBuild $MinimumWindowsBuild | Out-Null
     New-DATIntuneRequirementScript -OutputPath $requirementPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
         -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -TargetPlatform ConfigMgr `
+        -MinimumWindowsBuild $MinimumWindowsBuild `
         -PackageStamp $PackageStamp | Out-Null
 
     $releaseDateStamp = ConvertTo-DATReleaseDateStamp -ReleaseDate $ReleaseDate
@@ -7183,7 +7425,9 @@ function Invoke-DATConfigMgrApplicationPipeline {
         [string[]]$DistributionPoints,
         [ValidateSet('High','Normal','Low')][string]$Priority = 'Normal',
         [switch]$ForceUpdate,
-        [hashtable]$ScriptSetParams = @{}
+        [hashtable]$ScriptSetParams = @{},
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     try {
@@ -7236,6 +7480,7 @@ function Invoke-DATConfigMgrApplicationPipeline {
         if ($DistributionPointGroups -and $DistributionPointGroups.Count -gt 0) { $appParams['DistributionPointGroups'] = $DistributionPointGroups }
         if ($DistributionPoints -and $DistributionPoints.Count -gt 0) { $appParams['DistributionPoints'] = $DistributionPoints }
         if ($ForceUpdate) { $appParams['ForceUpdate'] = $true }
+        if (-not [string]::IsNullOrEmpty($MinimumWindowsBuild)) { $appParams['MinimumWindowsBuild'] = $MinimumWindowsBuild }
         return (New-DATConfigMgrApplication @appParams)
     } catch {
         Write-DATLogEntry -Value "[Warning] - [ConfigMgr App] Application for $OEM $Model was not created: $($_.Exception.Message)" -Severity 2
@@ -8610,6 +8855,9 @@ function Start-DATModelProcessing {
         # pack, which the download module builds in Latest Drivers mode. UI rows and BuildConfig both
         # carry it; empty for every other model.
         $modelCatalogSource   = if ($model.Source) { [string]$model.Source } else { '' }
+        # Surface: the lowest Windows build the model's pack installs on. The download replaces it with
+        # the value of the pack it actually used.
+        $modelMinimumBuild    = if ($model.MinimumWindowsBuild) { [string]$model.MinimumWindowsBuild } else { '' }
 
         # Per-model package-type narrowing. The UI passes a PackageType per model derived from the
         # deployed-version scan, so a model that only needs a BIOS update (driver already current)
@@ -8876,6 +9124,7 @@ function Start-DATModelProcessing {
                 $global:DATLatestBuildComponentTotal = 0
                 $global:DATDownloadOnlyContentPath = ''
                 $global:DATDownloadOnlyStageError = ''
+                $global:DATDriverPackMinimumBuild = ''
 
                 # Build the list of remote package identifiers so the HP SoftPaq short-circuit
                 # can confirm a previously built package still exists before skipping a rebuild.
@@ -8910,7 +9159,9 @@ function Start-DATModelProcessing {
                     -ExistingPackageIds $existingRemoteIds `
                     -VerifyRemoteExistence:$verifyRemote `
                     -ExtractDownloadOnlyContent $ExtractDownloadOnlyContent `
-                    -CatalogSource $modelCatalogSource
+                    -CatalogSource $modelCatalogSource `
+                    -CatalogMinimumBuild $modelMinimumBuild
+                $modelMinimumBuild = "$global:DATDriverPackMinimumBuild"
 
                 if ($global:DATSoftPaqBuildSkipped) {
                     # Say which gate retained the package. The cadence gate returns before the
@@ -9029,6 +9280,7 @@ function Start-DATModelProcessing {
                             PackageDestination = $PackagePath
                         }
                         if ($isPilotBuild) { $intuneParams['NamePrefix'] = $driverNamePrefix }
+                        if (-not [string]::IsNullOrEmpty($modelMinimumBuild)) { $intuneParams['MinimumWindowsBuild'] = $modelMinimumBuild }
                         $resolvedVersion = if (-not [string]::IsNullOrEmpty($catalogVersion)) { "$catalogVersion" } elseif (-not [string]::IsNullOrEmpty($catalogDriverVersion)) { "$catalogDriverVersion" } else { '' }
                         if (-not [string]::IsNullOrEmpty($resolvedVersion)) { $intuneParams['Version'] = $resolvedVersion }
                         if ($DisableToast) { $intuneParams['DisableToast'] = $true }
@@ -9292,6 +9544,7 @@ function Start-DATModelProcessing {
                                         Priority        = $DistributionPriority
                                         ScriptSetParams = $cmAppScriptParams['Drivers']
                                     }
+                                    if (-not [string]::IsNullOrEmpty($modelMinimumBuild)) { $cmAppParams['MinimumWindowsBuild'] = $modelMinimumBuild }
                                     if ($DistributionPointGroups -and $DistributionPointGroups.Count -gt 0) { $cmAppParams['DistributionPointGroups'] = $DistributionPointGroups }
                                     if ($DistributionPoints -and $DistributionPoints.Count -gt 0) { $cmAppParams['DistributionPoints'] = $DistributionPoints }
                                     if ($modelForceUpdate) { $cmAppParams['ForceUpdate'] = $true }
@@ -10975,6 +11228,9 @@ function Export-DATBuildConfig {
         # run needs the Source to know that. Only those two are written, so a pack model's entry is
         # unchanged.
         if (Test-DATReferenceCatalogSource -OEM "$($m.OEM)" -Source "$($m.Source)") { $entry['Source'] = [string]$m.Source }
+        # Surface only: the lowest Windows build the chosen pack installs on, for the scripts of a run
+        # that cannot read it from the driver catalog
+        if ("$($m.OEM)" -eq 'Microsoft' -and -not [string]::IsNullOrWhiteSpace("$($m.MinimumWindowsBuild)")) { $entry['MinimumWindowsBuild'] = [string]$m.MinimumWindowsBuild }
         $entry
     }
 
@@ -11092,6 +11348,8 @@ function Import-DATBuildConfig {
                 BIOSVersion      = $null
                 # Written by Export-DATBuildConfig for a reference model only (see there)
                 Source           = if ($m.Source) { [string]$m.Source } else { '' }
+                # Written by Export-DATBuildConfig for a Surface model only
+                MinimumWindowsBuild = if ($m.MinimumWindowsBuild) { [string]$m.MinimumWindowsBuild } else { '' }
             }
         }
     }
@@ -15503,8 +15761,13 @@ function Invoke-DATOEMDownloadModule {
         # Source of the DAT API catalog row the model was listed from. A reference row (HPReference,
         # LenovoReference) is built in Latest Drivers mode whatever the build type -- see
         # Resolve-DATDriverBuildType. Empty, or a pack row's Source, changes nothing.
-        [AllowEmptyString()][string]$CatalogSource = ''
+        [AllowEmptyString()][string]$CatalogSource = '',
+        # Microsoft only: the minimum Windows build saved with the model (see Export-DATBuildConfig),
+        # for a run that cannot read it from the catalog row of the pack it downloads
+        [AllowEmptyString()][string]$CatalogMinimumBuild = ''
     )
+
+    $global:DATDriverPackMinimumBuild = ''
 
     [Net.ServicePointManager]::SecurityProtocol = (
         [Net.ServicePointManager]::SecurityProtocol -bor
@@ -16590,20 +16853,26 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
         "Microsoft" {
             # Try DAT API catalog first (has the most current URLs)
             $datApiResolved = $false
+            $noSurfacePack = $false
             try {
                 $driverCatalog = Get-DATDriverCatalog
                 if ($driverCatalog) {
-                    $normalizedArch = if ($Architecture -eq 'Arm64') { 'arm64' } else { 'x64' }
-                    $matchingEntry = $driverCatalog | Where-Object {
+                    # The catalog lists 64-bit Surface packs as amd64. This compared with x64 alone, so
+                    # no x64 model ever matched and every one was resolved from the OEM catalog instead.
+                    $archNames = if ($Architecture -eq 'Arm64') { @('arm64') } else { @('amd64', 'x64') }
+                    $surfaceSelection = Select-DATSurfaceDriverPack -WindowsBuild $WindowsBuild -Entry @($driverCatalog | Where-Object {
                         $_.Manufacturer -eq 'Microsoft' -and
                         $_.DisplayName -eq $Model -and
                         (Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $WindowsVersion) -and
-                        $_.SupportedArchitecture -eq $normalizedArch -and
+                        $archNames -contains $_.SupportedArchitecture -and
                         -not [string]::IsNullOrEmpty($_.DownloadURL) -and
                         $_.DownloadURL -match '\.(msi|exe|cab|zip|wim)(\?|$)'
-                    } | Sort-Object { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } } -Descending | Select-Object -First 1
+                    })
+                    $matchingEntry = $surfaceSelection.Entry
 
-                    if ($matchingEntry) {
+                    if ($null -eq $matchingEntry -and $surfaceSelection.HasReleaseData) {
+                        $noSurfacePack = $true
+                    } elseif ($matchingEntry) {
                         $downloadURL = $matchingEntry.DownloadURL
                         $downloadFileName = ($downloadURL -split '\?')[0] | Split-Path -Leaf
                         $catalogVersion = if ($matchingEntry.Version) { $matchingEntry.Version } elseif ($matchingEntry.ReleaseDate) { $matchingEntry.ReleaseDate } else { '' }
@@ -16614,11 +16883,17 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                         Write-DATLogEntry -Value "[$OEM] Resolved from DAT API catalog: $downloadFileName (Version: $catalogVersion)" -Severity 1
                         $datApiResolved = $true
                     } else {
-                        Write-DATLogEntry -Value "[$OEM] Model '$Model' not found in DAT API catalog for $WindowsVersion $normalizedArch -- trying OEM catalog" -Severity 2
+                        Write-DATLogEntry -Value "[$OEM] Model '$Model' not found in DAT API catalog for $WindowsVersion $($archNames[0]) -- trying OEM catalog" -Severity 2
                     }
                 }
             } catch {
                 Write-DATLogEntry -Value "[$OEM] DAT API catalog lookup failed, falling back to OEM catalog: $($_.Exception.Message)" -Severity 2
+            }
+
+            # The catalog has this model but no pack for the release. Neither the newest pack nor the
+            # OEM catalog, which does not say what a pack is for, is a substitute.
+            if ($noSurfacePack) {
+                throw "Microsoft publishes no driver pack for $Model on $WindowsVersion $WindowsBuild ($Architecture)"
             }
 
             # Fall back to GitHub-hosted OEM catalog if DAT API didn't resolve
@@ -16795,6 +17070,14 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
 
     if ([string]::IsNullOrEmpty($downloadURL)) {
         throw "Failed to resolve download URL for $OEM $Model"
+    }
+
+    # The lowest Windows build this Surface pack installs on, for the generated scripts. The package
+    # keeps the name of the release it was built for, so a pack made for another one is logged here.
+    if ($OEM -eq 'Microsoft') {
+        $global:DATDriverPackMinimumBuild = Get-DATSurfacePackMinimumBuild -DownloadURL $downloadURL -SavedMinimumBuild $CatalogMinimumBuild
+        $surfacePackNote = Get-DATSurfacePackNote -MinimumWindowsBuild $global:DATDriverPackMinimumBuild -OS "$WindowsVersion $WindowsBuild"
+        if ($surfacePackNote) { Write-DATLogEntry -Value "[$OEM] $surfacePackNote" -Severity 1 }
     }
 
     # If no hash was captured from the OEM-specific catalog, try the DAT API catalog
@@ -18683,6 +18966,7 @@ function Get-DATIntuneAppScriptMetadata {
         ReleaseDate            = ''
         MaintenanceWindowsJson = ''
         PackageStamp           = ''
+        MinimumWindowsBuild    = ''
     }
 
     # Prefer the requirement script for header/baseboard parsing when present (it always exists
@@ -18696,6 +18980,8 @@ function Get-DATIntuneAppScriptMetadata {
     if ($headerSource -match '(?m)^\s*UpdateType:\s*(.+?)\s*$') { $meta.UpdateType = $Matches[1].Trim() }
     # Build stamp of the install-loop guard (requirement script only)
     if ($RequirementScript -match '(?m)^\s*PackageStamp:\s*(\d{14})\s*$') { $meta.PackageStamp = $Matches[1] }
+    # Surface driver packs: the minimum build both scripts check
+    if ($headerSource -match '(?m)^\s*MinimumWindowsBuild:\s*(\d{5})\s*$') { $meta.MinimumWindowsBuild = $Matches[1] }
 
     # Baseboard/SKU values: $expectedValues = @('0CC7','0CC8')
     if ($headerSource -match "\`$expectedValues\s*=\s*@\(([^)]*)\)") {
@@ -18777,7 +19063,7 @@ function Update-DATIntuneAppRuleScript {
         if ($ScriptType -eq 'Detection') {
             New-DATIntuneDetectionScript -OutputPath $tempScript -OEM $meta.OEM -Model $meta.Model `
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
-                -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
+                -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         } else {
             # An app built before the install-loop guard has no stamp: its creation time stands in,
             # so the regenerated rule stops this older app reinstalling over a newer package.
@@ -18785,7 +19071,8 @@ function Update-DATIntuneAppRuleScript {
             New-DATIntuneRequirementScript -OutputPath $tempScript -OEM $meta.OEM -Model $meta.Model `
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
                 -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp | Out-Null
+                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp `
+                -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         }
         $newScriptB64 = ConvertTo-DATNoBomScriptBase64 -Path $tempScript
     } finally {
@@ -19057,10 +19344,11 @@ function Set-DATIntuneAppOSTarget {
         New-DATIntuneRequirementScript -OutputPath $tmpReq -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
             -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp | Out-Null
+            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp `
+            -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         New-DATIntuneDetectionScript -OutputPath $tmpDet -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
-            -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
+            -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         $reqB64 = ConvertTo-DATNoBomScriptBase64 -Path $tmpReq
         $detB64 = ConvertTo-DATNoBomScriptBase64 -Path $tmpDet
     } finally {
@@ -24058,7 +24346,10 @@ function New-DATIntuneRequirementScript {
         [ValidateSet('Intune','ConfigMgr')][string]$TargetPlatform = 'Intune',
         # This package's build stamp (Get-DATPackageStamp). With it, the rule reports "Not
         # applicable" once a newer package for the model is installed. Empty leaves the check out.
-        [AllowEmptyString()][string]$PackageStamp = ''
+        [AllowEmptyString()][string]$PackageStamp = '',
+        # Surface driver packs: the lowest Windows build the pack installs on. With it, the rule needs
+        # that build or later instead of the exact feature update (see Get-DATMinimumBuildCheck).
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     # Parse OS version (Windows 10/11)
@@ -24066,9 +24357,11 @@ function New-DATIntuneRequirementScript {
 
     # Feature-update token (e.g. 24H2) parsed from the OS string. Dell driver packs are major-OS
     # only (one pack per major OS); every other OEM ships build-specific packs and must gate on
-    # the exact feature update the pack was built for. Never emitted for BIOS (OS-agnostic).
+    # the exact feature update the pack was built for. Never emitted for BIOS (OS-agnostic). A Surface
+    # pack with a known minimum build is not tied to one feature update, so it gets that check instead.
     $featureUpdate = if ($OS -match '\d{2}H\d') { $Matches[0] } else { '' }
-    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate))
+    $minimumBuildCheck = Get-DATMinimumBuildCheck -OEM $OEM -UpdateType $UpdateType -MinimumWindowsBuild $MinimumWindowsBuild -ScriptType Requirement
+    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate)) -and (-not $minimumBuildCheck.Block)
 
     # Build the baseboard values array. Validated and quote-escaped before it is emitted, because
     # this lands inside a single-quoted literal in a script Intune runs as SYSTEM. With no IDs
@@ -24119,6 +24412,7 @@ function New-DATIntuneRequirementScript {
     }
 "@
     }
+    $osCheckBlock += $minimumBuildCheck.Block
 
     # NOTE: No version/recency gate here. Applicability is based purely on the hardware
     # identifier (manufacturer + SKU/baseboard) and OS. Whether a newer version still needs
@@ -24271,6 +24565,30 @@ function New-DATIntuneRequirementScript {
         $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_STAMP%%', $PackageStamp)
     }
 
+    # With a minimum build instead of an exact feature update, packages for two releases can both apply
+    # to one device (the 23H2 and 25H2 packages of a model on a 25H2 device), and the check above only
+    # compares packages for the same release. Rank the releases, so that the two never install in turn:
+    # the package for the device's own release comes first, then the one for the later release.
+    if ($minimumBuildCheck.Block -and $featureUpdate) {
+        $newerInstalledBlock += @'
+
+    # Check 5b: A package that fits this device's Windows release better is already installed
+    $datMarkerOS = Get-ItemProperty -Path $datReqRegPath -ErrorAction SilentlyContinue
+    if ($datMarkerOS -and "$($datMarkerOS.Version)" -ne '%%PKG_VERSION%%' -and "$($datMarkerOS.OS)" -match '(\d{2}H\d)') {
+        $datMarkerRelease = $Matches[1]
+        $datDeviceRelease = "$($cvKey.DisplayVersion)"
+        if ($datMarkerRelease -ne '%%PKG_RELEASE%%' -and $datDeviceRelease -ne '%%PKG_RELEASE%%' -and
+            ($datMarkerRelease -eq $datDeviceRelease -or [string]::CompareOrdinal($datMarkerRelease, '%%PKG_RELEASE%%') -gt 0)) {
+            Write-Output "Package for Windows release $datMarkerRelease already installed: v$($datMarkerOS.Version) fits this device better than this %%PKG_RELEASE%% package"
+            Set-DATApplicability -Result 'NotApplicable' -Reason "Package for Windows release $datMarkerRelease already installed: v$($datMarkerOS.Version) fits this device better than this %%PKG_RELEASE%% package"
+            exit 0
+        }
+    }
+'@
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_VERSION%%', "$Version".Replace("'", "''"))
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_RELEASE%%', $featureUpdate)
+    }
+
     # Applicability decision logging -- records WHY a device is (or is not) applicable to the same
     # per-model key used by the install/detection markers, so custom reporting can see the reason
     # without parsing IME logs. Every write is stdout-silent, so it never interferes with the
@@ -24301,7 +24619,7 @@ function Set-DATApplicability {
     OS: {2}
     Version: {3}
     UpdateType: {7}
-    Generated: {5}%%PACKAGE_STAMP_HEADER%%
+    Generated: {5}%%PACKAGE_STAMP_HEADER%%%%MINIMUM_BUILD_HEADER%%
 
     Returns JSON output for Intune requirement rule evaluation.
     Output must contain a property that Intune can evaluate.
@@ -24389,6 +24707,7 @@ if ($RequirementMet) {{
     # The stamp rides in the header so a regenerated rule (Update Requirement Script, OS re-target) keeps it
     $stampHeader = if ($PackageStamp -match '^\d{14}$') { "`r`n    PackageStamp: $PackageStamp" } else { '' }
     $scriptContent = $scriptContent.Replace('%%PACKAGE_STAMP_HEADER%%', $stampHeader)
+    $scriptContent = $scriptContent.Replace('%%MINIMUM_BUILD_HEADER%%', $minimumBuildCheck.Header)
     $scriptContent = $scriptContent.Replace('%%APPLICABILITY_FUNC%%', $applicabilityFunc)
     $scriptContent = $scriptContent.Replace('%%HARDWARE_MATCH%%', $hardwareMatch.MatchBlock)
 
@@ -24419,13 +24738,17 @@ function New-DATIntuneDetectionScript {
         [Parameter(Mandatory)][string]$OS,
         [Parameter(Mandatory)][string]$Version,
         [string]$ReleaseDate,
-        [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers'
+        [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers',
+        # Surface driver packs: must match the requirement script -- see New-DATIntuneRequirementScript
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     $osNumber = if ($OS -match 'Windows\s+(\d+)') { $Matches[1] } else { "11" }
-    # Feature-update token (e.g. 24H2). Dell packs are major-OS only; other OEMs gate on the build.
+    # Feature-update token (e.g. 24H2). Dell packs are major-OS only; other OEMs gate on the build,
+    # except a Surface pack with a known minimum build, which gates on that instead.
     $featureUpdate = if ($OS -match '\d{2}H\d') { $Matches[0] } else { '' }
-    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate))
+    $minimumBuildCheck = Get-DATMinimumBuildCheck -OEM $OEM -UpdateType $UpdateType -MinimumWindowsBuild $MinimumWindowsBuild -ScriptType Detection
+    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate)) -and (-not $minimumBuildCheck.Block)
     # Validated and quote-escaped before emission -- see ConvertTo-DATSafeBaseboardList. With no
     # IDs published, the model name stands in for them (see Get-DATScriptHardwareMatch).
     $hardwareMatch = Get-DATScriptHardwareMatch -Baseboards $Baseboards -Model $Model -Context " for $OEM $Model detection script"
@@ -24465,6 +24788,7 @@ function New-DATIntuneDetectionScript {
     if (`$deviceFeatureUpdate -ne "$featureUpdate") { exit 0 }
 "@
     }
+    $osCheckBlock += $minimumBuildCheck.Block
 
     # Build release date for BIOS detection. Normalise to a strict 8-digit yyyyMMdd stamp (or
     # empty) using culture-invariant parsing; if the catalog value cannot be parsed we leave this
@@ -24590,7 +24914,7 @@ $pendingRebootGuard
     OS: {2}
     Version: {3}
     UpdateType: {7}
-    Generated: {5}
+    Generated: {5}%%MINIMUM_BUILD_HEADER%%
 
     Exits 0 with STDOUT = app detected (installed).
     Exits 0 with no STDOUT = app not detected (not installed).
@@ -24645,6 +24969,7 @@ catch {{
 '@ -f $OEM, $Model, $OS, $Version, $bbValues, (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $osNumber, $UpdateType, $osCheckBlock, $regSubKey, $detectionLabel
 
     $scriptContent = $scriptContent.Replace('%%BIOS_COMPARE_FUNCS%%', $biosCompareFuncs)
+    $scriptContent = $scriptContent.Replace('%%MINIMUM_BUILD_HEADER%%', $minimumBuildCheck.Header)
     $scriptContent = $scriptContent.Replace('%%DETECTION_CHECK%%', $detectionCheckBlock)
     $scriptContent = $scriptContent.Replace('%%HARDWARE_MATCH%%', $hardwareMatch.MatchBlock)
 
@@ -27317,7 +27642,9 @@ function Invoke-DATIntunePackageCreation {
         [switch]$ShowBrandingBannerAllToasts,
         # Dell BIOS packages only: the boot logo switch for the flash command (issue #990).
         # Passed on to New-DATPackageScriptSet with the other matching parameters.
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
     if (-not [string]::IsNullOrEmpty($IntuneAuthToken)) {
         $script:IntuneAuthToken = $IntuneAuthToken
@@ -27513,7 +27840,8 @@ function Invoke-DATIntunePackageCreation {
         $requirementScriptPath = Join-Path $scriptsDir "Require-$OEMPath-$($ModelPath -replace '\s+','-').ps1"
         New-DATIntuneRequirementScript -OutputPath $requirementScriptPath -OEM $OEM -Model $Model `
             -Baseboards $Baseboards -OS $OS -Version $version -UpdateType $UpdateType `
-            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson -PackageStamp $packageStamp
+            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson -PackageStamp $packageStamp `
+            -MinimumWindowsBuild $MinimumWindowsBuild
         Write-DATLogEntry -Value "[Intune Pipeline] Requirement script created: $requirementScriptPath" -Severity 1 -UpdateUI
 
         # Step 4: Generate detection script (stored separately, not in the .intunewin)
@@ -27521,7 +27849,7 @@ function Invoke-DATIntunePackageCreation {
         $detectionScriptPath = Join-Path $scriptsDir "Detect-$OEMPath-$($ModelPath -replace '\s+','-').ps1"
         New-DATIntuneDetectionScript -OutputPath $detectionScriptPath -OEM $OEM -Model $Model `
             -Baseboards $Baseboards -OS $OS -Version $version -UpdateType $UpdateType `
-            -ReleaseDate $ReleaseDate
+            -ReleaseDate $ReleaseDate -MinimumWindowsBuild $MinimumWindowsBuild
         Write-DATLogEntry -Value "[Intune Pipeline] Detection script created: $detectionScriptPath" -Severity 1 -UpdateUI
 
         # Debug output: copy staging and script content to debug folder for validation
@@ -28451,7 +28779,14 @@ function Find-DATDriverCatalogVersion {
     # Narrow by OS build when present (e.g. "25H2") and it does not eliminate every candidate
     if (-not [string]::IsNullOrEmpty($OS)) {
         $osBuild = ($OS -split '\s+') | Where-Object { $_ -match '^\d+H\d+$' } | Select-Object -First 1
-        if (-not [string]::IsNullOrEmpty($osBuild)) {
+        # A Surface pack is named for the lowest release it installs on, so its rows say which one is
+        # right for this release. This has to be the pack the download picks, or the version compared
+        # with the existing package is another pack's.
+        $surfaceSelection = if ($OEM -eq 'Microsoft') { Select-DATSurfaceDriverPack -Entry $boardMatches -WindowsBuild "$osBuild" } else { $null }
+        if ($surfaceSelection -and $surfaceSelection.HasReleaseData) {
+            if ($null -eq $surfaceSelection.Entry) { return '' }
+            $boardMatches = @($surfaceSelection.Entry)
+        } elseif (-not [string]::IsNullOrEmpty($osBuild)) {
             $osMatches = @($boardMatches | Where-Object {
                 $entryOS = $_.SupportedOS
                 if ([string]::IsNullOrEmpty($entryOS)) { return $true }
@@ -32416,7 +32751,13 @@ function Get-DATDriverPackModel {
     $windowsVersion = "$($osParts[0]) $major"
 
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($entry in @(Get-DATDriverCatalog)) {
+    $catalog = @(Get-DATDriverCatalog)
+    # The pack each Surface model uses for this release, when the catalog says which it is
+    $surfacePacks = @{}
+    if ($OEM -eq 'Microsoft') {
+        foreach ($pack in @(Get-DATSurfacePackSelection -Catalog $catalog -OS $OS)) { $surfacePacks["$($pack.Model)|$($pack.Architecture)"] = $pack }
+    }
+    foreach ($entry in $catalog) {
         if ($entry.Manufacturer -ne $OEM) { continue }
         # A reference row (HPReference, LenovoReference) has no driver pack to read: it is built from
         # the OEM's driver list. Left out, the explorer lists exactly what it did before the catalog
@@ -32432,7 +32773,11 @@ function Get-DATDriverPackModel {
         $osInfo = Get-DATCatalogEntryOSInfo -Entry $entry
         if ([string]::IsNullOrEmpty($osInfo.OS) -and [string]::IsNullOrEmpty($entry.DownloadURL)) { continue }
 
-        if ([string]::IsNullOrEmpty($osInfo.Build) -or $entry.Manufacturer -eq 'Dell') {
+        $surfacePack = $surfacePacks["$("$($entry.DisplayName)".Trim())|$Architecture"]
+        if ($surfacePack) {
+            if (-not [object]::ReferenceEquals($surfacePack.Entry, $entry)) { continue }
+            $rowBuild = $surfacePack.WindowsBuild
+        } elseif ([string]::IsNullOrEmpty($osInfo.Build) -or $entry.Manufacturer -eq 'Dell') {
             # Dell and Fujitsu packs cover every build. Any other generic entry is no evidence of
             # support for a specific build, so it is only offered when the OS names no build.
             if ($entry.Manufacturer -notin @('Dell', 'Fujitsu') -and $selectedBuild) { continue }
@@ -32454,6 +32799,7 @@ function Get-DATDriverPackModel {
             Version      = "$($entry.Version)"
             ReleaseDate  = "$($entry.ReleaseDate)"
             DownloadURL  = "$($entry.DownloadURL)"
+            PackNote     = if ($entry.Manufacturer -eq 'Microsoft') { Get-DATSurfacePackNote -MinimumWindowsBuild "$($entry.MinimumWindowsBuild)" -OS $OS } else { '' }
         })
     }
 
