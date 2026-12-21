@@ -175,6 +175,8 @@ function Set-DATInstallStatus {
                                     ($null -ne (Get-ItemProperty -Path $toastStateKey -Name 'SnoozeUntil'   -ErrorAction SilentlyContinue).SnoozeUntil)
                 Remove-ItemProperty -Path $toastStateKey -Name 'DeferralCount' -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $toastStateKey -Name 'SnoozeUntil'   -Force -ErrorAction SilentlyContinue
+                # Start of the current run of unseen prompts (see the toast gate)
+                Remove-ItemProperty -Path $toastStateKey -Name 'UnseenSince'   -Force -ErrorAction SilentlyContinue
                 if ($hadDeferralState) {
                     Write-CMTraceLog "Cleared toast deferral state (DeferralCount/SnoozeUntil) under '$toastStateKey' after '$Result' -- reset for the next update cycle"
                 }

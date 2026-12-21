@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.7.0
+     Version:       10.5.8.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.7.0"
-$global:ScriptBuildDate = "16-12-2026"
+[version]$global:ScriptRelease = "10.5.8.0"
+$global:ScriptBuildDate = "17-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -605,6 +605,7 @@ function Test-DATProxyConnection {
 # Patterns are matched case-insensitively with the PowerShell -like operator (so wildcards are honoured).
 # Used by Test-DATFileSignature when no published hash is available for a downloaded payload.
 $script:DATTrustedPublisherCNs = @(
+    'Dell Technologies Inc*',   # newer Dell signer (Flash64W 3.3.28 and later)
     'Dell Inc*',
     'Dell Computer Corporation',
     'HP Inc*',
@@ -768,6 +769,262 @@ function Test-DATFileSignature {
 
     Write-DATLogEntry -Value "[Integrity] [$Context] Authenticode signature is Valid but signer '$cn' is NOT in the trusted publisher allow-list -- file: $FilePath" -Severity 3
     return $false
+}
+
+# Signers accepted on the external tools this module runs. Each list is used only for its tool.
+# Flash64W 3.3.28 is signed by 'Dell Technologies Inc.'; older builds by 'Dell Inc.'
+$script:DATDellFlashPublishers      = @('Dell Technologies Inc*', 'Dell Inc*', 'Dell Computer Corporation')
+$script:DAT7ZipPublishers           = @('Igor Pavlov*')
+$script:DATConfigMgrPublishers      = @('Microsoft Corporation', 'Microsoft Windows*')
+$script:DATPowerShellGetPublishers  = @('Microsoft Corporation', 'Microsoft Windows*', '.NET')
+
+# SHA-256 of the wimlib files shipped in Tools\Wimlib. wimlib is published unsigned, so its files
+# are pinned by hash instead. A release that ships a different wimlib must add its hashes here, or
+# the tool falls back to DISM. Administrators can accept other builds by listing their SHA-256 in
+# the REG_MULTI_SZ value 'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool.
+$script:DATWimlibSHA256Pins = @(
+    '34C0C4165591AD1F592837ED99D08273C58D6ED3FE0ED6360CF34E7B0739B353'   # wimlib-imagex.exe 1.14.5
+    'BA853EE1E3FC5F5798581F02E8E066BA07A0A2375F0BF444FE981431FD508495'   # libwim-15.dll 1.14.5
+)
+
+# Verdicts already reached this session, keyed by path, size and last write time, so a build
+# that runs a tool hundreds of times checks it once. A replaced file gets a new key.
+$script:DATTrustedToolCache = @{}
+
+function Get-DATTrustedToolHashes {
+    <#
+    .SYNOPSIS
+        SHA-256 values an administrator has accepted for unsigned external tools: the REG_MULTI_SZ
+        'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool. Empty when unset.
+    .DESCRIPTION
+        HKLM only: setting it needs the same rights as replacing the tool in a protected folder,
+        so the accounts the tool checks are guarding against cannot use it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param ()
+
+    $values = @()
+    try {
+        $raw = (Get-ItemProperty -Path $global:RegPath -Name 'TrustedToolSHA256' -ErrorAction Stop).TrustedToolSHA256
+        foreach ($entry in @($raw)) {
+            foreach ($part in ("$entry" -split '[,;\r\n]')) {
+                $clean = ($part -replace '[\s:]', '').ToUpperInvariant()
+                if ($clean -match '^[0-9A-F]{64}$') { $values += $clean }
+            }
+        }
+    } catch { }
+    return [string[]]$values
+}
+
+function Test-DATExternalToolTrusted {
+    <#
+    .SYNOPSIS
+        Decides whether an external program or module file may be run or loaded. Returns $true
+        only for a file that passes one of the checks below.
+    .DESCRIPTION
+        In order:
+          1. A tampered signature (HashMismatch) is refused outright.
+          2. A valid Authenticode signature from a publisher in -AllowedPublishers is accepted.
+          3. A SHA-256 in -PinnedSHA256, or in the administrator list 'TrustedToolSHA256'
+             (Get-DATTrustedToolHashes), is accepted.
+          4. With -AllowAdminProtectedLocation, an unsigned file is accepted when only SYSTEM,
+             administrators and TrustedInstaller can change it or the folder holding it -- the
+             case of 7-Zip installed under Program Files, which upstream does not sign.
+        Anything else is refused and logged at Severity 3. Callers treat $false as "do not run".
+
+        A valid signature from a publisher outside the list is not accepted by rule 4: a signed
+        file that should not be signed by that publisher is a stronger signal than its folder.
+    .PARAMETER FilePath
+        The file to check.
+    .PARAMETER AllowedPublishers
+        Signer CN patterns (the -like operator) accepted for this tool.
+    .PARAMETER PinnedSHA256
+        SHA-256 values accepted for this tool when it is unsigned.
+    .PARAMETER AllowAdminProtectedLocation
+        Accept an unsigned file that only administrators can change.
+    .PARAMETER Context
+        Label used in log entries.
+    .OUTPUTS
+        [bool]
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$FilePath,
+
+        [string[]]$AllowedPublishers = @(),
+
+        [string[]]$PinnedSHA256 = @(),
+
+        [switch]$AllowAdminProtectedLocation,
+
+        [string]$Context = 'External tool'
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] File not found: $FilePath" -Severity 3
+        return $false
+    }
+
+    $item = Get-Item -LiteralPath $FilePath -ErrorAction SilentlyContinue
+    $cacheKey = if ($item) { "$($item.FullName)|$($item.Length)|$($item.LastWriteTimeUtc.Ticks)|$Context" } else { $null }
+    if ($cacheKey -and $script:DATTrustedToolCache.ContainsKey($cacheKey)) {
+        return [bool]$script:DATTrustedToolCache[$cacheKey]
+    }
+
+    $verdict = $false
+    $reason  = ''
+
+    $sig = $null
+    try { $sig = Get-AuthenticodeSignature -FilePath $FilePath -ErrorAction Stop } catch { $sig = $null }
+    $sigStatus = if ($sig) { "$($sig.Status)" } else { 'Unknown' }
+
+    if ($sigStatus -eq 'HashMismatch') {
+        $reason = 'the file has been changed since it was signed (HashMismatch)'
+    } elseif ($sigStatus -eq 'Valid') {
+        if (@($AllowedPublishers).Count -gt 0 -and
+            (Test-DATFileSignature -FilePath $FilePath -AllowedPublishers $AllowedPublishers -Context $Context)) {
+            $verdict = $true
+        } else {
+            $reason = 'it is signed, but not by a publisher trusted for this tool'
+        }
+    } else {
+        $pins = @(@($PinnedSHA256) + @(Get-DATTrustedToolHashes) | ForEach-Object { ("$_" -replace '[\s:]', '').ToUpperInvariant() } | Where-Object { $_ })
+        $hash = $null
+        if ($pins.Count -gt 0) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath -ErrorAction SilentlyContinue).Hash
+        }
+        if ($hash -and ($pins -contains $hash.ToUpperInvariant())) {
+            Write-DATLogEntry -Value "[Integrity] [$Context] Unsigned, but SHA-256 matches a trusted pin -- file: $FilePath" -Severity 1
+            $verdict = $true
+        } elseif ($AllowAdminProtectedLocation) {
+            $exposure = @()
+            $folder = Split-Path -Path $FilePath -Parent
+            foreach ($path in @($FilePath, $folder)) {
+                if ([string]::IsNullOrEmpty($path)) { continue }
+                try {
+                    # An inherit-only entry grants nothing on the item itself; where it reaches the
+                    # file, the file's own check reports it.
+                    foreach ($rule in @(Get-DATNonAdminWriteAccess -Path $path | Where-Object { -not $_.InheritOnly })) {
+                        $exposure += "$($rule.Identity) ($($rule.Rights)) on $path"
+                    }
+                } catch {
+                    $exposure += "permissions of $path could not be read: $($_.Exception.Message)"
+                }
+            }
+            if ($exposure.Count -eq 0) {
+                Write-DATLogEntry -Value "[Integrity] [$Context] Unsigned (status: $sigStatus), accepted because only administrators can change it -- file: $FilePath" -Severity 2
+                $verdict = $true
+            } else {
+                $reason = "it is unsigned (status: $sigStatus) and can be changed by non-administrators: $($exposure -join '; ')"
+            }
+        } else {
+            $reason = "it is unsigned (status: $sigStatus) and its SHA-256 ($hash) is not a trusted pin"
+        }
+    }
+
+    if (-not $verdict) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] Refusing to run $FilePath -- $reason. To accept this file, list its SHA-256 in the REG_MULTI_SZ value 'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool." -Severity 3
+    }
+    if ($cacheKey) { $script:DATTrustedToolCache[$cacheKey] = $verdict }
+    return $verdict
+}
+
+function Assert-DATModuleFolderSignature {
+    <#
+    .SYNOPSIS
+        Throws unless every signable file in a module folder carries a valid signature from one
+        of -Publishers. Returns the number of files checked.
+    .DESCRIPTION
+        Used before importing a module this tool installed or found on the machine, the same
+        rule Assert-DATHPCMSLFolderSignature applies to HPCMSL.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param (
+        [Parameter(Mandatory)][string]$ModuleBase,
+        [Parameter(Mandatory)][string[]]$Publishers,
+        [string]$Context = 'Module'
+    )
+
+    $files = @(Get-ChildItem -LiteralPath $ModuleBase -Recurse -File -ErrorAction Stop |
+        Where-Object { @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe') -contains $_.Extension.ToLowerInvariant() })
+    $failed = @()
+    foreach ($file in $files) {
+        if (-not (Test-DATFileSignature -FilePath $file.FullName -AllowedPublishers $Publishers -Context $Context -Quiet)) {
+            $failed += $file.Name
+        }
+    }
+    if ($failed.Count -gt 0) {
+        $named = ($failed | Select-Object -First 5) -join ', '
+        $more = if ($failed.Count -gt 5) { " and $($failed.Count - 5) more" } else { '' }
+        throw "$Context failed signature validation -- $($failed.Count) file(s) in $ModuleBase are not signed by a trusted publisher: $named$more"
+    }
+    return $files.Count
+}
+
+function Test-DATWimlibTrusted {
+    <#
+    .SYNOPSIS
+        $true when wimlib-imagex.exe, and the libwim DLL it loads from the same folder, pass
+        Test-DATExternalToolTrusted against the shipped wimlib pins.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$WimlibExe
+    )
+
+    $folder = Split-Path -Path $WimlibExe -Parent
+    $files = @($WimlibExe) + @(Get-ChildItem -LiteralPath $folder -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($file in $files) {
+        if (-not (Test-DATExternalToolTrusted -FilePath $file -PinnedSHA256 $script:DATWimlibSHA256Pins -Context 'wimlib')) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-DATConfigMgrModuleTrusted {
+    <#
+    .SYNOPSIS
+        $true when the ConfigMgr console module manifest, and the module and assembly files it
+        names, are signed by Microsoft (or, unsigned, sit where only administrators can change them).
+    .DESCRIPTION
+        The path comes from SMS_ADMIN_UI_PATH, which any process that can set environment
+        variables for this tool could point elsewhere. The console's bin folder holds hundreds of
+        assemblies, so the check covers what the manifest loads rather than every file.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$ManifestPath
+    )
+
+    $check = @{ AllowedPublishers = $script:DATConfigMgrPublishers; AllowAdminProtectedLocation = $true; Context = 'ConfigMgr module' }
+    if (-not (Test-DATExternalToolTrusted -FilePath $ManifestPath @check)) { return $false }
+
+    $folder = Split-Path -Path $ManifestPath -Parent
+    $named = @()
+    try {
+        $data = Import-PowerShellDataFile -LiteralPath $ManifestPath -ErrorAction Stop
+        $named += @($data.RootModule) + @($data.ModuleToProcess) + @($data.NestedModules) + @($data.RequiredAssemblies)
+    } catch {
+        Write-DATLogEntry -Value "[Integrity] [ConfigMgr module] Could not read $ManifestPath -- $($_.Exception.Message)" -Severity 3
+        return $false
+    }
+    foreach ($entry in $named) {
+        $name = if ($entry -is [hashtable]) { [string]$entry.ModuleName } else { [string]$entry }
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $path = Join-Path $folder $name
+        # Only files beside the manifest; names that resolve elsewhere (GAC, other modules) are loaded by PowerShell's own rules
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        if (-not (Test-DATExternalToolTrusted -FilePath $path @check)) { return $false }
+    }
+    return $true
 }
 
 #endregion File Integrity
@@ -1541,6 +1798,103 @@ function Test-DATBuildAbortRequested {
     return ($State -eq 'Aborted')
 }
 
+function Test-DATHttpClientEngineSelected {
+    <#
+    .SYNOPSIS
+        $true when Download Engine is set to .NET HttpClient, so nothing should start curl (#876).
+    .DESCRIPTION
+        One place for every download path to ask. The concurrent Latest Drivers downloads and the
+        Flash64W download never read the setting and went on using curl (#1026).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ()
+    $engine = (Get-ItemProperty -Path $global:RegPath -Name 'DownloadEngine' -ErrorAction SilentlyContinue).DownloadEngine
+    return ($engine -eq '.NET HttpClient')
+}
+
+function Resolve-DATCurlExecutable {
+    <#
+    .SYNOPSIS
+        Returns the curl.exe to download with, or $null when there is none.
+    .DESCRIPTION
+        The bundled copy from the Tools folder, unless CURL Source is Built-in (System), and
+        otherwise the system curl. A bundled copy is used only when its Authenticode signature is
+        valid or its SHA-256 matches the pinned hash, and only when it starts.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $curlSource = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSource' -ErrorAction SilentlyContinue).CurlSource
+    if ($curlSource -eq 'Built-in (System)') {
+        Write-DATLogEntry -Value "- CURL source set to Built-in (System) -- skipping bundled curl" -Severity 1
+    } elseif (-not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
+        $bundledCurl = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter "Curl.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+        if (-not [string]::IsNullOrEmpty($bundledCurl) -and (Test-Path -Path "$bundledCurl")) {
+            Write-DATLogEntry -Value "- CURL detected at $bundledCurl" -Severity 1
+
+            # Validate Authenticode signature before execution
+            $trusted = $false
+            $curlSig = Get-AuthenticodeSignature -FilePath $bundledCurl -ErrorAction SilentlyContinue
+            if ($curlSig -and $curlSig.Status -eq 'Valid') {
+                $signerName = $curlSig.SignerCertificate.Subject -replace '^CN=|,.*$', ''
+                Write-DATLogEntry -Value "- CURL signature valid -- Signed by $signerName" -Severity 1
+                $trusted = $true
+            } elseif ($curlSig -and $curlSig.Status -eq 'HashMismatch') {
+                Write-DATLogEntry -Value "[Warning] - CURL binary signature hash mismatch (possibly tampered). Trying system curl." -Severity 2
+            } else {
+                # Binary is not Authenticode-signed. Official curl.se builds ship unsigned (#809),
+                # so accept the binary only when the operator has pinned a trusted SHA-256 hash
+                # (set in Settings > External Utilities > Third Party curl, or the 'CurlSHA256Pin'
+                # registry value). Otherwise fall back to system curl (security fix #23).
+                $sigStatus = if ($curlSig) { $curlSig.Status } else { 'Unknown' }
+                $sigDetail = if ($curlSig -and -not [string]::IsNullOrWhiteSpace($curlSig.StatusMessage)) { $curlSig.StatusMessage } else { 'no additional detail available' }
+                $configuredPin = $script:DATCurlSHA256Pin
+                $regPin = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSHA256Pin' -ErrorAction SilentlyContinue).CurlSHA256Pin
+                if (-not [string]::IsNullOrWhiteSpace($regPin)) { $configuredPin = $regPin }
+                # Normalise: strip spaces/colons admins may paste from hashing tools.
+                $configuredPin = ($configuredPin -replace '[\s:]', '')
+                if (-not [string]::IsNullOrEmpty($configuredPin)) {
+                    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundledCurl -ErrorAction SilentlyContinue).Hash
+                    if ($actualHash -and $actualHash -eq $configuredPin) {
+                        Write-DATLogEntry -Value "- Bundled CURL is unsigned (status: $sigStatus) but SHA-256 pin matches -- accepted" -Severity 1
+                        $trusted = $true
+                    } else {
+                        $pinPrefix    = $configuredPin.Substring(0, [Math]::Min(8, $configuredPin.Length))
+                        $actualPrefix = if ($actualHash) { $actualHash.Substring(0, [Math]::Min(8, $actualHash.Length)) } else { 'n/a' }
+                        Write-DATLogEntry -Value "[Warning] - Bundled CURL SHA-256 mismatch (pin: $pinPrefix... actual: $actualPrefix...) -- falling back to system curl" -Severity 2
+                    }
+                } else {
+                    Write-DATLogEntry -Value "[Warning] - Bundled CURL signature not valid (status: $sigStatus -- $sigDetail). Official curl.se builds are not Authenticode signed; configure a trusted SHA-256 pin (Settings > External Utilities > Third Party curl) to use it. Falling back to system curl." -Severity 2
+                }
+            }
+
+            # Quick launch test -- if the bundled binary is blocked by SmartScreen/WDAC, fall back to system curl
+            if ($trusted) {
+                try {
+                    Unblock-File -Path "$bundledCurl" -ErrorAction SilentlyContinue
+                    $testProc = Start-Process -FilePath $bundledCurl -ArgumentList "--version" -WindowStyle Hidden -PassThru -Wait
+                    if ($null -eq $testProc) { throw "Start-Process returned null" }
+                    Write-DATLogEntry -Value "- CURL launch test passed (bundled binary)" -Severity 1
+                    return $bundledCurl
+                } catch {
+                    Write-DATLogEntry -Value "[Warning] - Bundled CURL blocked: $($_.Exception.Message). Checking system curl." -Severity 2
+                }
+            }
+        }
+    }
+
+    # Fall back to system curl.exe (built-in on Windows 10 1803+)
+    $systemCurl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (Test-Path -Path $systemCurl) {
+        Write-DATLogEntry -Value "- Using system CURL at $systemCurl" -Severity 1
+        return $systemCurl
+    }
+    return $null
+}
+
 function Invoke-DATContentDownload {
     [CmdletBinding()]
     param (
@@ -1639,95 +1993,16 @@ function Invoke-DATContentDownload {
     Set-DATRegistryValue -Name "BytesTransferred" -Value "0" -Type String
     Set-DATRegistryValue -Name "DownloadSpeed"    -Value "---" -Type String
 
-    # Detect CURL -- read user preference from registry
-    $CurlProcess = $null
-    $curlSource = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSource' -ErrorAction SilentlyContinue).CurlSource
-    $useBuiltInOnly = ($curlSource -eq 'Built-in (System)')
-
     # Download engine preference (#876): allow skipping curl entirely and downloading via
     # the native .NET HttpClient. When set, curl detection/execution is bypassed and the
     # HttpClient path below runs as the primary engine (with Invoke-WebRequest/BITS fallback).
-    $downloadEngine = (Get-ItemProperty -Path $global:RegPath -Name 'DownloadEngine' -ErrorAction SilentlyContinue).DownloadEngine
-    $forceHttpClient = ($downloadEngine -eq '.NET HttpClient')
-    if ($forceHttpClient) {
+    $CurlProcess = $null
+    if (Test-DATHttpClientEngineSelected) {
         Write-DATLogEntry -Value "- Download engine set to .NET HttpClient -- skipping curl" -Severity 1
+    } else {
+        $CurlProcess = Resolve-DATCurlExecutable
     }
-
-    if (-not $forceHttpClient -and -not $useBuiltInOnly -and -not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
-        $CurlProcess = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter "Curl.exe" -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    $useCurl = (-not $forceHttpClient) -and (-not $useBuiltInOnly) -and (-not [string]::IsNullOrEmpty($CurlProcess)) -and (Test-Path -Path "$CurlProcess")
-
-    if ($useCurl) {
-        Write-DATLogEntry -Value "- CURL detected at $CurlProcess" -Severity 1
-
-        # Validate Authenticode signature before execution
-        $curlSig = Get-AuthenticodeSignature -FilePath $CurlProcess -ErrorAction SilentlyContinue
-        if ($curlSig -and $curlSig.Status -eq 'Valid') {
-            $signerName = $curlSig.SignerCertificate.Subject -replace '^CN=|,.*$', ''
-            Write-DATLogEntry -Value "- CURL signature valid -- Signed by $signerName" -Severity 1
-        } elseif ($curlSig -and $curlSig.Status -eq 'HashMismatch') {
-            Write-DATLogEntry -Value "[Warning] - CURL binary signature hash mismatch (possibly tampered). Trying system curl." -Severity 2
-            $CurlProcess = $null
-            $useCurl = $false
-        } else {
-            # Binary is not Authenticode-signed. Official curl.se builds ship unsigned (#809),
-            # so accept the binary only when the operator has pinned a trusted SHA-256 hash
-            # (set in Settings > External Utilities > Third Party curl, or the 'CurlSHA256Pin'
-            # registry value). Otherwise fall back to system curl (security fix #23).
-            $sigStatus = if ($curlSig) { $curlSig.Status } else { 'Unknown' }
-            $sigDetail = if ($curlSig -and -not [string]::IsNullOrWhiteSpace($curlSig.StatusMessage)) { $curlSig.StatusMessage } else { 'no additional detail available' }
-            $configuredPin = $script:DATCurlSHA256Pin
-            $regPin = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSHA256Pin' -ErrorAction SilentlyContinue).CurlSHA256Pin
-            if (-not [string]::IsNullOrWhiteSpace($regPin)) { $configuredPin = $regPin }
-            # Normalise: strip spaces/colons admins may paste from hashing tools.
-            $configuredPin = ($configuredPin -replace '[\s:]', '')
-            if (-not [string]::IsNullOrEmpty($configuredPin)) {
-                $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $CurlProcess -ErrorAction SilentlyContinue).Hash
-                if ($actualHash -and $actualHash -eq $configuredPin) {
-                    Write-DATLogEntry -Value "- Bundled CURL is unsigned (status: $sigStatus) but SHA-256 pin matches -- accepted" -Severity 1
-                } else {
-                    $pinPrefix    = $configuredPin.Substring(0, [Math]::Min(8, $configuredPin.Length))
-                    $actualPrefix = if ($actualHash) { $actualHash.Substring(0, [Math]::Min(8, $actualHash.Length)) } else { 'n/a' }
-                    Write-DATLogEntry -Value "[Warning] - Bundled CURL SHA-256 mismatch (pin: $pinPrefix`u{2026} actual: $actualPrefix`u{2026}) -- falling back to system curl" -Severity 2
-                    $CurlProcess = $null
-                    $useCurl = $false
-                }
-            } else {
-                Write-DATLogEntry -Value "[Warning] - Bundled CURL signature not valid (status: $sigStatus -- $sigDetail). Official curl.se builds are not Authenticode signed; configure a trusted SHA-256 pin (Settings > External Utilities > Third Party curl) to use it. Falling back to system curl." -Severity 2
-                $CurlProcess = $null
-                $useCurl = $false
-            }
-        }
-
-        # Quick launch test -- if the bundled binary is blocked by SmartScreen/WDAC, fall back to system curl
-        if ($useCurl) {
-            try {
-                Unblock-File -Path "$CurlProcess" -ErrorAction SilentlyContinue
-                $testProc = Start-Process -FilePath $CurlProcess -ArgumentList "--version" -WindowStyle Hidden -PassThru -Wait
-                if ($null -eq $testProc) { throw "Start-Process returned null" }
-                Write-DATLogEntry -Value "- CURL launch test passed (bundled binary)" -Severity 1
-            } catch {
-                Write-DATLogEntry -Value "[Warning] - Bundled CURL blocked: $($_.Exception.Message). Checking system curl." -Severity 2
-                $CurlProcess = $null
-                $useCurl = $false
-            }
-        }
-    }
-
-    # Fall back to system curl.exe (built-in on Windows 10 1803+)
-    if (-not $useCurl -and -not $forceHttpClient) {
-        if ($useBuiltInOnly) {
-            Write-DATLogEntry -Value "- CURL source set to Built-in (System) -- skipping bundled curl" -Severity 1
-        }
-        $systemCurl = Join-Path $env:SystemRoot "System32\curl.exe"
-        if (Test-Path -Path $systemCurl) {
-            $CurlProcess = $systemCurl
-            $useCurl = $true
-            Write-DATLogEntry -Value "- Using system CURL at $systemCurl" -Severity 1
-        }
-    }
+    $useCurl = -not [string]::IsNullOrEmpty($CurlProcess)
 
     if ($useCurl) {
         Write-DATLogEntry -Value "- Using CURL for download: $CurlProcess" -Severity 1
@@ -2212,18 +2487,125 @@ function Get-DATFileCountExtended {
     .SYNOPSIS
         Counts the files under a folder through the \\?\ extended-length API, so files nested past
         260 characters are counted too. Returns $null when the folder cannot be read.
+    .PARAMETER Extension
+        Count only files with this extension, such as .inf.
     #>
     [CmdletBinding()]
-    param ([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Path,
+        [AllowEmptyString()][string]$Extension = ''
+    )
     if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
     try {
         $root = if ($Path.StartsWith('\\?\')) { $Path } elseif ($Path.StartsWith('\\')) { '\\?\UNC\' + $Path.Substring(2) } else { '\\?\' + $Path }
         $count = 0
-        foreach ($null in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) { $count++ }
+        # Compared by name rather than passed as a search pattern: *.inf also matches .inf_loc on 5.1
+        foreach ($file in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) {
+            if ([string]::IsNullOrEmpty($Extension) -or $file.EndsWith($Extension, [System.StringComparison]::OrdinalIgnoreCase)) { $count++ }
+        }
         return $count
     } catch {
         return $null
     }
+}
+
+function Expand-DATDriverPackWith7Zip {
+    <#
+    .SYNOPSIS
+        Extracts a driver pack with 7-Zip, for a pack its own extractor could not unpack.
+    .DESCRIPTION
+        Returns an empty string when 7-Zip finished, otherwise the reason it did not, worded to
+        follow "7-Zip". Exit code 1 is a warning (a file it could not read, for example), so the
+        result is usable; 2 and above mean the archive is damaged or could not be opened. 7-Zip can
+        leave files behind in that case, and it unpacks the internals of any .exe it does not
+        recognise and reports success, so the caller still has to check what came out
+        (Get-DATDriverPackProblem).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM
+    )
+
+    # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+    $sevenZip = Get-DAT7ZipPath
+    if ([string]::IsNullOrEmpty($sevenZip) -or -not (Test-Path $sevenZip)) {
+        Write-DATLogEntry -Value "[Warning] - 7-Zip not available for fallback extraction of $FilePath" -Severity 2
+        return 'is not available to try instead'
+    }
+    Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback: $sevenZip" -Severity 1
+    $process = Start-Process -FilePath $sevenZip -ArgumentList "x `"$FilePath`" -o`"$Destination`" -y" -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode -eq 0) {
+        Write-DATLogEntry -Value "[$OEM] 7-Zip fallback extraction finished" -Severity 1
+        return ''
+    }
+    if ($process.ExitCode -eq 1) {
+        Write-DATLogEntry -Value "[Warning] - 7-Zip fallback extraction finished with warnings (exit code 1) for $FilePath" -Severity 2
+        return ''
+    }
+    Write-DATLogEntry -Value "[Warning] - 7-Zip fallback also failed with exit code $($process.ExitCode) for $FilePath" -Severity 2
+    return "failed as well (exit code $($process.ExitCode))"
+}
+
+function Get-DATDriverPackProblem {
+    <#
+    .SYNOPSIS
+        Says what is wrong with an extracted driver pack, or returns an empty string when it holds
+        drivers (#1018).
+    .DESCRIPTION
+        The build used to stop only when extraction left no files at all. A corrupt Lenovo pack left
+        one, so a package with no drivers in it was built and reported as a success. Exit codes
+        cannot decide this: expand.exe "extracts" a file that is not a cabinet by copying it and
+        returns 0, and 7-Zip unpacks the internals of any .exe and returns 0. A driver needs its
+        .inf, so a pack without one installs nothing.
+
+        Acer is the exception. Some of its packs are a ZIP of cabinets that are packaged unopened
+        (#888), so that is logged as a warning rather than failing packs that build today.
+    .PARAMETER ExtractionFailure
+        Why the extraction itself failed, when it did.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][string]$DriverFolder,
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$ExtractionFailure = ''
+    )
+
+    $source = "The vendor's file may be corrupt, so nothing was packaged. Source: $FilePath"
+    if (-not [string]::IsNullOrEmpty($ExtractionFailure)) {
+        return "The driver pack for $OEM $Model could not be extracted: $ExtractionFailure. $source"
+    }
+
+    $fileCount = 0
+    $infCount = 0
+    if (Test-Path -LiteralPath $DriverFolder) {
+        $fileCount = Get-DATFileCountExtended -Path $DriverFolder
+        $infCount = Get-DATFileCountExtended -Path $DriverFolder -Extension '.inf'
+        if ($null -eq $fileCount -or $null -eq $infCount) {
+            # Some self-extractors leave folders this account cannot list until ownership is taken,
+            # later in packaging. What cannot be read cannot be judged, so it is not failed here.
+            Write-DATLogEntry -Value "[$OEM] [Warning] - Could not list every extracted file for $Model, so the driver pack was not checked for .inf files" -Severity 2
+            return ''
+        }
+    }
+    if ($infCount -gt 0) { return '' }
+    if ($fileCount -eq 0) {
+        return "Extraction produced 0 files for $OEM $Model. The driver pack may be corrupt or the extraction failed silently. Source: $FilePath"
+    }
+
+    if ($OEM -eq 'Acer' -and $FilePath -notlike '*.cab') {
+        $cabCount = Get-DATFileCountExtended -Path $DriverFolder -Extension '.cab'
+        if ($cabCount -gt 0) {
+            Write-DATLogEntry -Value "[$OEM] [Warning] - The driver pack for $Model holds $cabCount cabinet file(s) and no loose .inf files. They are packaged as they are, so devices may not install any drivers from it (#888)." -Severity 2 -UpdateUI
+            return ''
+        }
+    }
+    return "No driver (.inf) files were found in the driver pack for $OEM $Model, only $fileCount other file(s). Its extractor may also have been blocked by security software on this machine. $source"
 }
 
 function Get-DATEffectiveWimEngine {
@@ -2246,14 +2628,9 @@ function Get-DATEffectiveWimEngine {
         $engine = if (Test-Path $bundledWimlib) { 'wimlib' } else { 'dism' }
     }
     if ($engine -eq 'wimlib' -and -not (Test-Path $bundledWimlib)) { $engine = 'dism' }
-    if ($engine -eq '7zip') {
-        $sevenZip = $null
-        foreach ($candidate in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
-            if (Test-Path $candidate) { $sevenZip = $candidate; break }
-        }
-        if (-not $sevenZip) { try { $sevenZip = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { } }
-        if (-not $sevenZip) { $engine = 'dism' }
-    }
+    # An untrusted wimlib or 7-Zip is not run: the build uses DISM instead (logged by the check)
+    if ($engine -eq 'wimlib' -and -not (Test-DATWimlibTrusted -WimlibExe $bundledWimlib)) { $engine = 'dism' }
+    if ($engine -eq '7zip' -and [string]::IsNullOrEmpty((Get-DAT7ZipPath))) { $engine = 'dism' }
     return $engine
 }
 
@@ -2683,6 +3060,8 @@ function Invoke-DATDriverFilePackaging {
     # Files in a pre-extracted staging folder, counted before the copy so a copy that leaves files
     # behind (Copy-Item's errors are silenced below) is reported rather than packaged short
     $stagedFileCount = $null
+    # Why the pack could not be extracted, once every way of extracting it has failed
+    $packFailure = ''
     if (Test-Path -Path $DriverFolder) {
         if (Test-Path -Path $FilePath -PathType Container) {
             # HP pre-extracted staging directory -- copy contents directly
@@ -2746,39 +3125,34 @@ function Invoke-DATDriverFilePackaging {
                     $extractedFiles = @(Get-ChildItem -Path $DriverFolder -Recurse -File -ErrorAction SilentlyContinue)
                     if ($extractedFiles.Count -eq 0) {
                         Write-DATLogEntry -Value "[Warning] - EXE extraction produced no files for $FilePath (exit code $exitCode) -- attempting 7-Zip fallback" -Severity 2
-                        # Attempt 7-Zip fallback for Dell self-extracting archives
-                        $7zFallback = $null
-                        foreach ($candidate in @(
-                            (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                            (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                        )) {
-                            if (Test-Path $candidate) { $7zFallback = $candidate; break }
-                        }
-                        if (-not $7zFallback) {
-                            try { $7zFallback = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                        }
-                        if ($7zFallback -and (Test-Path $7zFallback)) {
-                            Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback: $7zFallback" -Severity 1
-                            $7zProc = Start-Process -FilePath $7zFallback -ArgumentList "x `"$FilePath`" -o`"$DriverFolder`" -y" -WindowStyle Hidden -PassThru -Wait
-                            if ($7zProc.ExitCode -eq 0) {
-                                Write-DATLogEntry -Value "[$OEM] 7-Zip fallback extraction succeeded" -Severity 1
-                            } else {
-                                Write-DATLogEntry -Value "[Warning] - 7-Zip fallback also failed with exit code $($7zProc.ExitCode) for $FilePath" -Severity 2
-                            }
-                        } else {
-                            Write-DATLogEntry -Value "[Warning] - 7-Zip not available for fallback extraction of $FilePath" -Severity 2
+                        # Attempt 7-Zip fallback for self-extracting archives
+                        $sevenZipProblem = Expand-DATDriverPackWith7Zip -FilePath $FilePath -Destination $DriverFolder -OEM $OEM
+                        # Folders this account cannot list until it owns them look empty here, so they are
+                        # no proof that nothing came out (Get-DATDriverPackProblem logs them)
+                        $unlistable = (Test-Path -LiteralPath $DriverFolder) -and ($null -eq (Get-DATFileCountExtended -Path $DriverFolder))
+                        if (-not [string]::IsNullOrEmpty($sevenZipProblem) -and -not $unlistable) {
+                            $packFailure = "its own extractor produced no files (exit code $exitCode) and 7-Zip $sevenZipProblem"
                         }
                     }
                 }
                 "*.zip" { Expand-DATArchiveSafely -Path $FilePath -DestinationPath $DriverFolder | Out-Null }
                 "*.cab" {
+                    $expandProblem = ''
                     try {
                         $ExtractProcess = Start-Process -FilePath "C:\Windows\System32\expand.exe" -ArgumentList "`"$FilePath`" -F:* `"$DriverFolder`"" -WindowStyle Hidden -PassThru -Wait
-                        if ($ExtractProcess.ExitCode -ne 0) {
-                            Write-DATLogEntry -Value "[Error] - Cabinet extraction failed with exit code $($ExtractProcess.ExitCode)" -Severity 3
-                        }
+                        if ($ExtractProcess.ExitCode -ne 0) { $expandProblem = "exit code $($ExtractProcess.ExitCode)" }
                     } catch {
-                        Write-DATLogEntry -Value "[Error] - Cabinet extraction error: $($_.Exception.Message)" -Severity 3
+                        $expandProblem = $_.Exception.Message
+                    }
+                    if (-not [string]::IsNullOrEmpty($expandProblem)) {
+                        # expand.exe stops at the first file it cannot write, and it cannot write one
+                        # nested past 260 characters, so the rest of a sound cabinet went missing from
+                        # the package. 7-Zip has no such limit and checks every file it unpacks.
+                        Write-DATLogEntry -Value "[Warning] - Cabinet extraction with expand.exe failed ($expandProblem) for $FilePath -- attempting 7-Zip fallback" -Severity 2
+                        $sevenZipProblem = Expand-DATDriverPackWith7Zip -FilePath $FilePath -Destination $DriverFolder -OEM $OEM
+                        if (-not [string]::IsNullOrEmpty($sevenZipProblem)) {
+                            $packFailure = "expand.exe failed ($expandProblem) and 7-Zip $sevenZipProblem. A path in the cabinet may also be too long; a shorter Temporary Storage Path helps with that"
+                        }
                     }
                 }
                 "*.msi" {
@@ -2787,8 +3161,11 @@ function Invoke-DATDriverFilePackaging {
                         Write-DATLogEntry -Value "[$OEM] Extracting MSI via administrative install: $FilePath" -Severity 1
                         $msiArgs = "/a `"$FilePath`" /qn TARGETDIR=`"$DriverFolder`""
                         $ExtractProcess = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -WindowStyle Hidden -PassThru -Wait
-                        if ($ExtractProcess.ExitCode -ne 0) {
+                        # 1641 and 3010 are success with a restart wanted, which an administrative
+                        # install of a driver pack does not need
+                        if ($ExtractProcess.ExitCode -notin @(0, 1641, 3010)) {
                             Write-DATLogEntry -Value "[Error] - MSI extraction failed with exit code $($ExtractProcess.ExitCode)" -Severity 3
+                            $packFailure = "msiexec failed (exit code $($ExtractProcess.ExitCode))"
                         } else {
                             # Remove the duplicate MSI left by administrative install
                             $dupMsi = Get-ChildItem -Path $DriverFolder -Filter "*.msi" -File -ErrorAction SilentlyContinue
@@ -2798,9 +3175,21 @@ function Invoke-DATDriverFilePackaging {
                         }
                     } catch {
                         Write-DATLogEntry -Value "[Error] - MSI extraction error: $($_.Exception.Message)" -Severity 3
+                        $packFailure = "msiexec could not run ($($_.Exception.Message))"
                     }
                 }
             }
+        }
+    }
+
+    # Judge the vendor's pack on its own, before supplemental packages and custom drivers add .inf
+    # files that would hide an empty one (#1018). A folder handed over by a Latest Drivers build has
+    # its own check for components that staged no drivers.
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Container)) {
+        $packProblem = Get-DATDriverPackProblem -DriverFolder $DriverFolder -FilePath $FilePath -OEM $OEM -Model $Model -ExtractionFailure $packFailure
+        if (-not [string]::IsNullOrEmpty($packProblem)) {
+            Write-DATLogEntry -Value "[Error] - $packProblem" -Severity 3 -UpdateUI
+            throw $packProblem
         }
     }
 
@@ -2857,16 +3246,8 @@ function Invoke-DATDriverFilePackaging {
                 # code even on a successful silent extract), not by the exit code alone.
                 if ($postCount -le $preCount) {
                     Write-DATLogEntry -Value "[Warning] - Supplemental EXE extraction returned exit code $exitCode for $suppFile (new files: $($postCount - $preCount)) -- attempting 7-Zip fallback" -Severity 2
-                    $7zFallback = $null
-                    foreach ($candidate in @(
-                        (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                        (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                    )) {
-                        if (Test-Path $candidate) { $7zFallback = $candidate; break }
-                    }
-                    if (-not $7zFallback) {
-                        try { $7zFallback = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                    }
+                    # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+                    $7zFallback = Get-DAT7ZipPath
                     if ($7zFallback -and (Test-Path $7zFallback)) {
                         Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback for supplemental: $7zFallback" -Severity 1
                         $7zProc = Start-Process -FilePath $7zFallback -ArgumentList "x `"$suppFile`" -o`"$DriverFolder`" -y" -WindowStyle Hidden -PassThru -Wait
@@ -3083,6 +3464,8 @@ function Invoke-DATDriverFilePackaging {
                 try {
                     Copy-Item -Path (Join-Path $DriverFolder '*') -Destination $extractStageDir -Recurse -Force -ErrorAction Stop
                 } catch {
+                    # Read by Start-DATModelProcessing (see Test-DATDownloadOnlyResult)
+                    $global:DATDownloadOnlyStageError = "$($_.Exception.Message)"
                     Write-DATLogEntry -Value "[Warning] - Failed to stage extracted Download Only content: $($_.Exception.Message)" -Severity 2
                 }
             }
@@ -3218,23 +3601,20 @@ function Invoke-DATDriverFilePackaging {
                     Write-DATLogEntry -Value "[$OEM] wimlib-imagex.exe not found in $wimlibDir -- falling back to DISM" -Severity 2 -UpdateUI
                     $wimEngine = 'dism'
                     $wimlibExe = $null
+                } elseif (-not (Test-DATWimlibTrusted -WimlibExe $wimlibExe)) {
+                    Write-DATLogEntry -Value "[$OEM] wimlib in $wimlibDir failed its integrity check -- falling back to DISM" -Severity 2 -UpdateUI
+                    $wimEngine = 'dism'
+                    $wimlibExe = $null
                 }
             }
 
             # Validate 7-Zip availability -- fall back to DISM if not found
             $7zipExe = $null
             if ($wimEngine -eq '7zip') {
-                foreach ($candidate in @(
-                    (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                    (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                )) {
-                    if (Test-Path $candidate) { $7zipExe = $candidate; break }
-                }
-                if (-not $7zipExe) {
-                    try { $7zipExe = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                }
+                # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+                $7zipExe = Get-DAT7ZipPath
                 if ([string]::IsNullOrEmpty($7zipExe) -or -not (Test-Path $7zipExe)) {
-                    Write-DATLogEntry -Value "[$OEM] 7z.exe not found -- falling back to DISM" -Severity 2 -UpdateUI
+                    Write-DATLogEntry -Value "[$OEM] No trusted 7z.exe found -- falling back to DISM" -Severity 2 -UpdateUI
                     $wimEngine = 'dism'
                     $7zipExe = $null
                 }
@@ -3865,6 +4245,9 @@ function Connect-DATConfigMgr {
             Set-DATRegistryValue -Name "SiteServer" -Value $global:SiteServer -Type String
             if ($null -ne $env:SMS_ADMIN_UI_PATH) {
                 $ModuleName = (Get-Item $env:SMS_ADMIN_UI_PATH | Split-Path -Parent) + "\ConfigurationManager.psd1"
+                if (-not (Test-DATConfigMgrModuleTrusted -ManifestPath $ModuleName)) {
+                    throw "The ConfigMgr console module at $ModuleName failed its integrity check and was not loaded"
+                }
                 Import-Module $ModuleName
                 $global:ConfigMgrValidation = $true
             }
@@ -5342,6 +5725,48 @@ function Get-DATNonAdminWriteAccess {
     return @($offenders)
 }
 
+function Test-DATNetworkPath {
+    <#
+    .SYNOPSIS
+        $true when a path is on another machine: a UNC path, or a drive letter mapped to one.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $plain = $Path
+    if ($plain.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($plain.StartsWith('\\?\') -or $plain.StartsWith('\\.\')) { $plain = $plain.Substring(4) }
+    try {
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($plain))
+        if ($root.StartsWith('\\')) { return $true }
+        return ((New-Object System.IO.DriveInfo($root)).DriveType -eq [System.IO.DriveType]::Network)
+    } catch {
+        return $false
+    }
+}
+
+function Test-DATDirectoryWritable {
+    <#
+    .SYNOPSIS
+        $true when this process can create, read back and delete a file in a folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([Parameter(Mandatory)][string]$Path)
+
+    $probe = Join-Path $Path "dat_$([System.IO.Path]::GetRandomFileName()).tmp"
+    try {
+        [System.IO.File]::WriteAllText($probe, 'DAT')
+        $readBack = [System.IO.File]::ReadAllText($probe)
+        [System.IO.File]::Delete($probe)
+        return ($readBack -eq 'DAT')
+    } catch {
+        return $false
+    }
+}
+
 function New-DATProtectedDirectory {
     <#
     .SYNOPSIS
@@ -5360,9 +5785,17 @@ function New-DATProtectedDirectory {
         tool. The last is required, or an unelevated run locks itself out of its own staging
         folder.
 
-        Returns $true when the ACL was applied. A filesystem that cannot carry one (a UNC share or
-        non-NTFS volume, both legitimate package destinations) logs and returns $false rather than
-        throwing, leaving the caller to decide what that means.
+        On a network path the account is named even when elevated (#1025). SYSTEM and
+        Administrators there are the file server's, not this machine's, so an operator who is not
+        an administrator of that server was shut out of the folder they had just made. The folder's
+        owner is named too: the server records whoever connected, which is this computer's account
+        for a scheduled build and the other account when the share was opened with different
+        credentials. That gives nothing away, because an owner can always change the permissions.
+        The folder is then written to, and if that fails its permissions are put back.
+
+        Returns $true when the ACL was applied. A filesystem that cannot carry one (some shares and
+        any non-NTFS volume, both legitimate package destinations) logs and returns $false rather
+        than throwing, leaving the caller to decide what that means.
 
         -GrantUsersRead adds Read & Execute for the local Users group, as Program Files has. The
         data directory uses it so the logs stay readable from an unelevated CMTrace or Explorer
@@ -5386,7 +5819,10 @@ function New-DATProtectedDirectory {
     }
 
     try {
+        $onNetwork = Test-DATNetworkPath -Path $Path
         $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $accessSection = [System.Security.AccessControl.AccessControlSections]::Access
+        $previousAccess = $acl.GetSecurityDescriptorSddlForm($accessSection)
         $acl.SetAccessRuleProtection($true, $false)
         # GetAccessRules, not .Access, which is $null in a PowerShell 7 build runspace (see
         # Get-DATNonAdminWriteAccess). @($null) then handed RemoveAccessRule a null rule.
@@ -5404,20 +5840,26 @@ function New-DATProtectedDirectory {
             (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))
         )
         # Only name the caller when the Administrators ACE above does not already cover them.
-        # Under an elevated run it does, and adding the individual account would widen the ACL for
-        # nothing -- and make the directory fail the same Get-DATNonAdminWriteAccess check the rest
-        # of the tool uses. Unelevated, the token has the group disabled, so without this the tool
+        # Under an elevated run on this machine it does, and adding the individual account would
+        # widen the ACL for nothing -- and make the directory fail the same
+        # Get-DATNonAdminWriteAccess check the rest of the tool uses. Unelevated, the token has the
+        # group disabled, and on a network path the group is the server's, so without this the tool
         # locks itself out of the folder it just created.
-        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-        $isElevated = $false
-        try {
-            $isElevated = ([System.Security.Principal.WindowsPrincipal]$identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-        } catch { }
-        if (-not $isElevated) {
-            $me = $identity.User
-            if ($null -ne $me -and @($principals | ForEach-Object { $_.Value }) -notcontains $me.Value) {
-                $principals += $me
-            }
+        $named = @()
+        if ($onNetwork -or -not (Test-DATProcessElevated)) {
+            $caller = Get-DATCallerIdentity
+            if ($null -ne $caller) { $named += $caller }
+        }
+        if ($onNetwork) {
+            $owner = $null
+            try { $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]) } catch { }
+            if ($null -ne $owner) { $named += [PSCustomObject]@{ Sid = $owner.Value; Name = "the folder's owner ($($owner.Value))" } }
+        }
+        $namedNames = @()
+        foreach ($account in $named) {
+            if (@($principals | ForEach-Object { $_.Value }) -contains $account.Sid) { continue }
+            $principals += New-Object System.Security.Principal.SecurityIdentifier($account.Sid)
+            $namedNames += $account.Name
         }
 
         foreach ($p in $principals) {
@@ -5429,15 +5871,57 @@ function New-DATProtectedDirectory {
             $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($usersSid, $readExecute, $inherit, $propagate, $allow)))
         }
 
-        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
-        $grantedTo = if ($isElevated) { 'SYSTEM and Administrators' } else { "SYSTEM, Administrators and $($identity.Name)" }
+        # Not Set-Acl, which writes the owner as well. An account shut out of its own folder may
+        # still change the permissions but not that, so Set-Acl could not let it back in (#1025).
+        Set-DATDirectoryAccessControl -Path $Path -Security $acl
+
+        # Which accounts the server maps this connection to cannot be known from here, so try it. A
+        # folder that cannot be used is worse than one that is not restricted: put it back and say so.
+        if ($onNetwork -and -not (Test-DATDirectoryWritable -Path $Path)) {
+            $restored = Get-DATDirectoryAccessControl -Path $Path
+            $restored.SetSecurityDescriptorSddlForm($previousAccess, $accessSection)
+            Set-DATDirectoryAccessControl -Path $Path -Security $restored
+            throw 'this account could not write to the folder once it was restricted, so its original permissions were put back'
+        }
+
+        $grantedTo = if ($namedNames.Count -eq 0) { 'SYSTEM and Administrators' } else { "SYSTEM, Administrators and $($namedNames -join ', ')" }
         if ($GrantUsersRead) { $grantedTo += ' (Users: read)' }
         if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Restricted '$Path' to $grantedTo" -Severity 1 }
         return $true
     }
     catch {
-        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on a UNC share or non-NTFS volume -- content staged there can be replaced by anyone who can write to it." -Severity 2 }
+        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on some network shares and on non-NTFS volumes -- content staged there can be replaced by anyone who can write to it." -Severity 2 }
         return $false
+    }
+}
+
+function Remove-DATProtectedDirectory {
+    <#
+    .SYNOPSIS
+        Removes a folder a previous build restricted, including one that build locked itself out of.
+    .DESCRIPTION
+        Before 10.5.8 an elevated build shut its own account out of the folders it made on a network
+        path (#1025). Rebuilding the same model has to clear those folders first, and could not. The
+        account still owns them, so it can restrict them again, which now names it, and then remove
+        them. A folder that stays behind for another reason, such as an open file, is logged and the
+        build carries on, as before.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Context = 'Staging'
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+
+    if ((Test-DATNetworkPath -Path $Path) -and (New-DATProtectedDirectory -Path $Path -Context $Context -Quiet)) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] Regained access to '$Path', which an earlier build left closed to this account (#1025)" -Severity 1
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $Path) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] [Warning] - Could not remove everything left in '$Path' by an earlier build" -Severity 2
     }
 }
 
@@ -6458,6 +6942,9 @@ function Enter-DATConfigMgrSiteDrive {
     if (-not (Get-Command New-CMApplication -ErrorAction SilentlyContinue)) {
         if (-not [string]::IsNullOrEmpty($env:SMS_ADMIN_UI_PATH)) {
             $cmModule = (Get-Item $env:SMS_ADMIN_UI_PATH | Split-Path -Parent) + "\ConfigurationManager.psd1"
+            if (-not (Test-DATConfigMgrModuleTrusted -ManifestPath $cmModule)) {
+                throw "The ConfigMgr console module at $cmModule failed its integrity check and was not loaded -- see the log for why."
+            }
             Import-Module $cmModule -Global -ErrorAction Stop
         }
     }
@@ -7621,6 +8108,40 @@ function Get-DATIncompleteBuildAction {
     return 'PublishPartial'
 }
 
+function Test-DATDownloadOnlyResult {
+    <#
+    .SYNOPSIS
+        Returns $true when a Download Only build left drivers for a model on disk.
+    .DESCRIPTION
+        An OEM driver pack is one file, saved directly in the model's folder. A Latest Drivers build
+        (Dell, Lenovo) and an HP SoftPaq build download many files into other folders and extract
+        them to an Extracted subfolder, so looking for a file in the model's folder reported every
+        one of them as failed.
+
+        Those builds record where they put their content in $global:DATDownloadOnlyContentPath. Only
+        that folder is searched, because the model's folder can also hold a BIOS download or the
+        drivers from an earlier build. -StageError is the error that stopped the extracted drivers
+        being copied there: what was copied before it is incomplete, so the build did not succeed.
+        An OEM driver pack that could not be copied still has its downloaded file.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModelDirectory,
+        [AllowEmptyString()][string]$ContentPath = '',
+        [AllowEmptyString()][string]$StageError = ''
+    )
+
+    if ([string]::IsNullOrEmpty($ContentPath)) {
+        $files = Get-ChildItem -LiteralPath $ModelDirectory -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    } elseif ([string]::IsNullOrEmpty($StageError)) {
+        $files = Get-ChildItem -LiteralPath $ContentPath -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    } else {
+        $files = $null
+    }
+    return ($null -ne $files)
+}
+
 function Start-DATModelProcessing {
     [CmdletBinding()]
     param (
@@ -8353,6 +8874,8 @@ function Start-DATModelProcessing {
                 $global:DATLatestBuildIncomplete = 0
                 $global:DATSoftPaqSkipDetail = ''
                 $global:DATLatestBuildComponentTotal = 0
+                $global:DATDownloadOnlyContentPath = ''
+                $global:DATDownloadOnlyStageError = ''
 
                 # Build the list of remote package identifiers so the HP SoftPaq short-circuit
                 # can confirm a previously built package still exists before skipping a rebuild.
@@ -8926,13 +9449,14 @@ function Start-DATModelProcessing {
 
                 # Count driver package success -- check if the WIM was produced
                 # or if it was successfully consumed by the Intune/ConfigMgr pipeline
-                # For Download Only, the raw download exists (no WIM) -- check the download folder
+                # For Download Only there is no WIM -- check for the downloaded or extracted files
                 $drvWimCheck = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel\DriverPackage.wim"
                 if ($RunningMode -eq 'Download Only') {
-                    # Download Only skips WIM packaging -- success = downloaded file exists in destination
-                    $dlDestDir = Join-Path $StoragePath "$oemPath\$modelPath"
-                    $dlFileExists = (Test-Path $dlDestDir) -and @(Get-ChildItem -Path $dlDestDir -File -ErrorAction SilentlyContinue).Count -gt 0
-                    if ($dlFileExists) { $driverPackageSuccessCount++; $packagesCreated++ }
+                    # A retained package was counted as a skip above, so it is not counted again here
+                    if ($publishDriverPackage -and (Test-DATDownloadOnlyResult -ModelDirectory (Join-Path $StoragePath "$oemPath\$modelPath") `
+                                -ContentPath $global:DATDownloadOnlyContentPath -StageError $global:DATDownloadOnlyStageError)) {
+                        $driverPackageSuccessCount++; $packagesCreated++
+                    }
                 } elseif ($global:DATSoftPaqBuildSkipped) {
                     # Retained (update cadence or unchanged driver list): counted as a skip above. A
                     # staged WIM left over from an earlier run is not this build's package.
@@ -12200,8 +12724,14 @@ function Confirm-DATPowerShellGetReady {
         foreach ($module in $required) {
             $loaded = Get-Module -Name $module.Name | Sort-Object Version -Descending | Select-Object -First 1
             if ($null -eq $loaded -or $loaded.Version -lt $module.Minimum) {
+                # Import the copy whose signatures were checked, by path, so name resolution
+                # cannot swap in another one. Microsoft signs every file of both modules.
+                $candidate = Get-Module -ListAvailable -Name $module.Name -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Version -ge $module.Minimum } | Sort-Object Version -Descending | Select-Object -First 1
+                if ($null -eq $candidate) { throw "$($module.Name) $($module.Minimum) or later is not installed" }
+                Assert-DATModuleFolderSignature -ModuleBase $candidate.ModuleBase -Publishers $script:DATPowerShellGetPublishers -Context $module.Name | Out-Null
                 if ($loaded) { Remove-Module -Name $module.Name -Force -ErrorAction SilentlyContinue }
-                Import-Module -Name $module.Name -MinimumVersion $module.Minimum -Force -ErrorAction Stop
+                Import-Module -Name ([System.IO.Path]::Combine($candidate.ModuleBase, "$($module.Name).psd1")) -Force -ErrorAction Stop
                 $loaded = Get-Module -Name $module.Name | Sort-Object Version -Descending | Select-Object -First 1
             }
             $inUse += "$($module.Name) v$($loaded.Version)"
@@ -12803,8 +13333,8 @@ function Invoke-DATConcurrentDriverDownload {
         progress registry keys have a single writer. Honours user abort (kills active curls), then
         retries any first-pass failures sequentially through the fully validated
         Invoke-DATContentDownload path (HTTPS enforcement, curl pinning, resume). Unrecoverable
-        failures are recorded via Add-DATDriverDownloadFailure. Falls back to a fully sequential
-        download when MaxConcurrency is 1 or system curl is unavailable, preserving existing behaviour.
+        failures are recorded via Add-DATDriverDownloadFailure. Downloads one at a time when
+        MaxConcurrency is 1, Download Engine is .NET HttpClient, or system curl is unavailable.
     .PARAMETER Items
         Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures).
     .PARAMETER OnDownloaded
@@ -12836,12 +13366,19 @@ function Invoke-DATConcurrentDriverDownload {
     $total = $list.Count
     if ($total -eq 0) { return @() }
 
+    # The workers below are curl processes, so the .NET HttpClient engine downloads one at a time
+    # through Invoke-DATContentDownload instead. This used curl whatever the setting said (#1026).
     $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    $useConcurrent = ($MaxConcurrency -gt 1) -and (Test-Path -LiteralPath $systemCurl)
+    $httpClientOnly = Test-DATHttpClientEngineSelected
+    $useConcurrent = ($MaxConcurrency -gt 1) -and -not $httpClientOnly -and (Test-Path -LiteralPath $systemCurl)
+    if ($httpClientOnly -and $MaxConcurrency -gt 1 -and $total -gt 1) {
+        Write-DATLogEntry -Value "[$OEM] Download engine set to .NET HttpClient -- downloading $total drivers one at a time (Concurrent Driver Downloads needs curl)" -Severity 1
+    }
 
     if (-not $useConcurrent) {
-        # Sequential fallback -- full validation/resume via Invoke-DATContentDownload (concurrency 1
-        # or no system curl). Preserves the original per-driver progress message and behaviour.
+        # Sequential fallback -- full validation/resume via Invoke-DATContentDownload (concurrency 1,
+        # the .NET HttpClient engine, or no system curl). Preserves the original per-driver progress
+        # message and behaviour.
         $i = 0
         foreach ($it in $list) {
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
@@ -13198,21 +13735,32 @@ function Get-DATLatestStagingName {
 function Get-DAT7ZipPath {
     <#
     .SYNOPSIS
-        Returns the path to 7z.exe, or an empty string when 7-Zip is not installed.
+        Returns the path to a trusted 7z.exe, or an empty string when there is none.
     .DESCRIPTION
-        Checks the two standard install folders, then PATH. The same discovery is written out
-        inline at the older 7-Zip call sites; new callers use this so it can be mocked in tests.
+        Checks the two standard install folders, then PATH, and returns the first copy that
+        Test-DATExternalToolTrusted accepts: signed by Igor Pavlov, pinned by an administrator,
+        or unsigned in a folder only administrators can change (a normal Program Files install).
+        A copy that fails is skipped and logged, so a 7z.exe planted on PATH or in a folder
+        users can write to is never run with this tool's rights. Every 7-Zip call site uses this.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param ()
 
+    $candidates = @()
     foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
         if ([string]::IsNullOrEmpty($root)) { continue }
         $candidate = Join-Path $root '7-Zip\7z.exe'
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        if (Test-Path -LiteralPath $candidate) { $candidates += $candidate }
     }
-    try { return (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { return '' }
+    try { $candidates += @(Get-Command '7z.exe' -CommandType Application -All -ErrorAction Stop | ForEach-Object { $_.Source }) } catch { }
+
+    foreach ($candidate in @($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if (Test-DATExternalToolTrusted -FilePath $candidate -AllowedPublishers $script:DAT7ZipPublishers -AllowAdminProtectedLocation -Context '7-Zip') {
+            return $candidate
+        }
+    }
+    return ''
 }
 
 function Get-DATInteractiveShellOwner {
@@ -14250,6 +14798,10 @@ function Invoke-DATDellLatestDriverPackage {
             -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
             -PackageVersion $buildVersion -Components $dellComponents.ToArray()
     }
+    # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+    if ($RunningMode -eq 'Download Only') {
+        $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $dupDir }
+    }
 
     Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
     if ($failedComponents -gt 0) {
@@ -14720,6 +15272,10 @@ function Invoke-DATLenovoLatestDriverPackage {
             -OS "$WindowsVersion $WindowsBuild" -Destination $packageDest -Platform $packagingPlatform `
             -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
             -PackageVersion $buildVersion -Components $lnvComponents.ToArray()
+    }
+    # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+    if ($RunningMode -eq 'Download Only') {
+        $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $pkgDlDir }
     }
 
     Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
@@ -15927,6 +16483,10 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                     -OS "$WindowsVersion $WindowsBuild" -Destination $packageDest -Platform $packagingPlatform `
                     -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
                     -PackageVersion $spBuildVersion -Components $hpComponents.ToArray()
+            }
+            # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+            if ($RunningMode -eq 'Download Only') {
+                $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $HPTempDirectory }
             }
 
             Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
@@ -20319,8 +20879,14 @@ function New-DATIntuneToastScript {
     $scriptVersion = if ($moduleManifest.ModuleVersion) { $moduleManifest.ModuleVersion } else { 'Unknown' }
     $buildTimestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 
-    # The connect-power notice takes -WaitSeconds from the install script (0 = notice with Close only)
-    $paramBlock = if ($UpdateType -eq 'BIOSACPower') { "param ([int]`$WaitSeconds = 0)`n`n" } else { '' }
+    # The connect-power notice takes -WaitSeconds from the install script (0 = notice with Close only).
+    # The update prompt takes -UserRequested when the user asked for the install in Software Center
+    # during a snooze: the prompt is then shown even under Focus Assist / Do Not Disturb.
+    $paramBlock = if ($UpdateType -eq 'BIOSACPower') {
+        "param ([int]`$WaitSeconds = 0)`n`n"
+    } elseif ($UpdateType -in @('Drivers', 'BIOS')) {
+        "param ([switch]`$UserRequested)`n`n"
+    } else { '' }
     $acWaitBodyLiteral = $acWaitBody -replace "'", "''"
 
     $scriptContent = @"
@@ -20509,6 +21075,10 @@ try {
         if ($DATToastAlarmMode -eq 'True' -and $DATToastType -in @('Drivers','BIOS','BIOSFinalNotice','BIOSSuccess')) {
             # Critical / alarm mode -- override the user's DND preference for forced-update scenarios
             Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) but alarm mode is enabled -- overriding DND and displaying toast" 'WARN'
+        } elseif ($UserRequested -and $focusState -ne 1 -and $DATToastType -in @('Drivers','BIOS')) {
+            # The user has just asked for this update in Software Center, so they are at the screen
+            # and expecting the prompt. A locked screen (state 1) still skips it: nobody would see it.
+            Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) but the user asked for this update in Software Center -- displaying the prompt" 'WARN'
         } else {
             Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) -- skipping toast to respect DND preference" 'WARN'
             Write-ToastDisplayState -State 'Suppressed' -Detail $suppressReason
@@ -21328,7 +21898,9 @@ function Get-DATAutopilotProvisioningFunctions {
         be read. When the option is off it is a stub that reports "not provisioning".
 
         Test-DATSetupAccount is emitted either way: the Windows setup account (defaultuser0) is
-        never prompted, whatever the option, because it is not a real user.
+        never prompted, whatever the option, because it is not a real user. So is
+        Get-DATActiveUserShell (with Get-DATSessionConnectState), which the prompt, the status toasts
+        and the progress notification use to find the user at the screen (issue #977).
 
         The registry values are not a documented Microsoft interface. Phase 0 of docs/Autopilot.md
         validates them on real devices; the toast test package logs the same evidence as a probe.
@@ -21344,6 +21916,80 @@ function Test-DATSetupAccount {
     param ([string]$UserName)
     if ([string]::IsNullOrWhiteSpace($UserName)) { return $false }
     return ((($UserName -split '\\')[-1]) -match '^defaultuser\d+$')
+}
+
+function Get-DATSessionConnectState {
+    # The console session and the connection state of each session, from wtsapi32. States are
+    # WTS_CONNECTSTATE_CLASS values: 0 = active (someone is at it, locked or not), 4 = disconnected.
+    # Throws when the states cannot be read (for example Add-Type is blocked), so the caller can
+    # fall back.
+    param ([int[]]$SessionId)
+    if (-not ('DATWtsSession' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class DATWtsSession {
+    [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
+    public static int ConsoleSession() { uint id = WTSGetActiveConsoleSessionId(); return id == 0xFFFFFFFF ? -1 : (int)id; }
+    public static int ConnectState(int sessionId) {
+        IntPtr buffer; int bytes;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, 8, out buffer, out bytes)) { throw new System.ComponentModel.Win32Exception(); }
+        try { return Marshal.ReadInt32(buffer); } finally { WTSFreeMemory(buffer); }
+    }
+}
+"@
+    }
+    $states = @{}
+    foreach ($id in $SessionId) { $states[$id] = [DATWtsSession]::ConnectState($id) }
+    return [pscustomobject]@{ Console = [DATWtsSession]::ConsoleSession(); States = $states }
+}
+
+function Get-DATActiveUserShell {
+    # The signed-in user's shell (explorer.exe) in the session someone is actually using, so prompts
+    # and notices reach the person at the screen. Fast user switching and shared devices leave other
+    # users signed in on disconnected sessions, and the first shell found can be one of theirs: a
+    # prompt shown there is never seen. An active console session is preferred, then an active
+    # remote session. Returns $null when no shell is running, otherwise:
+    #   User      DOMAIN\user that owns the shell ('' when the owner cannot be read)
+    #   SessionId the shell's session
+    #   Active    $false when every session with a shell is disconnected: nobody is at the screen
+    #   Basis     how the session was chosen, for the log
+    $shells = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction SilentlyContinue)
+    if ($shells.Count -eq 0) { return $null }
+
+    $chosen = $shells[0]
+    $active = $true
+    $sessionIds = @($shells | ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
+    try {
+        $sessions = Get-DATSessionConnectState -SessionId $sessionIds
+        $activeShells = @($shells | Where-Object { $sessions.States[[int]$_.SessionId] -eq 0 })
+        if ($activeShells.Count -gt 0) {
+            $consoleShells = @($activeShells | Where-Object { [int]$_.SessionId -eq $sessions.Console })
+            if ($consoleShells.Count -gt 0) {
+                $chosen = $consoleShells[0]
+                $basis = "console session $($chosen.SessionId)"
+            } else {
+                $chosen = $activeShells[0]
+                $basis = "remote session $($chosen.SessionId)"
+            }
+        } else {
+            $active = $false
+            $basis = "signed-in session(s) $($sessionIds -join ', ') all disconnected"
+        }
+        if ($active -and $sessionIds.Count -gt 1) { $basis += " (the active one of $($sessionIds.Count) signed-in sessions)" }
+    } catch {
+        # The session states cannot be read: use the first shell found, as before
+        $basis = "session $($chosen.SessionId), the first signed-in session found (session states unreadable: $($_.Exception.Message))"
+    }
+
+    $user = ''
+    try {
+        $owner = Invoke-CimMethod -InputObject $chosen -MethodName GetOwner -ErrorAction Stop
+        if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) { $user = "$($owner.Domain)\$($owner.User)" }
+    } catch { }
+    return [pscustomobject]@{ User = $user; SessionId = [int]$chosen.SessionId; Active = $active; Basis = $basis }
 }
 '@
 
@@ -21702,16 +22348,16 @@ function Start-DATInstallProgress {
             Write-CMTraceLog "[Progress] Progress notification not staged in this package -- skipping it"
             return
         }
-        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+        $progressShell = Get-DATActiveUserShell
+        if (-not $progressShell) {
             Write-CMTraceLog "[Progress] No interactive user session -- no progress notification"
             return
         }
-        $progressUser = $null
-        try {
-            $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-            $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-            if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) { $progressUser = "$($owner.Domain)\$($owner.User)" }
-        } catch { }
+        if (-not $progressShell.Active) {
+            Write-CMTraceLog "[Progress] Nobody is at the screen ($($progressShell.Basis)) -- no progress notification"
+            return
+        }
+        $progressUser = $progressShell.User
         if ([string]::IsNullOrEmpty($progressUser)) { $progressUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName }
         if ([string]::IsNullOrEmpty($progressUser)) {
             Write-CMTraceLog "[Progress] Could not determine the signed-in user -- no progress notification" -Severity 2
@@ -22242,7 +22888,8 @@ function ConvertTo-DATConfigMgrLogPath {
 function New-DATConfigMgrReminderFunctions {
     <#
     .SYNOPSIS
-        Returns the Register-/Unregister-DATInstallReminder functions for a ConfigMgr install script.
+        Returns the Register-/Unregister-DATInstallReminder and Test-DATSoftwareCenterRequest
+        functions for a ConfigMgr install script.
     .DESCRIPTION
         "Remind Me Later" makes the install exit 1618, which ConfigMgr retries every 2 hours up to
         10 times. Runs that land inside the snooze exit 1618 again without prompting, so each
@@ -22343,9 +22990,48 @@ function Unregister-DATInstallReminder {
         Write-CMTraceLog "[Reminder] Removed the pending reminder task -- the install is going ahead"
     }
 }
+
+function Test-DATSoftwareCenterRequest {
+    # Inside a snooze: is this run most likely the user clicking Install or Retry in Software Center?
+    # A snoozed run exits 1618, which Software Center shows as a failure, so a user who asked for the
+    # update would otherwise see it fail with no prompt (issue #977). True only when both hold:
+    #   - Software Center (SCClient.exe) is open in the session of the user at the screen
+    #   - the Application has no deadline (deployed as Available): ConfigMgr re-runs a required
+    #     deployment on its own, and those runs must keep honouring the snooze
+    # Anything that cannot be checked answers no, which keeps the snooze.
+    try {
+        $shell = Get-DATActiveUserShell
+        if (-not $shell -or -not $shell.Active) {
+            Write-CMTraceLog "[Snooze] Nobody is at the screen -- keeping the snooze"
+            return $false
+        }
+        $scClient = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'SCClient.exe' AND SessionId = $($shell.SessionId)" -ErrorAction Stop)
+        if ($scClient.Count -eq 0) {
+            Write-CMTraceLog "[Snooze] Software Center is not open in the user's session -- keeping the snooze"
+            return $false
+        }
+        $app = Get-CimInstance -Namespace 'root\ccm\ClientSDK' -ClassName 'CCM_Application' -ErrorAction Stop |
+            Where-Object { $_.Name -eq '{{APP_NAME_LITERAL}}' } | Select-Object -First 1
+        if (-not $app) {
+            Write-CMTraceLog "[Snooze] Software Center is open, but '{{APP_NAME_LOG}}' is not visible to the client as a device deployment -- keeping the snooze"
+            return $false
+        }
+        if ($app.Deadline -and ([datetime]$app.Deadline).Year -ge 2000) {
+            Write-CMTraceLog "[Snooze] Software Center is open, but '{{APP_NAME_LOG}}' has a deadline ($($app.Deadline)) -- keeping the snooze"
+            return $false
+        }
+        Write-CMTraceLog "[Snooze] Software Center is open in the session of $($shell.User) and '{{APP_NAME_LOG}}' has no deadline -- treating this run as the user asking to install"
+        return $true
+    } catch {
+        Write-CMTraceLog "[Snooze] Could not tell whether the user asked for this install ($($_.Exception.Message)) -- keeping the snooze" -Severity 2
+        return $false
+    }
+}
 '@
     $functions = $functions.Replace('{{TASK_NAME}}', $taskName)
     $functions = $functions.Replace('{{ENCODED}}', $encoded)
+    # Lands in a single-quoted literal: double any single quote
+    $functions = $functions.Replace('{{APP_NAME_LITERAL}}', $ApplicationName.Replace("'", "''"))
     # Log text only, inside a double-quoted string: keep it to characters that cannot expand.
     $functions = $functions.Replace('{{APP_NAME_LOG}}', ($ApplicationName -replace '[^\w\s\.\-\(\)\[\]]', '_'))
     return $functions
@@ -22479,11 +23165,15 @@ function New-DATIntuneInstallScript {
         Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount'   -Force -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil'     -Force -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralVersion' -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince'     -Force -ErrorAction SilentlyContinue
     }
 
     # An active snooze is honoured before the maximum-deferral check, so a device whose count is at
     # the limit still waits out the reminder interval it was given instead of being forced the moment
     # the next trigger arrives. An expired or invalid snooze is cleared and falls through to the check.
+    # ConfigMgr only: when the user has most likely asked for the install in Software Center, the
+    # prompt is shown again instead ($repromptDuringSnooze, see Test-DATSoftwareCenterRequest).
+    $repromptDuringSnooze = $false
     $snoozeUntil = (Get-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -ErrorAction SilentlyContinue).SnoozeUntil
     if ($snoozeUntil) {
         try {
@@ -22495,15 +23185,20 @@ function New-DATIntuneInstallScript {
                 Write-CMTraceLog "Snooze until $snoozeUntil is further ahead than the {{SNOOZE_HOURS}} hour reminder interval allows (the clock has changed since it was set) -- clearing it and continuing" -Severity 2
                 Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Force -ErrorAction SilentlyContinue
             } elseif ((Get-Date) -lt $snoozeTime) {
-                Write-CMTraceLog "Snooze active until $snoozeUntil -- exiting with 1618 (another installation is pending)"
+{{SNOOZE_USER_REQUEST}}
+                if ($repromptDuringSnooze) {
+                    Write-CMTraceLog "[ToastGate] Snooze active until $snoozeUntil, but the user asked for the install -- showing the prompt again"
+                } else {
+                    Write-CMTraceLog "Snooze active until $snoozeUntil -- exiting with 1618 (another installation is pending)"
 {{REMINDER_ON_SNOOZED}}
-                # Record the deferral reason so custom reporting can see WHY the device is
-                # still pending. Cleared automatically on the next successful/current run.
-                Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "User deferred BIOS update -- snoozed until $snoozeUntil"
-                # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- a built-in Intune Win32 return
-                # code mapped to 'retry', so the deferred install is re-attempted later
-                # instead of being recorded as a successful (completed) install.
-                exit 1618
+                    # Record the deferral reason so custom reporting can see WHY the device is
+                    # still pending. Cleared automatically on the next successful/current run.
+                    Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "{{UPDATE_TYPE}} update deferred -- snoozed until $snoozeUntil"
+                    # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- a built-in Intune Win32 return
+                    # code mapped to 'retry', so the deferred install is re-attempted later
+                    # instead of being recorded as a successful (completed) install.
+                    exit 1618
+                }
             } else {
                 Write-CMTraceLog "Snooze expired ($snoozeUntil) -- continuing with installation"
                 Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Force -ErrorAction SilentlyContinue
@@ -22523,6 +23218,7 @@ function New-DATIntuneInstallScript {
             Write-CMTraceLog "Maximum deferrals ($maxDeferrals) reached -- forcing update and resetting deferral counter"
             Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -Force -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil'   -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince'   -Force -ErrorAction SilentlyContinue
             $forceInstall = $true
         }
     }
@@ -22546,10 +23242,19 @@ function New-DATIntuneInstallScript {
             Write-CMTraceLog "[ToastGate] Failed to display final deferral notice: $($_.Exception.Message) -- proceeding" -Severity 2
         }
     } else {
-        # Detect if an interactive user is signed in
-        $explorerProc = Get-Process -Name explorer -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($explorerProc) {
-            Write-CMTraceLog "Interactive user detected -- showing toast notification"
+        # Find the user at the screen. With fast user switching or a shared device, other users stay
+        # signed in on disconnected sessions; a prompt sent to one of those is never seen.
+        $userShell = Get-DATActiveUserShell
+        if ($userShell) {
+            if ($userShell.Active) {
+                Write-CMTraceLog "Interactive user detected ($($userShell.Basis)) -- showing toast notification"
+            } else {
+                Write-CMTraceLog "[ToastGate] A user is signed in but nobody is at the screen ($($userShell.Basis)) -- the prompt cannot be seen now" -Severity 2
+            }
+            $toastResultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastResult.txt'
+            if (Test-Path $toastResultFile) { Remove-Item $toastResultFile -Force }
+            $toastDisplayStateFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastDisplayState.txt'
+            Remove-Item $toastDisplayStateFile -Force -ErrorAction SilentlyContinue
 
             # Copy toast script to persistent location -- IMECache can be purged at any time
             $toastPersistDir = Join-Path $env:ProgramData 'DriverAutomationTool'
@@ -22561,35 +23266,21 @@ function New-DATIntuneInstallScript {
                 $toastScriptPath = Join-Path $toastPersistDir "Show-ToastNotification.ps1"
                 Copy-Item -Path $toastScriptSource -Destination $toastScriptPath -Force
                 Write-CMTraceLog "Copied toast script to persistent path: $toastScriptPath"
-                $toastResultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastResult.txt'
-                if (Test-Path $toastResultFile) { Remove-Item $toastResultFile -Force }
-                $toastDisplayStateFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastDisplayState.txt'
-                Remove-Item $toastDisplayStateFile -Force -ErrorAction SilentlyContinue
 
-                # Get the logged-on user -- query explorer.exe process owner (reliable under SYSTEM)
-                $loggedOnUser = $null
-                try {
-                    $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-                    if ($explorerWmi) {
-                        $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-                        if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) {
-                            $loggedOnUser = "$($owner.Domain)\$($owner.User)"
-                        }
-                    }
-                } catch {
-                    Write-CMTraceLog "Explorer process owner query failed: $($_.Exception.Message)" -Severity 2
-                }
-                # Fallback to Win32_ComputerSystem if process owner query failed
-                if ([string]::IsNullOrEmpty($loggedOnUser)) {
+                # The owner of the shell in the session the user is at (Get-DATActiveUserShell)
+                $loggedOnUser = $userShell.User
+                if ($userShell.Active -and [string]::IsNullOrEmpty($loggedOnUser)) {
+                    # Fallback to Win32_ComputerSystem if the process owner could not be read
+                    Write-CMTraceLog "Could not read the shell owner in $($userShell.Basis) -- falling back to the console user" -Severity 2
                     $loggedOnUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
                 }
-                if ([string]::IsNullOrEmpty($loggedOnUser)) {
+                if ($userShell.Active -and [string]::IsNullOrEmpty($loggedOnUser)) {
                     Write-CMTraceLog "Could not determine logged-on user -- proceeding silently" -Severity 2
                 } elseif (Test-DATSetupAccount -UserName $loggedOnUser) {
                     # Nobody can answer a prompt shown to the Windows setup account
                     Write-CMTraceLog "[ToastGate] The shell belongs to the Windows setup account ($loggedOnUser), not a user -- proceeding silently"
                 } else {
-                    Write-CMTraceLog "Running toast notification as $loggedOnUser"
+                    if ($userShell.Active) { Write-CMTraceLog "Running toast notification as $loggedOnUser" }
 
                     # Create a scheduled task to run the toast UI in the user's interactive session.
                     #
@@ -22604,27 +23295,32 @@ function New-DATIntuneInstallScript {
                     # timer comfortably ahead so the toast always reports its own outcome.
                     $taskName = 'User Toast Notification'
                     $taskFolder = '\Driver Automation Tool'
-                    $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-                        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$toastScriptPath`""
-                    $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
-                    $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-                        -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
-
-                    Write-CMTraceLog "[ToastGate] Registering scheduled task '$taskFolder\$taskName' -- Execute: $ps64"
-                    Write-CMTraceLog "[ToastGate] Toast script: $toastScriptPath"
-                    Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
                     $toastLaunched = $false
                     $launchFailure  = $null
-                    try {
-                        Register-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -Action $taskAction -Principal $taskPrincipal `
-                            -Settings $taskSettings -Force -ErrorAction Stop | Out-Null
-                        Start-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -ErrorAction Stop
-                        $toastLaunched = $true
-                        $taskState = (Get-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -ErrorAction SilentlyContinue).State
-                        Write-CMTraceLog "[ToastGate] Scheduled task started successfully -- state: $taskState"
-                    } catch {
-                        $launchFailure = $_.Exception.Message
-                        Write-CMTraceLog "[ToastGate] Failed to register/start toast task: $launchFailure" -Severity 3
+                    if ($userShell.Active) {
+                        # -UserRequested: the user asked for this install in Software Center, so the
+                        # prompt is shown even under Do Not Disturb (not on a locked screen)
+                        $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$toastScriptPath`""
+                        if ($repromptDuringSnooze) { $taskArgument += ' -UserRequested' }
+                        $taskAction = New-ScheduledTaskAction -Execute $ps64 -Argument $taskArgument
+                        $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
+                        $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
+
+                        Write-CMTraceLog "[ToastGate] Registering scheduled task '$taskFolder\$taskName' -- Execute: $ps64"
+                        Write-CMTraceLog "[ToastGate] Toast script: $toastScriptPath"
+                        Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+                        try {
+                            Register-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -Action $taskAction -Principal $taskPrincipal `
+                                -Settings $taskSettings -Force -ErrorAction Stop | Out-Null
+                            Start-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -ErrorAction Stop
+                            $toastLaunched = $true
+                            $taskState = (Get-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -ErrorAction SilentlyContinue).State
+                            Write-CMTraceLog "[ToastGate] Scheduled task started successfully -- state: $taskState"
+                        } catch {
+                            $launchFailure = $_.Exception.Message
+                            Write-CMTraceLog "[ToastGate] Failed to register/start toast task: $launchFailure" -Severity 3
+                        }
                     }
 
                     # Wait for the user to respond.
@@ -22638,10 +23334,16 @@ function New-DATIntuneInstallScript {
                     $taskExitedEarly = $false
                     $toastPid = $null
                     $noResponseReason = $null
+                    # The state the prompt reported (Shown, Suppressed, Failed); 'Shown' means it was on screen
+                    $promptDisplayStateName = ''
 
                     if (-not $toastLaunched) {
                         # Nothing is going to write a result file -- don't burn 330s waiting for one.
-                        $noResponseReason = "the toast task could not be started ($launchFailure)"
+                        $noResponseReason = if ($userShell.Active) {
+                            "the toast task could not be started ($launchFailure)"
+                        } else {
+                            "nobody is at the screen ($($userShell.Basis))"
+                        }
                         Write-CMTraceLog "[ToastGate] Skipping response wait -- $noResponseReason" -Severity 2
                     } else {
                         # Discover the toast process PID spawned by the scheduled task.
@@ -22704,6 +23406,7 @@ function New-DATIntuneInstallScript {
                             if (Test-Path $toastDisplayStateFile) {
                                 $dsParts = ((Get-Content -Path $toastDisplayStateFile -TotalCount 1 -ErrorAction Stop) -join '').Trim() -split '\|', 4
                                 if ($dsParts.Count -ge 3) {
+                                    $promptDisplayStateName = $dsParts[2]
                                     $promptDisplayState = if ($dsParts.Count -ge 4 -and $dsParts[3]) { "$($dsParts[2]) -- $($dsParts[3])" } else { $dsParts[2] }
                                 }
                             }
@@ -22713,9 +23416,10 @@ function New-DATIntuneInstallScript {
                         Write-CMTraceLog "[ToastGate] Prompt display state: $promptDisplayState"
                     }
 
-                    # Read toast debug log if available for diagnostics
+                    # Read toast debug log if available for diagnostics (only when a toast ran this
+                    # time -- otherwise its tail is an earlier run's and would mislead)
                     $toastDebugLog = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_Toast.log'
-                    if (Test-Path $toastDebugLog) {
+                    if ($toastLaunched -and (Test-Path $toastDebugLog)) {
                         $toastDebugContent = Get-Content $toastDebugLog -Tail 20 -ErrorAction SilentlyContinue
                         if ($toastDebugContent) {
                             Write-CMTraceLog "[ToastDebug] Last entries from toast script log (exited early: $taskExitedEarly, waited: ${waited}s):"
@@ -22807,15 +23511,73 @@ function New-DATIntuneInstallScript {
                         }
                     }
 
+                    # Did the user see the prompt? An answer means yes; otherwise only the prompt's own
+                    # 'Shown' report (written once it is on screen) does. A Timeout can come from a
+                    # prompt that never rendered, so it does not count on its own.
+                    $promptSeen = $userConsented -or $userDeferred -or ($promptDisplayStateName -eq 'Shown')
+
                     if ($userConsented) {
                         Write-CMTraceLog "[ToastGate] Consent given -- proceeding with installation"
                     } elseif (-not $userDeferred -and '{{TOAST_TIMEOUT_ACTION}}' -ne 'RemindMeLater') {
                         # Admin configured InstallNow for unanswered prompts. An explicit
                         # Remind Me Later is still honoured -- it never reaches this branch.
                         Write-CMTraceLog "[ToastGate] No response after ${waited}s ($noResponseReason) -- proceeding with installation (timeout action: InstallNow)" -Severity 2
+                    } elseif ($repromptDuringSnooze -and -not $userDeferred) {
+                        # The prompt was shown again because the user asked in Software Center, but no
+                        # answer came. The snooze the user chose earlier stands and nothing is counted.
+                        Write-CMTraceLog "[ToastGate] No answer to the prompt the user asked for ($noResponseReason) -- the snooze until $snoozeUntil stands, no deferral counted" -Severity 2
+{{REMINDER_ON_SNOOZED}}
+                        Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "{{UPDATE_TYPE}} update deferred -- snoozed until $snoozeUntil"
+                        exit 1618
+                    } elseif (-not $promptSeen) {
+                        # The prompt never reached the screen: Focus Assist / Do Not Disturb, a locked
+                        # or disconnected session, or a toast that could not start or render. That is
+                        # not the user's choice, so it is not counted as a deferral, and the prompt is
+                        # tried again in an hour instead of after the full reminder interval. So that a
+                        # user who can never be shown the prompt is still updated, an unbroken run of
+                        # unseen prompts counts as one deferral for every {{SNOOZE_HOURS}} hour(s) it
+                        # lasts -- the pace of a user choosing Remind Me Later each time.
+                        $now = Get-Date
+                        $unseenSince = $null
+                        $rawUnseenSince = (Get-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -ErrorAction SilentlyContinue).UnseenSince
+                        if ($rawUnseenSince) { try { $unseenSince = [datetime]::Parse($rawUnseenSince) } catch { $unseenSince = $null } }
+                        # Missing, unreadable, or in the future (the clock moved back): the run starts now
+                        if (-not $unseenSince -or $unseenSince -gt $now) {
+                            $unseenSince = $now
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Value $now.ToString('o') -Force -ErrorAction SilentlyContinue
+                        }
+                        $unseenHours = [math]::Round(($now - $unseenSince).TotalHours, 1)
+                        if ($maxDeferrals -gt 0 -and $unseenHours -ge {{SNOOZE_HOURS}}) {
+                            $rawCount  = (Get-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -ErrorAction SilentlyContinue).DeferralCount
+                            [int]$prev = if ($null -ne $rawCount) { $rawCount } else { 0 }
+                            try {
+                                Set-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -Value ($prev + 1) -Type DWord -Force -ErrorAction Stop
+                                Write-CMTraceLog "[ToastGate] The prompt has gone unseen for $unseenHours hour(s) -- counting one deferral: $($prev + 1) / $maxDeferrals"
+                            } catch {
+                                Write-CMTraceLog "[ToastGate] Failed to record deferral count under '$snoozeRegPath': $($_.Exception.Message)" -Severity 3
+                            }
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Value $now.ToString('o') -Force -ErrorAction SilentlyContinue
+                        } else {
+                            Write-CMTraceLog "[ToastGate] Not counted as a deferral: the prompt was not seen (unseen for $unseenHours of {{SNOOZE_HOURS}} hour(s) before one is counted)"
+                        }
+                        $snoozeExpiry = $now.AddHours(1).ToString('o')
+                        try {
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Value $snoozeExpiry -Force -ErrorAction Stop
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'DeferralVersion' -Value '{{PACKAGE_VERSION}}' -Force -ErrorAction Stop
+                        } catch {
+                            Write-CMTraceLog "[ToastGate] Failed to record snooze expiry under '$snoozeRegPath': $($_.Exception.Message)" -Severity 3
+                        }
+                        $deferReason = "Prompt not seen ($noResponseReason) -- trying again after $snoozeExpiry"
+                        Write-CMTraceLog "[ToastGate] $deferReason" -Severity 2
+                        Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage $deferReason
+{{REMINDER_ON_DEFER}}
+                        # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- retried later, never recorded as installed
+                        exit 1618
                     } else {
-                        # Deferral: count it, snooze for the reminder interval, and tell Intune /
-                        # ConfigMgr to retry later.
+                        # Deferral: the user chose Remind Me Later, or saw the prompt and let it close.
+                        # Count it, snooze for the reminder interval, and tell Intune / ConfigMgr to
+                        # retry later. A seen prompt ends any run of unseen ones.
+                        Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Force -ErrorAction SilentlyContinue
                         if ($maxDeferrals -gt 0) {
                             $rawCount  = (Get-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -ErrorAction SilentlyContinue).DeferralCount
                             [int]$prev = if ($null -ne $rawCount) { $rawCount } else { 0 }
@@ -22868,14 +23630,20 @@ function New-DATIntuneInstallScript {
         # ConfigMgr reminder: a deferral schedules a one-off task that asks the ConfigMgr client
         # to run this Application again when the snooze ends (see Register-DATInstallReminder).
         $reminderOnDefer = ''; $reminderOnSnoozed = ''; $reminderOnProceed = ''
+        # ConfigMgr: an install run inside a snooze while the user has Software Center open, on an
+        # Application with no deadline, shows the prompt again instead of failing with 1618 (#977).
+        # Needs the Application name, so it comes with the reminder.
+        $snoozeUserRequest = ''
         if ($reminderEnabled) {
             $reminderOnDefer   = '                        Register-DATInstallReminder -At ([datetime]::Parse($snoozeExpiry))'
-            $reminderOnSnoozed = '                Register-DATInstallReminder -At $snoozeTime'
+            $reminderOnSnoozed = '                    Register-DATInstallReminder -At $snoozeTime'
             $reminderOnProceed = '    Unregister-DATInstallReminder'
+            $snoozeUserRequest = '                try { $repromptDuringSnooze = [bool](Test-DATSoftwareCenterRequest) } catch { $repromptDuringSnooze = $false }'
         }
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_DEFER}}', $reminderOnDefer)
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_SNOOZED}}', $reminderOnSnoozed)
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_PROCEED}}', $reminderOnProceed)
+        $toastBlock = $toastBlock.Replace('{{SNOOZE_USER_REQUEST}}', $snoozeUserRequest)
     }
 
     # Build status toast blocks (Success on completion, Issues on error)
@@ -22903,10 +23671,15 @@ function Show-DATStatusToast {
     $ps64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $is64 = [Environment]::Is64BitProcess
     Write-CMTraceLog "[StatusToast] PowerShell architecture: $(if ($is64) { '64-bit' } else { '32-bit (WOW64)' }) -- scheduled task host: $ps64"
-    $explorerProc = Get-Process -Name explorer -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $explorerProc) {
+    $statusShell = Get-DATActiveUserShell
+    if (-not $statusShell) {
         Write-CMTraceLog "No interactive user session -- skipping status toast"
         $script:DATLastStatusToastOutcome = 'NotShown: no interactive user session'
+        return
+    }
+    if (-not $statusShell.Active) {
+        Write-CMTraceLog "[StatusToast] Nobody is at the screen ($($statusShell.Basis)) -- skipping status toast"
+        $script:DATLastStatusToastOutcome = 'NotShown: nobody at the screen (every signed-in session is disconnected)'
         return
     }
     if (-not (Test-Path $ToastScript)) {
@@ -22921,20 +23694,10 @@ function Show-DATStatusToast {
     Copy-Item -Path $ToastScript -Destination $persistedScript -Force
     Write-CMTraceLog "[StatusToast] Copied toast script to persistent path: $persistedScript"
     $ToastScript = $persistedScript
-    # Get the logged-on user -- query explorer.exe process owner (reliable under SYSTEM)
-    $loggedOnUser = $null
-    try {
-        $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-        if ($explorerWmi) {
-            $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-            if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) {
-                $loggedOnUser = "$($owner.Domain)\$($owner.User)"
-            }
-        }
-    } catch {
-        Write-CMTraceLog "Explorer process owner query failed: $($_.Exception.Message)" -Severity 2
-    }
+    # The owner of the shell in the session the user is at (Get-DATActiveUserShell)
+    $loggedOnUser = $statusShell.User
     if ([string]::IsNullOrEmpty($loggedOnUser)) {
+        Write-CMTraceLog "[StatusToast] Could not read the shell owner in $($statusShell.Basis) -- falling back to the console user" -Severity 2
         $loggedOnUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
     }
     if ([string]::IsNullOrEmpty($loggedOnUser)) {
@@ -26434,7 +27197,7 @@ function Invoke-DATToastTestPackageCreation {
     $scriptsDir = Join-Path $PackageDestination "IntuneScripts\DAT Toast Test\$UpdateType"
     $outputDir  = Join-Path $PackageDestination "IntuneWin\DAT Toast Test\$UpdateType"
     foreach ($dir in @($stagingDir, $scriptsDir, $outputDir)) {
-        if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+        Remove-DATProtectedDirectory -Path $dir -Context 'Toast test package'
         [void](New-DATProtectedDirectory -Path $dir -Context 'Toast test package')
     }
     try {
@@ -26697,18 +27460,18 @@ function Invoke-DATIntunePackageCreation {
     # Staging is what IntuneWinAppUtil packages verbatim and scripts holds the generated installer
     # until it is copied in, so both are restricted at creation rather than checked afterwards.
     $stagingDir = Join-Path $PackageDestination "IntuneStaging\$pkgSubDir"
-    if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $stagingDir -Context 'Intune staging'
     $stagingProtected = New-DATProtectedDirectory -Path $stagingDir -Context 'Intune staging'
 
     $scriptsDir = Join-Path $PackageDestination "IntuneScripts\$pkgSubDir"
-    if (Test-Path $scriptsDir) { Remove-Item $scriptsDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $scriptsDir -Context 'Intune scripts'
     [void](New-DATProtectedDirectory -Path $scriptsDir -Context 'Intune scripts')
 
     $outputDir = Join-Path $PackageDestination "IntuneWin\$pkgSubDir"
-    if (Test-Path $outputDir) { Remove-Item $outputDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $outputDir -Context 'Intune output'
     [void](New-DATProtectedDirectory -Path $outputDir -Context 'Intune output')
 
-    # A destination that cannot carry an ACL -- a UNC share or non-NTFS volume -- is not fatal,
+    # A destination that cannot carry an ACL -- some shares, or a non-NTFS volume -- is not fatal,
     # because those are ordinary package destinations. Name who else can write there instead, since
     # the package is built from whatever is in that folder at the moment the tool runs.
     if (-not $stagingProtected) {
@@ -27848,6 +28611,30 @@ function Start-DATBiosDownload {
     return $destFile
 }
 
+function Save-DATFlash64WWithWebRequest {
+    <#
+    .SYNOPSIS
+        Downloads Dell's Flash64W ZIP with Invoke-WebRequest. Returns $true when it worked.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$OutFile
+    )
+    try {
+        $proxyParams = Get-DATWebRequestProxy
+        if ($proxyParams -isnot [hashtable]) { $proxyParams = @{} }
+        $webHeaders = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 120 -Headers $webHeaders @proxyParams -ErrorAction Stop | Out-Null
+        Write-DATLogEntry -Value "[Flash64W] Download complete: $([math]::Round((Get-Item $OutFile).Length / 1KB, 1)) KB" -Severity 1
+        return $true
+    } catch {
+        Write-DATLogEntry -Value "[Flash64W] Download failed: $($_.Exception.Message)" -Severity 3
+        return $false
+    }
+}
+
 function Get-DATFlash64W {
     <#
     .SYNOPSIS
@@ -27857,16 +28644,24 @@ function Get-DATFlash64W {
         The ZIP contains Flash64W.exe in a subfolder.
     .PARAMETER DestinationDir
         Directory where Flash64W.exe should be placed.
+        Flash64W.exe goes into the BIOS package and runs on endpoints, so every copy -- one
+        already in the folder or one just downloaded -- must carry a valid Dell signature. A copy
+        that does not is deleted and never staged.
     .OUTPUTS
-        [bool] $true if Flash64W.exe is present in DestinationDir after the call, $false otherwise.
+        [bool] $true if a Dell-signed Flash64W.exe is present in DestinationDir after the call, $false otherwise.
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$DestinationDir
     )
 
-    # Already present -- nothing to do
+    # Already present -- use it only when Dell signed it
     $existing = Get-ChildItem -Path $DestinationDir -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($existing -and -not (Test-DATFileSignature -FilePath $existing.FullName -AllowedPublishers $script:DATDellFlashPublishers -Context 'Flash64W')) {
+        Write-DATLogEntry -Value "[Flash64W] Existing copy is not signed by Dell -- removing it and downloading a fresh copy: $($existing.FullName)" -Severity 3
+        Get-ChildItem -Path $DestinationDir -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        $existing = $null
+    }
     if ($existing) {
         Write-DATLogEntry -Value "[Flash64W] Already present: $($existing.FullName)" -Severity 1
         # Ensure it is in the root of DestinationDir (not buried in a sub-folder)
@@ -27889,26 +28684,24 @@ function Get-DATFlash64W {
     if (-not (Test-Path $tempDir)) { New-Item -Path $tempDir -ItemType Directory -Force | Out-Null }
     if (-not (Test-Path $zipExtract)) { New-Item -Path $zipExtract -ItemType Directory -Force | Out-Null }
 
-    # Download the ZIP. Dell's CDN (dl.dell.com / Akamai) rejects PowerShell's
+    # Download the ZIP. Dell's CDN (dl.dell.com / Akamai) has rejected PowerShell's
     # Invoke-WebRequest engine with HTTP 403 even when a browser User-Agent is supplied
-    # (issue #852 / #790). curl.exe negotiates the request like a browser and is the same
-    # engine used for every other OEM download in this tool, so attempt curl first and
-    # only fall back to Invoke-WebRequest if curl is unavailable or also fails.
+    # (issue #852 / #790), and curl.exe gets through, so curl goes first. With Download Engine set
+    # to .NET HttpClient the order is reversed (#1026): curl then runs only if Dell refuses the
+    # .NET request, because a Dell BIOS package cannot be built without this file.
     $downloaded = $false
+    $webRequestTried = $false
 
-    # Resolve curl: prefer the bundled binary, otherwise the system curl.exe
-    # (built in on Windows 10 1803+).
-    $curlExe = $null
-    if (-not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
-        $curlExe = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter 'Curl.exe' -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    if ([string]::IsNullOrEmpty($curlExe) -or -not (Test-Path -Path $curlExe)) {
-        $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (Test-Path -Path $systemCurl) { $curlExe = $systemCurl }
+    if (Test-DATHttpClientEngineSelected) {
+        Write-DATLogEntry -Value "[Flash64W] Download engine set to .NET HttpClient -- curl is only used if that fails" -Severity 1
+        $downloaded = Save-DATFlash64WWithWebRequest -Uri $flash64Url -OutFile $zipFile
+        $webRequestTried = $true
     }
 
-    if (-not [string]::IsNullOrEmpty($curlExe) -and (Test-Path -Path $curlExe)) {
+    # The same curl as every other download: a bundled copy only when it is signed or pinned
+    $curlExe = if ($downloaded) { $null } else { Resolve-DATCurlExecutable }
+
+    if (-not [string]::IsNullOrEmpty($curlExe)) {
         $curlProxyCfgFile = New-DATCurlProxyConfigFile
         try {
             Write-DATLogEntry -Value "[Flash64W] Downloading via curl: $curlExe" -Severity 1
@@ -27946,18 +28739,9 @@ function Get-DATFlash64W {
     }
 
     # Fallback: Invoke-WebRequest with browser-like headers
-    if (-not $downloaded) {
-        try {
-            Write-DATLogEntry -Value "[Flash64W] Falling back to Invoke-WebRequest" -Severity 1
-            $proxyParams = Get-DATWebRequestProxy
-            if ($proxyParams -isnot [hashtable]) { $proxyParams = @{} }
-            $webHeaders = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-            Invoke-WebRequest -Uri $flash64Url -OutFile $zipFile -UseBasicParsing -TimeoutSec 120 -Headers $webHeaders @proxyParams -ErrorAction Stop
-            $downloaded = $true
-            Write-DATLogEntry -Value "[Flash64W] Download complete: $([math]::Round((Get-Item $zipFile).Length / 1KB, 1)) KB" -Severity 1
-        } catch {
-            Write-DATLogEntry -Value "[Flash64W] Download failed: $($_.Exception.Message)" -Severity 3
-        }
+    if (-not $downloaded -and -not $webRequestTried) {
+        Write-DATLogEntry -Value "[Flash64W] Falling back to Invoke-WebRequest" -Severity 1
+        $downloaded = Save-DATFlash64WWithWebRequest -Uri $flash64Url -OutFile $zipFile
     }
 
     if (-not $downloaded) {
@@ -27971,6 +28755,11 @@ function Get-DATFlash64W {
         Write-DATLogEntry -Value "[Flash64W] Extracting ZIP archive" -Severity 1
         Expand-DATArchiveSafely -Path $zipFile -DestinationPath $zipExtract
         $flash64File = Get-ChildItem -Path $zipExtract -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($flash64File -and -not (Test-DATFileSignature -FilePath $flash64File.FullName -AllowedPublishers $script:DATDellFlashPublishers -Context 'Flash64W')) {
+            # Fetched over HTTPS from Dell, but it runs on endpoints: an unsigned copy is not staged
+            Write-DATLogEntry -Value "[Flash64W] Downloaded Flash64W.exe is not signed by Dell -- refusing to stage it" -Severity 3
+            $flash64File = $null
+        }
         if ($flash64File) { $extracted = $true }
     } catch {
         Write-DATLogEntry -Value "[Flash64W] ZIP extraction failed: $($_.Exception.Message)" -Severity 3
@@ -28429,29 +29218,26 @@ function Invoke-DATBiosPackaging {
     try {
         if ($wimEngine -eq 'wimlib') {
             $wimlibExe = Join-Path (Join-Path $global:ToolsDirectory 'Wimlib') 'wimlib-imagex.exe'
-            if (Test-Path $wimlibExe) {
+            if ((Test-Path $wimlibExe) -and (Test-DATWimlibTrusted -WimlibExe $wimlibExe)) {
                 Write-DATLogEntry -Value "[BIOS] Using wimlib-imagex for WIM creation" -Severity 1
                 $proc = Start-Process -FilePath $wimlibExe `
                     -ArgumentList "capture `"$extractDir`" `"$wimFile`" `"BIOS - $OEM $Model`" --compress=XPRESS --threads=0 --no-acls" `
                     -WindowStyle Hidden -Wait -PassThru
                 if ($proc.ExitCode -ne 0) { throw "wimlib-imagex exited with code $($proc.ExitCode)" }
             } else {
-                Write-DATLogEntry -Value "[BIOS] wimlib not found -- falling back to DISM" -Severity 2
+                Write-DATLogEntry -Value "[BIOS] wimlib not found or failed its integrity check -- falling back to DISM" -Severity 2
                 New-WindowsImage -ImagePath $wimFile -CapturePath $extractDir -Name "BIOS - $OEM $Model" -Description "BIOS $Version" -ErrorAction Stop | Out-Null
             }
         } elseif ($wimEngine -eq '7zip') {
-            $7zipExe = $null
-            foreach ($c in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
-                if (Test-Path $c) { $7zipExe = $c; break }
-            }
-            if (-not $7zipExe) { try { $7zipExe = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { } }
+            # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+            $7zipExe = Get-DAT7ZipPath
             if (-not [string]::IsNullOrEmpty($7zipExe) -and (Test-Path $7zipExe)) {
                 Write-DATLogEntry -Value "[BIOS] Using 7-Zip for WIM creation" -Severity 1
                 $proc = Start-Process -FilePath $7zipExe -ArgumentList "a -twim `"$wimFile`" `"$extractDir\*`" -mx=1" `
                     -WindowStyle Hidden -Wait -PassThru
                 if ($proc.ExitCode -ne 0) { throw "7-Zip exited with code $($proc.ExitCode)" }
             } else {
-                Write-DATLogEntry -Value "[BIOS] 7-Zip not found -- falling back to DISM" -Severity 2
+                Write-DATLogEntry -Value "[BIOS] No trusted 7z.exe found -- falling back to DISM" -Severity 2
                 New-WindowsImage -ImagePath $wimFile -CapturePath $extractDir -Name "BIOS - $OEM $Model" -Description "BIOS $Version" -ErrorAction Stop | Out-Null
             }
         } else {
@@ -32064,7 +32850,7 @@ function Expand-DATDriverPackageInf {
     if (-not (Test-Path -LiteralPath $Destination)) { New-Item -Path $Destination -ItemType Directory -Force | Out-Null }
 
     $wimlib = Join-Path (Join-Path $global:ToolsDirectory 'Wimlib') 'wimlib-imagex.exe'
-    if (Test-Path -LiteralPath $wimlib) {
+    if ((Test-Path -LiteralPath $wimlib) -and (Test-DATWimlibTrusted -WimlibExe $wimlib)) {
         $listing = @(& $wimlib dir $WimPath 1 2>&1 | ForEach-Object { "$_" })
         if ($LASTEXITCODE -eq 0) {
             $infFiles = @($listing | Where-Object { $_ -match '(?i)\.inf$' })

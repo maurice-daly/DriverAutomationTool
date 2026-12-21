@@ -12206,6 +12206,7 @@ function Save-DATCurrentProfile {
 
 function Save-DATCurrentProfileAs {
     # Save As button: prompt for a name and save a new (or overwriting) profile.
+    Complete-DATFeatureTip -Id 'model-profiles'
     if ((Get-DATSelectedOEMs).Count -eq 0 -or (Get-DATSelectedOSes).Count -eq 0) {
         Show-DATInfoDialog -Title 'Nothing to Save' -Type Warning `
             -Message 'Select at least one OEM and operating system before saving a profile.'
@@ -19677,7 +19678,7 @@ $ctx_PkgAddCustomDrivers.Add_Click({
 # sits above its own section's matches. Icon is a Segoe MDL2 Assets code point.
 $script:SettingsRailSections = [ordered]@{
     CommonSettings = [ordered]@{
-        General       = @{ Label = 'General';           Icon = 0xE9E9; Title = 'General & Appearance';      Description = 'How the tool looks and scales on your display, and where its desktop shortcut goes.' }
+        General       = @{ Label = 'General';           Icon = 0xE9E9; Title = 'General & Appearance';      Description = 'How the tool looks and scales on your display, where its desktop shortcut goes, and whether it shows tips.' }
         Storage       = @{ Label = 'Storage';           Icon = 0xED25; Title = 'Storage & Housekeeping';    Description = 'Where downloads, packages and backups are kept, and how superseded content is cleaned up.' }
         Catalog       = @{ Label = 'Catalog & OEMs';    Icon = 0xE8FD; Title = 'Catalog & OEM Sources';     Description = 'Where the driver catalog comes from, and which manufacturers are offered.' }
         Build         = @{ Label = 'Build & Packaging'; Icon = 0xE7B8; Title = 'Build & Packaging';         Description = 'How driver packages are built, downloaded and compressed, how the scripts generated for Intune and ConfigMgr are signed, and the external tools used to do it.' }
@@ -21687,7 +21688,9 @@ if (Test-Path $wimlibDir) {
     $wimlibPath = Get-ChildItem -Path $wimlibDir -Filter "wimlib-imagex.exe" -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty FullName
 }
-if (-not [string]::IsNullOrEmpty($wimlibPath) -and (Test-Path $wimlibPath)) {
+# The status check runs wimlib to read its version, so it is checked first, like every build is
+$wimlibTrusted = (-not [string]::IsNullOrEmpty($wimlibPath)) -and (Test-Path $wimlibPath) -and (Test-DATWimlibTrusted -WimlibExe $wimlibPath)
+if ($wimlibTrusted) {
     # Unblock wimlib executables and DLLs to prevent Windows blocking downloaded files
     Get-ChildItem -Path $wimlibDir -Include '*.exe','*.dll' -Recurse -ErrorAction SilentlyContinue |
         ForEach-Object { Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue }
@@ -21706,7 +21709,11 @@ if (-not [string]::IsNullOrEmpty($wimlibPath) -and (Test-Path $wimlibPath)) {
 } else {
     $txt_WimlibStatusIcon.Text = [string][char]0xE946
     $txt_WimlibStatusIcon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'InputPlaceholder')
-    $txt_WimlibStatus.Text = "Not found -- place wimlib-imagex.exe in Tools\Wimlib\"
+    $txt_WimlibStatus.Text = if (-not [string]::IsNullOrEmpty($wimlibPath)) {
+        "Not trusted -- wimlib in Tools\Wimlib failed its integrity check (see the log)"
+    } else {
+        "Not found -- place wimlib-imagex.exe in Tools\Wimlib\"
+    }
     $txt_WimlibStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'InputPlaceholder')
     # Disable the wimlib option if not available
     $cmbi_Wimlib.IsEnabled = $false
@@ -21714,18 +21721,9 @@ if (-not [string]::IsNullOrEmpty($wimlibPath) -and (Test-Path $wimlibPath)) {
     $cmb_WimEngine.SelectedIndex = 0
 }
 
-# 7-Zip status check -- look for 7z.exe in standard install paths or PATH
-$7zipPath = $null
-foreach ($candidate in @(
-    (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-    (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'),
-    (Get-Command '7z.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
-)) {
-    if (-not [string]::IsNullOrEmpty($candidate) -and (Test-Path $candidate)) {
-        $7zipPath = $candidate
-        break
-    }
-}
+# 7-Zip status check -- the same trusted copy the builds use (signed, pinned, or in an admin-only
+# folder). The check runs 7z.exe to read its version, so an untrusted copy is never started here.
+$7zipPath = Get-DAT7ZipPath
 if (-not [string]::IsNullOrEmpty($7zipPath)) {
     try {
         $7zipVersionOutput = & $7zipPath 2>&1 | Select-Object -First 2 | Out-String
@@ -21742,7 +21740,7 @@ if (-not [string]::IsNullOrEmpty($7zipPath)) {
 } else {
     $txt_7ZipStatusIcon.Text = [string][char]0xE946
     $txt_7ZipStatusIcon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'InputPlaceholder')
-    $txt_7ZipStatus.Text = "Not found -- install from 7-zip.org"
+    $txt_7ZipStatus.Text = "Not found or not trusted -- install from 7-zip.org (see the log)"
     $txt_7ZipStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'InputPlaceholder')
     $cmbi_7Zip.IsEnabled = $false
     # Force selection back to DISM if 7-Zip was previously selected but is now missing
@@ -22228,6 +22226,9 @@ $(Get-DATWindowsPowerShellModulePathScript)
 `$warnings = [System.Collections.Generic.List[string]]::new()
 `$allUsersPath = Join-Path `$env:ProgramFiles 'WindowsPowerShell\Modules'
 $($script:HPCMSLDirectInstallFunction)
+# This process runs elevated. Narrow module resolution to the admin-only roots before anything
+# imports PackageManagement or PowerShellGet by name, so neither can come from the user's profile.
+`$env:PSModulePath = "`$allUsersPath;`$PSHOME\Modules"
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -35433,7 +35434,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.7"
+$script:versionString = "v10.5.8"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -36893,6 +36894,9 @@ $script:WhatsNewFeatures = @(
     # 10.5.6: the BIOS AC Power notification waits for the charger, with a Continue button that
     # turns on once it is connected (its text is the Continue Button field in Custom Toast Text)
     [pscustomobject]@{ Id = 'acpower-continue-10.5.6';         Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_ACPowerContinue';            Zone = 'zone_ACPowerContinue';            Controls = @('txt_CustomDismissBtn') }
+    # 10.5.8: speech bubbles that point out features on first use ($script:FeatureTips). The bubbles
+    # find the user by themselves, so the marker sits on the settings card that controls them.
+    [pscustomobject]@{ Id = 'feature-tips-10.5.8';             Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_FeatureTips';                Zone = 'zone_FeatureTips';                Controls = @('chk_ShowFeatureTips', 'btn_ResetFeatureTips') }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -36992,17 +36996,21 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.7.0'
+$script:WhatsNewReleaseVersion = '10.5.8.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
-$script:WhatsNewReleaseHasNoUIFeatures = $true
+$script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Intune Install Loop'; Text = 'When an updated driver package was deployed, the older version stayed assigned to the same devices, and each one kept reinstalling over the other. A build that deploys a new driver or BIOS package now removes the older versions from the groups the new one is deployed to. The older packages are kept, and their other assignments, such as a pilot group, are not changed. Assigning a package by hand does not unassign older versions.' }
-    [pscustomobject]@{ Category = 'Existing Deployments'; Text = 'Your next Intune build checks once for older package versions that are still assigned to the same groups as the newest version. If it finds any, it lists them and offers to unassign them. The build carries on whichever you choose.' }
-    [pscustomobject]@{ Category = 'Newer Package Already Installed'; Text = 'Packages built from this release on are not applicable to a device that already has a newer package for the same model, as a safety net in case an older version is still assigned. This covers Intune packages and ConfigMgr Applications. Packages you have already deployed keep their old rules until you rebuild them or use Update Requirement Script. To go back to an older driver package, roll back the newer one on the device first.' }
-    [pscustomobject]@{ Category = 'Package Retention'; Text = 'Package retention no longer removes excluded groups from the older versions it keeps, which could have deployed them to devices you had excluded.' }
-    [pscustomobject]@{ Category = 'HP Downloads'; Text = 'HP driver downloads no longer fail with an HPCMSL signature validation error on PCs where Windows reports the Microsoft Windows Hardware Compatibility Publisher as the signer of a file in HP''s module.' }
+    [pscustomobject]@{ Category = 'Tips That Point the Way'; Text = 'Speech bubbles now point out features that are easy to miss, such as saving your ticked models as a profile, and the right-click menus on the model and package lists. Each tip shows once, the first time you click where it would help. Turn tips off, or show them all again, in Common Settings, under General.' }
+    [pscustomobject]@{ Category = 'Prompts Nobody Saw'; Text = 'An update prompt that never reached the screen still counted as a deferral and snoozed the update for the full reminder interval. That happened when Focus Assist hid it, the screen was locked or the user had switched away. Devices could use up every deferral without anyone seeing a prompt. A prompt nobody saw is no longer counted, and the install tries again after an hour. If the prompt keeps going unseen, one deferral is counted per reminder interval, so the deferral limit still applies.' }
+    [pscustomobject]@{ Category = 'Shared and Remote PCs'; Text = 'On a PC with more than one signed-in user, the prompt could go to a session nobody was using. It now goes to the user at the screen, or to an active remote session. When every signed-in session is disconnected, the install waits and tries again instead of showing the prompt to no one.' }
+    [pscustomobject]@{ Category = 'Software Center During a Snooze'; Text = 'Clicking Install in Software Center while a ConfigMgr update was snoozed returned a retry code with no prompt. When the deployment has no deadline, the prompt now shows again so the user can install straight away. If they snooze or ignore it, the existing snooze stands and no extra deferral is used.' }
+    [pscustomobject]@{ Category = 'Existing Packages'; Text = 'These changes are in the install script, so packages you have already deployed keep the old behaviour until you rebuild them.' }
+    [pscustomobject]@{ Category = 'Corrupt Driver Packs'; Text = 'A driver pack that could not be extracted was still packaged when any file was left behind, and the build reported success. The build of that model now stops with the reason, and nothing is packaged. It also stops when a pack holds no .inf files. If a model already has an empty package, use Force Rebuild of Current Version on it.' }
+    [pscustomobject]@{ Category = 'Package Storage on a Network Share'; Text = 'Intune builds could fail with access denied when Package Storage Path was on a file server where your account is not an administrator. The tool had restricted the package folder to administrators, which shut your own account out. Your account now keeps its access, and folders locked by an earlier version are cleared on the next build.' }
+    [pscustomobject]@{ Category = '.NET Download Engine'; Text = 'Dell and Lenovo Latest Drivers builds, and the Dell Flash64W download, used curl even when Download Engine was set to .NET HttpClient. They now follow the setting. Latest Drivers then download one at a time, because concurrent downloads need curl.' }
+    [pscustomobject]@{ Category = 'Download Only Results'; Text = 'Dell and Lenovo Latest Drivers builds, and HP builds from SoftPaqs, were reported as failed in Download Only mode even though the drivers had been saved. They now show as successful in the build summary, the failure list and Teams. If the extracted drivers cannot all be copied to the storage folder, the model is still reported as failed.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {
@@ -37098,6 +37106,332 @@ try {
     }
 } catch { Write-DATActivityLog "Testimonial prompt failed: $($_.Exception.Message)" -Level Warn }
 #endregion
+
+#region Feature tips (first-use speech bubbles)
+# A speech bubble that points at a feature that is easy to miss, the first time the user clicks where
+# it would help. One entry per tip. A click shows the first tip in the list that is due for it, and
+# only one is on screen at a time.
+#   Id       : stable unique key, saved once the tip has been read (registry 'FeatureTipsSeen', ;;-list, HKLM)
+#   Anchor   : x:Name of the element the bubble points at. For a DataGrid it points at the clicked row,
+#              and opening the grid's right-click menu also counts as having read the tip.
+#   Triggers : x:Names whose use can show the tip: a DataGrid (a click on a row), a Button or a ComboBox
+#   Sides    : where the bubble goes, in order of preference: Top, Bottom, Left or Right of the anchor
+#   When     : optional scriptblock given the trigger's x:Name; the tip waits while it returns $false
+$script:FeatureTips = @(
+    [pscustomobject]@{
+        Id       = 'model-profiles'
+        Anchor   = 'btn_SaveAsProfile'
+        Triggers = @('grid_Models', 'btn_SelectAll', 'btn_SelectKnownModels', 'cmb_Profiles')
+        Sides    = @('Bottom', 'Top')
+        Title    = 'Keep this selection as a profile'
+        Text     = 'Save As stores your ticked models with the OEMs, operating system and package options you chose. Next time, pick it from the Profile list instead of ticking the same models again.'
+        # One ticked model is quick to find again, so ticking waits for a second
+        When     = { param($Trigger) $Trigger -eq 'cmb_Profiles' -or @($script:ModelData | Where-Object { $_.Selected }).Count -ge 2 }
+    }
+    [pscustomobject]@{
+        Id       = 'model-right-click'
+        Anchor   = 'grid_Models'
+        Triggers = @('grid_Models')
+        Sides    = @('Right', 'Left')
+        Title    = 'Right-click for more actions'
+        Text     = 'Right-click a model to add custom drivers, rebuild its current package, look inside its driver pack, or select every model with an update available.'
+        When     = $null
+    }
+    [pscustomobject]@{
+        Id       = 'package-right-click'
+        Anchor   = 'grid_Packages'
+        Triggers = @('grid_Packages')
+        Sides    = @('Right', 'Left')
+        Title    = 'Right-click for more actions'
+        Text     = 'Right-click a driver package to add custom drivers to it, or to list the drivers inside it.'
+        When     = $null
+    }
+    [pscustomobject]@{
+        Id       = 'intune-right-click'
+        Anchor   = 'grid_IntuneApps'
+        Triggers = @('grid_IntuneApps')
+        Sides    = @('Right', 'Left')
+        Title    = 'Right-click for more actions'
+        Text     = 'Right-click a package to assign it, update its scripts or scope tags, change its assignment filter, or remove its assignments. If you have ticked several, the action applies to all of them.'
+        When     = $null
+    }
+)
+
+# Request is the click waiting to be matched to a tip. Current is the tip on screen, with the row
+# (Item) and the distance into the grid (ClickX) it points at when its anchor is a DataGrid.
+$script:FeatureTip = [hashtable]::Synchronized(@{ Request = $null; Current = $null; Item = $null; ClickX = 0.0; MovePending = $false })
+
+function Get-DATFeatureTipsSeen {
+    $raw = (Get-ItemProperty -Path $global:RegPath -Name 'FeatureTipsSeen' -ErrorAction SilentlyContinue).FeatureTipsSeen
+    if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+    return @($raw -split ';;' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Test-DATFeatureTipsEnabled {
+    return ((Get-ItemProperty -Path $global:RegPath -Name 'ShowFeatureTips' -ErrorAction SilentlyContinue).ShowFeatureTips -ne 0)
+}
+
+# Takes the bubble off the screen. The tip is not marked as read, so a later click can show it again.
+function Close-DATFeatureTip {
+    $script:FeatureTip.Current = $null
+    $script:FeatureTip.Item = $null
+    $bubble = $Window.FindName('bubble_FeatureTip')
+    if ($null -ne $bubble) { $bubble.Visibility = 'Collapsed' }
+}
+
+# Marks a tip as read, because the user closed it or used the feature it describes.
+function Complete-DATFeatureTip {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Id)
+    if ([string]::IsNullOrWhiteSpace($Id)) { return }
+    $seen = @(Get-DATFeatureTipsSeen)
+    if ($seen -notcontains $Id) {
+        Set-DATRegistryValue -Name 'FeatureTipsSeen' -Value (($seen + $Id) -join ';;') -Type String
+    }
+    if ($null -ne $script:FeatureTip.Current -and $script:FeatureTip.Current.Id -eq $Id) { Close-DATFeatureTip }
+}
+
+# Where the current tip points, in the bubble layer's coordinates, or $null when that is not visible:
+# the page changed, or the row was filtered out or scrolled away.
+function Get-DATFeatureTipAnchor {
+    $layer = $Window.FindName('layer_FeatureTips')
+    $anchor = $Window.FindName($script:FeatureTip.Current.Anchor)
+    if ($null -eq $layer -or $null -eq $anchor -or -not $anchor.IsVisible) { return $null }
+
+    $element = $anchor
+    if ($anchor -is [System.Windows.Controls.DataGrid]) {
+        $element = $anchor.ItemContainerGenerator.ContainerFromItem($script:FeatureTip.Item)
+        if ($null -eq $element -or -not $element.IsVisible) { return $null }
+    }
+    $box = $element.TransformToVisual($layer).TransformBounds([System.Windows.Rect]::new(0, 0, $element.ActualWidth, $element.ActualHeight))
+    if ($anchor -isnot [System.Windows.Controls.DataGrid]) { return $box }
+
+    # A row can exist and still be outside the part of the grid that shows rows
+    $rows = Find-DATVisualChild -Parent $anchor -TypeName 'ScrollContentPresenter'
+    if ($null -eq $rows) { return $null }
+    $rowsBox = $rows.TransformToVisual($layer).TransformBounds([System.Windows.Rect]::new(0, 0, $rows.ActualWidth, $rows.ActualHeight))
+    $middle = $box.Top + ($box.Height / 2)
+    if ($middle -lt $rowsBox.Top -or $middle -gt $rowsBox.Bottom) { return $null }
+
+    # Point just beside the click, not at the end of the row, which can be the far side of the window
+    $clickX = $anchor.TransformToVisual($layer).Transform([System.Windows.Point]::new($script:FeatureTip.ClickX, 0)).X
+    return [System.Windows.Rect]::new([Math]::Max(0, $clickX - 12), $box.Top, 24, $box.Height)
+}
+
+# Works out where a bubble of this size goes: the first preferred side with room for it, slid along
+# that side to stay inside the window while its tail keeps pointing at the anchor. The tail position
+# is its centre, measured from the bubble's top left corner.
+function Get-DATFeatureTipPlacement {
+    param(
+        [Parameter(Mandatory)][System.Windows.Rect]$Anchor,
+        [Parameter(Mandatory)][double]$Width,
+        [Parameter(Mandatory)][double]$Height,
+        [Parameter(Mandatory)][double]$HostWidth,
+        [Parameter(Mandatory)][double]$HostHeight,
+        [Parameter(Mandatory)][string[]]$Sides
+    )
+    $gap = 12       # from the anchor to the bubble; the tail crosses most of it
+    $margin = 10    # kept clear at the window's edges
+    $corner = 24    # keeps the tail off the bubble's rounded corners
+    $centreX = $Anchor.Left + ($Anchor.Width / 2)
+    $centreY = $Anchor.Top + ($Anchor.Height / 2)
+
+    $side = $Sides[0]
+    foreach ($candidate in $Sides) {
+        $fits = switch ($candidate) {
+            'Top'    { $Anchor.Top - $gap - $Height -ge $margin }
+            'Bottom' { $Anchor.Bottom + $gap + $Height -le $HostHeight - $margin }
+            'Left'   { $Anchor.Left - $gap - $Width -ge $margin }
+            'Right'  { $Anchor.Right + $gap + $Width -le $HostWidth - $margin }
+        }
+        if ($fits) { $side = $candidate; break }
+    }
+
+    $left = switch ($side) { 'Left' { $Anchor.Left - $gap - $Width } 'Right' { $Anchor.Right + $gap } default { $centreX - ($Width / 2) } }
+    $top = switch ($side) { 'Top' { $Anchor.Top - $gap - $Height } 'Bottom' { $Anchor.Bottom + $gap } default { $centreY - ($Height / 2) } }
+    $left = [Math]::Max($margin, [Math]::Min($left, $HostWidth - $margin - $Width))
+    $top = [Math]::Max($margin, [Math]::Min($top, $HostHeight - $margin - $Height))
+
+    $tailX = switch ($side) { 'Left' { $Width } 'Right' { 0 } default { [Math]::Max($corner, [Math]::Min($centreX - $left, $Width - $corner)) } }
+    $tailY = switch ($side) { 'Top' { $Height } 'Bottom' { 0 } default { [Math]::Max($corner, [Math]::Min($centreY - $top, $Height - $corner)) } }
+    return [pscustomobject]@{ Side = $side; Left = [double]$left; Top = [double]$top; TailX = [double]$tailX; TailY = [double]$tailY }
+}
+
+# Moves the bubble to its anchor. Returns $false when the anchor is not visible.
+function Set-DATFeatureTipPlacement {
+    $anchor = Get-DATFeatureTipAnchor
+    if ($null -eq $anchor) { return $false }
+    $layer = $Window.FindName('layer_FeatureTips')
+    $bubble = $Window.FindName('bubble_FeatureTip')
+    $tail = $Window.FindName('tail_FeatureTip')
+
+    # The negative right and bottom margins keep the tail from adding to the bubble's size, and the
+    # left and top ones are cleared so the last tip's tail position does not count towards this one's
+    $tail.Margin = [System.Windows.Thickness]::new(0, 0, -$tail.Width, -$tail.Height)
+    # A layout pass, not Measure: text set while the bubble was hidden does not mark the bubble itself
+    # as changed, so Measure would answer with the last tip's height
+    $bubble.UpdateLayout()
+    $place = Get-DATFeatureTipPlacement -Anchor $anchor -Width $bubble.ActualWidth -Height $bubble.ActualHeight `
+        -HostWidth $layer.ActualWidth -HostHeight $layer.ActualHeight -Sides $script:FeatureTip.Current.Sides
+    [System.Windows.Controls.Canvas]::SetLeft($bubble, $place.Left)
+    [System.Windows.Controls.Canvas]::SetTop($bubble, $place.Top)
+
+    # Turned 45 degrees, the square's two sides that end up on the outside carry the bubble's border.
+    # Its centre sits on the middle of that border, so the square hides the border between them.
+    $line = 1.5
+    $half = $tail.Width / 2
+    $tailX = switch ($place.Side) { 'Left' { $place.TailX - ($line / 2) } 'Right' { $line / 2 } default { $place.TailX } }
+    $tailY = switch ($place.Side) { 'Top' { $place.TailY - ($line / 2) } 'Bottom' { $line / 2 } default { $place.TailY } }
+    $tail.Margin = [System.Windows.Thickness]::new($tailX - $half, $tailY - $half, -$tail.Width, -$tail.Height)
+    $tail.BorderThickness = switch ($place.Side) {
+        'Top'    { [System.Windows.Thickness]::new(0, 0, $line, $line) }
+        'Bottom' { [System.Windows.Thickness]::new($line, $line, 0, 0) }
+        'Left'   { [System.Windows.Thickness]::new(0, $line, $line, 0) }
+        'Right'  { [System.Windows.Thickness]::new($line, 0, 0, $line) }
+    }
+    return $true
+}
+
+function Show-DATFeatureTip {
+    param([Parameter(Mandatory)]$Tip, $Item = $null, [double]$ClickX = 0)
+    $bubble = $Window.FindName('bubble_FeatureTip')
+    if ($null -eq $bubble) { return }
+    $Window.FindName('txt_FeatureTipTitle').Text = $Tip.Title
+    $Window.FindName('txt_FeatureTipText').Text = $Tip.Text
+    $script:FeatureTip.Current = $Tip
+    $script:FeatureTip.Item = $Item
+    $script:FeatureTip.ClickX = $ClickX
+    $bubble.Visibility = 'Visible'
+
+    if (Set-DATFeatureTipPlacement) { return }
+    # The details panel that opens on a click can cover the row that was clicked: bring it back into view
+    $anchor = $Window.FindName($Tip.Anchor)
+    if ($anchor -is [System.Windows.Controls.DataGrid] -and $null -ne $Item -and $anchor.Items.Contains($Item)) {
+        $anchor.ScrollIntoView($Item)
+        $anchor.UpdateLayout()
+        if (Set-DATFeatureTipPlacement) { return }
+    }
+    Close-DATFeatureTip
+}
+
+# Matches the waiting click to the first tip that is due for it.
+function Show-DATRequestedFeatureTip {
+    $request = $script:FeatureTip.Request
+    $script:FeatureTip.Request = $null
+    if ($null -eq $request -or $null -ne $script:FeatureTip.Current) { return }
+    $seen = @(Get-DATFeatureTipsSeen)
+    foreach ($tip in $script:FeatureTips) {
+        if ($seen -contains $tip.Id -or $tip.Triggers -notcontains $request.Trigger) { continue }
+        if ($null -ne $tip.When -and -not (& $tip.When $request.Trigger)) { continue }
+        Show-DATFeatureTip -Tip $tip -Item $request.Item -ClickX $request.ClickX
+        return
+    }
+}
+
+# Asks for a tip after a click on a trigger. It is chosen once the click has been dealt with, so the
+# row is ticked and any details panel is open by the time the bubble looks for its place.
+function Request-DATFeatureTip {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Trigger, $Item = $null, [double]$ClickX = 0)
+    if ($null -ne $script:FeatureTip.Current -or -not (Test-DATFeatureTipsEnabled)) { return }
+    $script:FeatureTip.Request = @{ Trigger = $Trigger; Item = $Item; ClickX = $ClickX }
+    [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{
+        try { Show-DATRequestedFeatureTip } catch {
+            Close-DATFeatureTip
+            Write-DATActivityLog "A feature tip could not be shown: $($_.Exception.Message)" -Level Warn
+        }
+    })
+}
+
+# Follows the anchor after a scroll or resize, once the new layout is in place.
+function Update-DATFeatureTipPlacement {
+    if ($null -eq $script:FeatureTip.Current -or $script:FeatureTip.MovePending) { return }
+    $script:FeatureTip.MovePending = $true
+    [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Loaded, [action]{
+        $script:FeatureTip.MovePending = $false
+        if ($null -eq $script:FeatureTip.Current) { return }
+        try { if (-not (Set-DATFeatureTipPlacement)) { Close-DATFeatureTip } } catch { Close-DATFeatureTip }
+    })
+}
+
+function Initialize-DATFeatureTips {
+    # First launch with tips: anyone who already has profiles does not need to be told about them.
+    # Show All Again saves an empty list, so this does not undo it.
+    if ($null -eq (Get-ItemProperty -Path $global:RegPath -Name 'FeatureTipsSeen' -ErrorAction SilentlyContinue).FeatureTipsSeen) {
+        $known = if (@(Get-DATProfiles).Count -gt 0) { 'model-profiles' } else { '' }
+        Set-DATRegistryValue -Name 'FeatureTipsSeen' -Value $known -Type String
+    }
+
+    # Handlers find their control from the sender, as they cannot capture loop variables here
+    $onRowClick = {
+        param($s, $e)
+        $node = $e.OriginalSource
+        while ($null -ne $node -and $node -isnot [System.Windows.Controls.DataGridRow]) {
+            # A text Run is not a Visual; VisualTreeHelper would throw on it, so stop there
+            $node = if ($node -is [System.Windows.Media.Visual]) { [System.Windows.Media.VisualTreeHelper]::GetParent($node) } else { $null }
+        }
+        if ($null -eq $node) { return }
+        Request-DATFeatureTip -Trigger $s.Name -Item $node.Item -ClickX $e.GetPosition($s).X
+    }
+    $onUse = { Request-DATFeatureTip -Trigger $this.Name }
+    $onMove = { Update-DATFeatureTipPlacement }
+    foreach ($name in @($script:FeatureTips | ForEach-Object { $_.Triggers } | Select-Object -Unique)) {
+        $control = $Window.FindName($name)
+        if ($control -is [System.Windows.Controls.DataGrid]) { $control.Add_PreviewMouseLeftButtonDown($onRowClick) }
+        elseif ($control -is [System.Windows.Controls.ComboBox]) { $control.Add_DropDownOpened($onUse) }
+        elseif ($control -is [System.Windows.Controls.Primitives.ButtonBase]) { $control.Add_Click($onUse) }
+    }
+    foreach ($name in @($script:FeatureTips | ForEach-Object { $_.Anchor } | Select-Object -Unique)) {
+        $control = $Window.FindName($name)
+        if ($null -eq $control) { continue }
+        # Leaving the page closes the bubble
+        $control.Add_IsVisibleChanged({
+            param($s, $e)
+            if (-not $s.IsVisible -and $null -ne $script:FeatureTip.Current -and $script:FeatureTip.Current.Anchor -eq $s.Name) { Close-DATFeatureTip }
+        })
+        if ($control -isnot [System.Windows.Controls.DataGrid]) { continue }
+        $control.Add_SizeChanged($onMove)
+        $control.AddHandler([System.Windows.Controls.ScrollViewer]::ScrollChangedEvent, [System.Windows.Controls.ScrollChangedEventHandler]$onMove)
+        if ($null -ne $control.ContextMenu) {
+            $control.ContextMenu.Add_Opened({
+                foreach ($tip in $script:FeatureTips) {
+                    if ([object]::ReferenceEquals($Window.FindName($tip.Anchor).ContextMenu, $this)) { Complete-DATFeatureTip -Id $tip.Id }
+                }
+            })
+        }
+    }
+    $Window.FindName('layer_FeatureTips').Add_SizeChanged($onMove)
+
+    $Window.FindName('btn_FeatureTipClose').Add_Click({
+        if ($null -ne $script:FeatureTip.Current) { Complete-DATFeatureTip -Id $script:FeatureTip.Current.Id }
+    })
+    $Window.Add_PreviewKeyDown({
+        if ($_.Key -eq [System.Windows.Input.Key]::Escape -and $null -ne $script:FeatureTip.Current) { Complete-DATFeatureTip -Id $script:FeatureTip.Current.Id }
+    })
+    $Window.FindName('btn_FeatureTipsOff').Add_Click({
+        $Window.FindName('chk_ShowFeatureTips').IsChecked = $false
+        $txt_Status.Text = 'Tips are off. Turn them back on in Common Settings, General.'
+    })
+
+    # Common Settings, General
+    $toggle = $Window.FindName('chk_ShowFeatureTips')
+    $toggle.IsChecked = Test-DATFeatureTipsEnabled
+    $toggle.Add_Checked({
+        Set-DATRegistryValue -Name 'ShowFeatureTips' -Value 1 -Type DWord
+        Write-DATActivityLog 'Tips turned on' -Level Info
+    })
+    $toggle.Add_Unchecked({
+        Set-DATRegistryValue -Name 'ShowFeatureTips' -Value 0 -Type DWord
+        Close-DATFeatureTip
+        Write-DATActivityLog 'Tips turned off' -Level Info
+    })
+    $Window.FindName('btn_ResetFeatureTips').Add_Click({
+        Set-DATRegistryValue -Name 'FeatureTipsSeen' -Value '' -Type String
+        $Window.FindName('chk_ShowFeatureTips').IsChecked = $true
+        $Window.FindName('txt_FeatureTipsStatus').Text = 'Every tip will show again as you use the tool.'
+    })
+}
+
+try { Initialize-DATFeatureTips } catch { Write-DATActivityLog "Feature tips init failed: $($_.Exception.Message)" -Level Warn }
+#endregion Feature tips
 
 
 $Window.ShowDialog() | Out-Null

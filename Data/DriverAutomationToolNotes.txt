@@ -3,6 +3,21 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.8
+What's New & Fixed
+
+- Tips — speech bubbles now point out features that are easy to miss, such as saving your ticked models as a profile and the right-click menus on the model and package lists; each tip shows once, the first time you click where it would help; turn tips off, or show them all again, in Common Settings > General.
+- Prompts Nobody Saw — an update prompt that never reached the screen (Focus Assist, a locked screen or a user who had switched away) still counted as a deferral and snoozed the update; it is no longer counted, and the install tries again after an hour; if prompts keep going unseen, one deferral is counted per reminder interval, so the deferral limit still applies. (#977)
+- Shared and Remote PCs — on a PC with more than one signed-in user, the update prompt now goes to the user at the screen, or to an active remote session, instead of a session nobody was using; when every session is disconnected, the install waits and tries again. (#977)
+- Software Center During a Snooze — clicking Install in Software Center while a ConfigMgr update was snoozed returned a retry code with no prompt; when the deployment has no deadline, the prompt now shows again so the user can install straight away. (#977)
+- Existing Packages — the three prompt changes above are in the install script, so packages you have already deployed keep the old behaviour until you rebuild them.
+- Corrupt Driver Packs — a driver pack that could not be extracted was still packaged when any file was left behind, and the build reported success; the build of that model now stops with the reason and nothing is packaged, and it also stops when a pack holds no .inf files; if a model already has an empty package, use Force Rebuild of Current Version on it. (#1018)
+- Package Storage on a Network Share — Intune builds could fail with access denied when Package Storage Path was on a file server where your account is not an administrator, because the tool restricted the package folder to administrators; your account now keeps its access, and folders locked by an earlier version are cleared on the next build. (#1025)
+- .NET Download Engine — Dell and Lenovo Latest Drivers builds, and the Dell Flash64W download, used curl even when Download Engine was set to .NET HttpClient; they now follow the setting; Latest Drivers then download one at a time, because concurrent downloads need curl. (#1026)
+- Download Only Results — Dell and Lenovo Latest Drivers builds, and HP builds from SoftPaqs, were reported as failed in Download Only mode even though the drivers had been saved; they now show as successful in the build summary, the failure list and Teams.
+- External Tools — 7-Zip, wimlib, Dell's Flash64W, the ConfigMgr console module and PowerShell's package modules are now checked before the tool runs or loads them, by publisher signature, known file hash or a folder only administrators can change; a copy that fails the check is not used, and if wimlib fails it the build uses DISM instead.
+- Dell Signatures — Dell downloads signed as Dell Technologies Inc., the name on Dell's current certificate, are now trusted; when Dell's catalog gave no file hash, only the older Dell Inc. name was accepted.
+
 Version 10.5.7
 What's New & Fixed
 

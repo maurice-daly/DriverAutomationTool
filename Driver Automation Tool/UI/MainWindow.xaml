@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.7" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.8" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -7649,6 +7649,51 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Tips -->
+                                    <Border Tag="General" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_FeatureTips" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,6">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE82F;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Tips"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_FeatureTips" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
+                                                Speech bubbles point out features that are easy to miss, such as saved profiles and right-click menus. Each one shows once, the first time you click where it would help.
+                                            </TextBlock>
+
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox x:Name="chk_ShowFeatureTips" Grid.Column="0"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          IsChecked="True"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,12,0"
+                                                          AutomationProperties.Name="Show tips"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Show tips" FontSize="13"
+                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                    <TextBlock x:Name="txt_FeatureTipsStatus" Text="Tips you have already read stay hidden."
+                                                               FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <Button x:Name="btn_ResetFeatureTips" Grid.Column="2"
+                                                        Style="{StaticResource SecondaryButton}" Height="34"
+                                                        Margin="12,0,0,0" Cursor="Hand" VerticalAlignment="Center"
+                                                        ToolTip="Show every tip again, including the ones you have read">
+                                                    <TextBlock><Run Text="&#xE72C;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Show All Again"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- Storage Paths -->
                                     <Border Tag="Storage" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                         <StackPanel>
@@ -8414,7 +8459,7 @@
                                                        Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,6"/>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="20"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,8">
-                                                Select the engine used to download driver and BIOS packages. CURL + .NET HttpClient (Fallback) uses curl for its resume support and automatic retry, falling back to the native .NET HttpClient if curl is unavailable. .NET HttpClient downloads natively without curl -- useful if curl retries or times out in your environment.
+                                                Select the engine used to download driver and BIOS packages. CURL + .NET HttpClient (Fallback) uses curl for its resume support and automatic retry, falling back to the native .NET HttpClient if curl is unavailable. .NET HttpClient downloads natively without curl -- useful if curl retries or times out in your environment. With it, the drivers in a Dell or Lenovo Latest Drivers package download one at a time.
                                             </TextBlock>
                                             <ComboBox x:Name="cmb_DownloadEngine" Height="34" Width="Auto" MinWidth="220"
                                                       HorizontalAlignment="Left" Margin="0,0,0,14">
@@ -9921,7 +9966,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.7" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.8" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -10225,6 +10270,54 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                     </Grid>
                 </Border>
             </Grid>
+
+            <!-- Feature tips: a speech bubble that points at something easy to miss (Show-DATFeatureTip fills
+                 and places it). The Canvas has no background, so clicks outside the bubble reach the page,
+                 and it comes before the modal overlays, so they cover it. -->
+            <Canvas x:Name="layer_FeatureTips" Grid.Row="0" Grid.RowSpan="2">
+                <Grid x:Name="bubble_FeatureTip" Width="330" Visibility="Collapsed">
+                    <!-- The shadow has a border of its own: an effect on the text's border would blur the text -->
+                    <Border Background="{DynamicResource CardBackground}" CornerRadius="{StaticResource CardRadius}">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.45" Color="Black"/>
+                        </Border.Effect>
+                    </Border>
+                    <Border Background="{DynamicResource CardBackground}"
+                            BorderBrush="{DynamicResource AccentColor}" BorderThickness="1.5"
+                            CornerRadius="{StaticResource CardRadius}" Padding="18,16,18,14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="&#xE82F;" FontFamily="Segoe MDL2 Assets" FontSize="15"
+                                           Foreground="{DynamicResource AccentTextColor}" VerticalAlignment="Top" Margin="0,2,8,0"/>
+                                <TextBlock x:Name="txt_FeatureTipTitle" Grid.Column="1" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource WindowForeground}"/>
+                            </Grid>
+                            <TextBlock x:Name="txt_FeatureTipText" FontSize="12" LineHeight="18" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12"/>
+                            <Grid>
+                                <Button x:Name="btn_FeatureTipsOff" Style="{StaticResource LinkButton}" Content="Turn off tips"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-2,0,0,0"
+                                        ToolTip="Show no more tips. Turn them back on in Common Settings, General."/>
+                                <Button x:Name="btn_FeatureTipClose" Style="{StaticResource RoundedButton}" Content="Got it"
+                                        HorizontalAlignment="Right" Height="32"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <!-- The tail: a square turned on its corner. Set-DATFeatureTipPlacement puts it on the edge
+                         facing the anchor and draws only its two outer sides. -->
+                    <Border x:Name="tail_FeatureTip" Width="14" Height="14" IsHitTestVisible="False"
+                            Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource AccentColor}"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <RotateTransform Angle="45"/>
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+            </Canvas>
 
             <!-- License Modal Overlay -->
             <Grid x:Name="overlay_License" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed">
