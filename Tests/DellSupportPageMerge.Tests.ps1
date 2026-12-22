@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -174,6 +174,14 @@ $big = @([pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Dock'; D
 $null = Add-DATDellReportHardwareId -Rows $big -DriverPack @([pscustomobject]@{ Identifier = 'M5JVX'; Infs = @($many) })
 Assert-That ($big[0].NotInPackage_HardwareIds.Length -lt 32767 -and $big[0].NotInPackage_HardwareIds -like '*4000 in all, see the hardware ID report*') 'a long list is cut to fit a spreadsheet cell, and says where the rest is'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host 'An incomplete build is never taken as current (Latitude 5430, December 2026)'
+$fp = '069ae6d2'
+Assert-That (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 0 }) -Fingerprint $fp) 'a complete build with the same fingerprint is current'
+Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 1 }) -Fingerprint $fp)) 'an incomplete build with the same fingerprint is rebuilt'
+Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = 'other'; incompleteCount = 0 }) -Fingerprint $fp)) 'another fingerprint is rebuilt'
+Assert-That (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp }) -Fingerprint $fp) 'an entry from before incompleteCount existed counts as complete'
+Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry $null -Fingerprint $fp)) 'no entry is rebuilt'
 
 Write-Host 'Which product on the support site is the model'
 function New-Dl($Id, $Type = 'DRVR', [string[]]$Older = @()) { [pscustomobject]@{ DriverId = $Id; Type = $Type; OtherVersions = $Older; Predecessor = '' } }

@@ -15222,6 +15222,28 @@ function Compare-DATDellRelease {
     return [pscustomobject]@{ Result = 0; Basis = 'None'; VersionDisagrees = $false }
 }
 
+function Test-DATDellLatestSetUnchanged {
+    <#
+    .SYNOPSIS
+        Whether the Dell Latest Drivers manifest entry says this driver set is already built.
+    .DESCRIPTION
+        The fingerprint must match, and the build that wrote it must have been complete. An
+        incomplete build fingerprints only the components that staged drivers, and its package is
+        usually not published (the existing one is kept). If the component that failed then drops
+        out of the selection -- Dell withdraws it, or a support page build leaves out a file that
+        is not a Dell Update Package -- the new selection matches that partial fingerprint, and
+        the model was skipped as current although its package was never built. Seen on a
+        Latitude 5430: the build at 10:29 lacked the zipped Customer Kit Tool, and every later
+        run kept the old package.
+    #>
+    param ($Entry, [string]$Fingerprint)
+    if ($null -eq $Entry -or [string]::IsNullOrEmpty($Fingerprint)) { return $false }
+    if ("$($Entry.fingerprint)" -ne $Fingerprint) { return $false }
+    $incomplete = 0
+    [void][int]::TryParse("$($Entry.incompleteCount)", [ref]$incomplete)
+    return ($incomplete -eq 0)
+}
+
 function Merge-DATDellSupportPageComponent {
     <#
     .SYNOPSIS
@@ -16004,7 +16026,7 @@ function Invoke-DATDellLatestDriverPackage {
     $fingerprint = Get-DATDellDUPFingerprint -Identifiers $identifiers
     $manifest = Get-DATDellLatestManifest
     $entry = $manifest[$manifestKey]
-    $listUnchanged = ($null -ne $entry) -and (-not [string]::IsNullOrEmpty($fingerprint)) -and ("$($entry.fingerprint)" -eq $fingerprint)
+    $listUnchanged = Test-DATDellLatestSetUnchanged -Entry $entry -Fingerprint $fingerprint
 
     if ($listUnchanged) {
         $packageStillExists = $true
