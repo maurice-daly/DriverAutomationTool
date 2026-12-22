@@ -346,7 +346,11 @@ by its hardware ID:
 
 So all five are older releases of drivers the package has. The hardware IDs the newer releases
 dropped are, as far as known, not in a Latitude 5430, but that is not confirmed on a real
-machine. The report now makes this comparison in every build, in the hardware ID columns.
+machine. The report now makes this comparison in every build, in the hardware ID columns. In the
+same build of the Latitude 5430 with them (22 December 2026, 13 minutes), the report said the same
+for all five: 78FNP, 904JJ and 98DKH have every hardware ID covered, D4RPV lacks 5 of 182 and 051CR
+20 of 289, all of them IDs the newer releases dropped. The report is 50 KB, and the hardware ID
+report has 39,281 rows, 620 of them driver pack IDs that no INF in the package lists.
 
 ### BIOS
 
