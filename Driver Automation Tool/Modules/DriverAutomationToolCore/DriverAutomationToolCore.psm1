@@ -15350,7 +15350,7 @@ function Merge-DATDellSupportPageComponent {
             SupportPage_Id = $s.Identifier; SupportPage_Version = $s.Version; SupportPage_ReleaseDate = $s.ReleaseDate; SupportPage_Type = $s.Type
             DriverPack_Id = ''; DriverPack_Version = ''
             InPackage_Id = & $joinField $newer 'Identifier'; InPackage_File = & $joinField $newer 'FileName'
-            Note = ''; FileKey = $s.FileKey
+            Note = "Not packaged: the package has the newer release $(& $joinField $newer 'Identifier') instead (InPackage_Id)"; FileKey = $s.FileKey
         })
     }
     $support = @($support | Where-Object { $listedOlder -notcontains $_ })
@@ -15573,8 +15573,21 @@ function Add-DATDellReportHardwareId {
     $split = { param($text) @("$text" -split ' / ' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     foreach ($row in $Rows) {
         $packInfs = @(foreach ($id in (& $split $row.DriverPack_Id)) { $DriverPack | Where-Object { "$($_.Identifier)" -ieq $id } | ForEach-Object { $_.Infs } })
-        $pkgInfs = @(foreach ($f in (& $split $row.InPackage_File)) { $Components | Where-Object { "$($_.FileName)" -ieq $f } | ForEach-Object { $_.Infs } })
         $packIds = & $idsOf $packInfs
+        if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
+            # Neither source links to this driver by release ID, so it is matched by hardware ID: the
+            # package components whose INF files install on any of its devices
+            $covering = @($Components | Where-Object {
+                    $ids = @($_.Infs | ForEach-Object { $_.HardwareIds })
+                    @($packIds | Where-Object { $ids -contains $_ }).Count -gt 0
+                })
+            if ($covering.Count -gt 0) {
+                $row | Add-Member -NotePropertyName Match -NotePropertyValue 'Hardware ID' -Force
+                $row | Add-Member -NotePropertyName InPackage_Id -NotePropertyValue (@($covering | ForEach-Object { "$($_.Identifier)" }) -join ' / ') -Force
+                $row | Add-Member -NotePropertyName InPackage_File -NotePropertyValue (@($covering | ForEach-Object { "$($_.FileName)" }) -join ' / ') -Force
+            }
+        }
+        $pkgInfs = @(foreach ($f in (& $split $row.InPackage_File)) { $Components | Where-Object { "$($_.FileName)" -ieq $f } | ForEach-Object { $_.Infs } })
         $missing = @($packIds | Where-Object { -not $inPackage.Contains($_) })
         $missingText = $missing -join ' '
         if ($missingText.Length -gt 30000) {
@@ -15587,10 +15600,10 @@ function Add-DATDellReportHardwareId {
         $row | Add-Member -NotePropertyName NotInPackage_HardwareIds -NotePropertyValue $missingText -Force
         if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
             if ($missing.Count -eq 0) {
-                $row.Note = "All $($packIds.Count) hardware IDs are covered by the package: an older release of a driver it has"
+                $row.Note = "All $($packIds.Count) hardware IDs are covered by the package ($($row.InPackage_Id)): an older release of a driver it has"
                 $notes.Add("Driver pack: $($row.DriverPack_Id): all $($packIds.Count) hardware IDs are covered by the package")
             } else {
-                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (NotInPackage_HardwareIds): check whether a device needs this driver"
+                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (NotInPackage_HardwareIds)$(if ($row.InPackage_Id) { "; the rest by $($row.InPackage_Id)" }): check whether a device needs this driver"
                 $notes.Add("[Warning] Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package: $((@($missing | Select-Object -First 8)) -join ', ')$(if ($missing.Count -gt 8) { ', ...' })")
             }
         }
@@ -16029,6 +16042,7 @@ function Invoke-DATDellLatestDriverPackage {
             $stableVersion = "$($entry.version)"
             $shortFp = if (-not [string]::IsNullOrEmpty($fingerprint)) { $fingerprint.Substring(0, [Math]::Min(8, $fingerprint.Length)) } else { 'n/a' }
             Write-DATLogEntry -Value "[Dell] Latest driver set unchanged since last build for $Model ($($selected.Count) components, v$stableVersion, fingerprint $shortFp) -- skipping rebuild" -Severity 1 -UpdateUI
+            if ($reportPath) { Write-DATLogEntry -Value "[Dell] The driver source report has no hardware IDs, as nothing was extracted: they are added when the package is built (Force Update rebuilds it)" -Severity 1 }
             try {
                 $entry | Add-Member -NotePropertyName lastVerified -NotePropertyValue (Get-Date -Format 'o') -Force
                 $entry | Add-Member -NotePropertyName lastChecked  -NotePropertyValue (Get-Date -Format 'o') -Force

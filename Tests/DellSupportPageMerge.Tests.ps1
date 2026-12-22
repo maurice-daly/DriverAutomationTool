@@ -47,6 +47,7 @@ $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
 )
 Assert-That ((Get-InPackage $m) -eq 'KVWVW') 'the older listing is left out'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).SupportPage_Id -eq 'FXX89') 'the report shows the left-out release'
+Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).Note -like 'Not packaged: the package has the newer release KVWVW instead*') 'and says that InPackage is the newer release, not this one'
 
 Write-Host 'Changed version numbering: the release date decides'
 $a = [pscustomobject]@{ Version = '31.0.101.5382, A03'; VendorVersion = '31.0.101.5382'; ReleaseSort = [datetime]'2026-11-01' }
@@ -153,7 +154,9 @@ $notes = $hw.Notes
 Assert-That ($rows[0].InPackage_Inf -eq 'heci.inf 2603.9.4.0' -and $rows[0].InPackage_HardwareIdCount -eq 2) 'a packaged driver shows its INF and how many hardware IDs'
 Assert-That ($rows[1].DriverPack_Inf -eq 'heci.inf 2433.6.3.0' -and $rows[1].NotInPackage_HardwareIds -eq 'PCI\VEN_8086&DEV_D270') 'a pack driver shows the IDs no INF in the package covers'
 Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
-Assert-That ($rows[2].NotInPackage_HardwareIds -eq '' -and $rows[2].Note -like 'All 1 hardware IDs are covered*') 'a pack driver whose devices the package covers is an older release'
+Assert-That ($rows[2].NotInPackage_HardwareIds -eq '' -and $rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is an older release'
+Assert-That ($rows[1].Match -eq 'Hardware ID' -and $rows[1].InPackage_Id -eq 'M6WYJ' -and $rows[1].InPackage_Inf -eq 'heci.inf 2603.9.4.0') 'a pack-only driver is matched to the package component by hardware ID'
+Assert-That ($rows[2].Match -eq 'Hardware ID' -and $rows[2].InPackage_File -eq 'HID_92FH5.EXE') 'with the component''s file'
 Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['NotInPackage_HardwareIds'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
 $d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
 Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].InPackage -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
