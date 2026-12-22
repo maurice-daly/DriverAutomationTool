@@ -417,6 +417,11 @@ Current Version*:
 - The report and the hardware ID report gave the same result for the five driver pack drivers as
   in the VM.
 
+The same evening it was built again in a second lab, as a *Drivers* package from a dedicated
+Windows 11 workstation with the Configuration Manager console, with the build type *Configuration
+Manager* and the support page on. The package was created and distributed in 16 minutes, and the
+two screenshots above are from that build.
+
 The machine could not reach the CVE sources (CISA KEV and NVD), so the CVE check had nothing to
 compare with. That check never stops a build, and it does not depend on this change.
 
