@@ -211,6 +211,13 @@ When two releases are the same driver, the newer one is used:
 - Only when one release has no version number, or both have the same, does the release date
   decide. Dell's revision (`A28`) comes last, as Dell starts it over when it renames a driver.
 - When the release dates point the other way than the version numbers, the report says so.
+- **DCU's own selection uses the same rule**, with the toggle on or off. Driver Automation Tool
+  keeps the newest DUP of each driver in the DCU catalog, and it took the one with the latest
+  release date. On the Dell Pro 14 Plus that kept Intel Bluetooth `23.150.0.3` (A48) instead of
+  `23.160.0.9` (A49), and on the Latitude 5430 Realtek audio `6.0.9329.1` instead of `6.0.9376.1`.
+  The version number now decides there too, and the log names every driver where it chose against
+  the date. Two different drivers that DCU's grouping puts together (the Dell Wireless 5826e and
+  5934e) still give one, as before.
 
 A driver only on the support page is added, and a driver only in DCU is kept, so nothing the
 catalog has is lost.
@@ -421,7 +428,7 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |

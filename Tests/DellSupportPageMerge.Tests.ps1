@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -195,6 +195,26 @@ $big = @([pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Dock'; D
 $null = Add-DATDellReportHardwareId -Rows $big -DriverPack @([pscustomobject]@{ Identifier = 'M5JVX'; Infs = @($many) })
 Assert-That ($big[0].NotInPackage_HardwareIds.Length -lt 32767 -and $big[0].NotInPackage_HardwareIds -like '*4000 in all, see the hardware ID report*') 'a long list is cut to fit a spreadsheet cell, and says where the rest is'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host 'DCU selection: the version number decides which DUP of a driver is newest'
+$bt = 'intel bluetooth driver'
+$sel = Select-DATDellLatestComponent -Applicable @(
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel BE2xx/AX4xx/AX2xx/9xxx Bluetooth Driver'; Signature = $bt; Version = 'A48'; VendorVersion = '23.150.0.3'; ReleaseSort = [datetime]'2025-09-16'; Identifier = 'B48' }
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel BE2xx/AX4xx/AX2xx/9xxx Bluetooth Driver'; Signature = $bt; Version = 'A49'; VendorVersion = '23.160.0.9'; ReleaseSort = [datetime]'2025-08-22'; Identifier = 'B49' }
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel BE2xx/AX4xx/AX2xx/9xxx Bluetooth Driver'; Signature = $bt; Version = 'A40'; VendorVersion = '23.100.0.1'; ReleaseSort = [datetime]'2025-03-01'; Identifier = 'B40' }
+)
+Assert-That (@($sel.Selected).Count -eq 1 -and $sel.Selected[0].Identifier -eq 'B49') '23.160.0.9 (A49) is kept although 23.150.0.3 (A48) has a later date (Dell Pro 14 Plus)'
+Assert-That (@($sel.Notes | Where-Object { $_ -like '*23.160.0.9*kept*' }).Count -eq 1) 'the log says why'
+$sel = Select-DATDellLatestComponent -Applicable @(
+    [pscustomobject]@{ Category = 'Audio'; Name = 'Realtek High Definition Audio Driver'; Signature = 'realtek audio'; Version = 'A02'; VendorVersion = '6.0.9329.1'; ReleaseSort = [datetime]'2023-09-16'; Identifier = 'R02' }
+    [pscustomobject]@{ Category = 'Audio'; Name = 'Realtek High Definition Audio Driver'; Signature = 'realtek audio'; Version = 'A04'; VendorVersion = '6.0.9376.1'; ReleaseSort = [datetime]'2022-07-29'; Identifier = 'R04' }
+)
+Assert-That ($sel.Selected[0].Identifier -eq 'R04') 'Realtek audio 6.0.9376.1 is kept over 6.0.9329.1 with a later date (Latitude 5430)'
+$sel = Select-DATDellLatestComponent -Applicable @(
+    [pscustomobject]@{ Category = 'Chipset'; Name = 'Intel Dynamic Tuning Driver'; Signature = 'intel dynamic tuning driver'; Version = 'A08'; VendorVersion = '9.1.10009.1745'; ReleaseSort = [datetime]'2026-05-12'; Identifier = 'T08' }
+    [pscustomobject]@{ Category = 'Chipset'; Name = 'Intel Dynamic Tuning Driver'; Signature = 'intel dynamic tuning driver'; Version = 'A09'; VendorVersion = '9.1.10009.1745'; ReleaseSort = [datetime]'2026-07-14'; Identifier = 'T09' }
+)
+Assert-That ($sel.Selected[0].Identifier -eq 'T09' -and @($sel.Notes).Count -eq 0) 'the same version number: the later date is kept, with no note'
 
 Write-Host 'An incomplete build is never taken as current (Latitude 5430, December 2026)'
 $fp = '069ae6d2'

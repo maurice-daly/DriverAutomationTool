@@ -13841,6 +13841,10 @@ function Select-DATDellLatestComponent {
         A family whose newest DUP is more than MaxFamilyAgeDays older than the group's newest is
         left out: that is usually an abandoned naming style, and keeping it would add an old,
         multi-gigabyte driver to the package.
+        The newest DUP of a driver is chosen by Compare-DATDellRelease: the vendor's version number
+        first, then the release date. Dell's dates are not always right: on the Dell Pro 14 Plus
+        the Intel Bluetooth driver 23.150.0.3 (A48) has a later date than 23.160.0.9 (A49), and
+        sorting by date kept the older driver.
         Returns Selected (the DUPs to download) and Notes (log lines naming what was split).
     #>
     [CmdletBinding()]
@@ -13851,11 +13855,23 @@ function Select-DATDellLatestComponent {
 
     $selected = [System.Collections.Generic.List[object]]::new()
     $notes = [System.Collections.Generic.List[string]]::new()
+    # The newest of a set of DUPs. The set comes sorted by date, so a tie keeps the latest date.
+    $newestOf = {
+        param([object[]]$Dups)
+        $best = $Dups[0]
+        foreach ($d in @($Dups | Select-Object -Skip 1)) {
+            if ((Compare-DATDellRelease -A $d -B $best).Result -gt 0) { $best = $d }
+        }
+        if ($best -ne $Dups[0]) {
+            $notes.Add("$($best.Category): $($best.Name) $($best.VendorVersion) $($best.Version) kept, as its version number is higher than that of $($Dups[0].Name) $($Dups[0].VendorVersion) $($Dups[0].Version), whose release date is later")
+        }
+        $best
+    }
     foreach ($group in @($Applicable | Where-Object { $null -ne $_ } | Group-Object -Property { "$($_.Category)|$($_.Signature)" })) {
         $ordered = @($group.Group | Sort-Object -Property ReleaseSort, Version -Descending)
         $signature = ($group.Name -split '\|', 2)[-1]
         if ($signature -notmatch '^(intel|amd|nvidia) graphics$' -or $ordered.Count -lt 2) {
-            $selected.Add($ordered[0])
+            $selected.Add((& $newestOf $ordered))
             continue
         }
 
@@ -13887,12 +13903,12 @@ function Select-DATDellLatestComponent {
 
         if ($families.Count -le 1) {
             # One family (or names without model numbers): the newest DUP, as before
-            $selected.Add($ordered[0])
+            $selected.Add((& $newestOf $ordered))
             continue
         }
 
         # Several families: the newest DUP of each, generic names counted as a family of their own
-        $candidates = @($families | ForEach-Object { @($_.Items | Sort-Object -Property ReleaseSort, Version -Descending)[0] })
+        $candidates = @($families | ForEach-Object { & $newestOf @($_.Items | Sort-Object -Property ReleaseSort, Version -Descending) })
         if ($generic.Count -gt 0) { $candidates += $generic[0] }
         $newest = $ordered[0].ReleaseSort
         $kept = @($candidates | Where-Object {
