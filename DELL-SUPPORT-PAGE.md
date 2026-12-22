@@ -84,6 +84,9 @@ flowchart TD
     P["Download from downloads.dell.com, check SHA256<br/>(or Dell's signature), extract, check INF files"] --> W["WIM / ConfigMgr / Intune package"]
     D -.-> R
     R["Driver pack from DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU, support page, driver pack<br/>and the package, one row per driver"]
+    P -.-> HW
+    R -.-> HW
+    HW["Hardware IDs of every INF: the package's and the driver pack's.<br/>Which driver pack IDs no INF in the package covers"] --> S
     I -.-> S
     J -.-> S
     K -.-> S
@@ -93,7 +96,7 @@ flowchart TD
 
 Each driver ends up in the package once, in its newest release. The driver pack never changes
 what is packaged; it is read only so that the report can show what the pack has, and what it has
-that neither source links to.
+that neither source links to, and whether the package covers the devices of those drivers.
 
 1. **DCU runs as before.** The model is matched on its SystemID, and the newest driver of each kind
    is selected from the DCU catalog.
@@ -226,6 +229,17 @@ The build log names the file. There is one row per driver:
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
 | `DriverPack_Id`, `DriverPack_Version` | What the model's driver pack in Dell's `DriverPackCatalog.cab` (the XML Driver Automation Tool uses for driver packs) has for this driver: its release ID, and the version and date from its INF files |
 | `InPackage_Id`, `InPackage_File` | What the package got |
+| `DriverPack_Inf`, `DriverPack_HardwareIdCount` | The INF files (name and version) of the driver pack's release of the driver, and how many x64 hardware IDs they install on |
+| `InPackage_Inf`, `InPackage_HardwareIdCount` | The same for what the package got |
+| `NotInPackage_HardwareIds` | The driver pack's hardware IDs that no INF anywhere in the package lists |
+
+The hardware IDs themselves are in a second CSV next to it, `<model>_<OS>_<time>_HardwareIds.csv`,
+with one row per hardware ID: `HardwareId`, `Source` (`Driver pack` or `Package`), `Release_Id`,
+`Inf`, `Inf_Version`, `Inf_Date` and `InPackage` (`Yes` when an INF in the package lists the ID).
+Filter it on a hardware ID from Device Manager to see which INF in the driver pack and in the
+package installs on it. They are kept out of the first report because one driver can list
+thousands (the DisplayLink dock driver lists over 4,000), and a spreadsheet cell holds 32,767
+characters; a `NotInPackage_HardwareIds` list longer than that is cut and says so.
 | `Note` | Renames, a changed version numbering, and successors Dell names but does not list for the model |
 
 The first row is the driver pack itself (release ID, version and date). The pack is downloaded and
@@ -236,8 +250,16 @@ follows the *Download Engine* setting and the proxy), and checked against the ca
 pack without an MD5 in the catalog is not used. Dell puts each driver of the pack in a folder
 named by its release ID (`Win11\x64\audio\J3NY1_A00-00`), so it can be matched with the same IDs
 as the support page and DCU. A driver that is in the driver pack but that neither the support page
-nor DCU links to gets the result `Only in driver pack - not in package` and a warning in the log:
-check whether a device needs it. For the Latitude 5440 there were two, and both turned out to be
+nor DCU links to gets the result `Only in driver pack - not in package`.
+
+The hardware IDs are read once the package is extracted, and the report is then written again.
+An INF is read as Windows reads it: `[Manufacturer]` names the models sections, only the x64
+ones are read, and every model line gives a hardware ID and its compatible IDs, with `%strings%`
+expanded. Windows chooses a driver for a device by these IDs, so they show whether a driver that
+is only in the driver pack is an older release of one the package has (every ID covered: the
+note says so) or a driver for devices the package lacks (`NotInPackage_HardwareIds` lists them,
+and the log warns). The hardware IDs a newer release no longer lists also show up there, so a
+listed ID still has to be checked against the model's hardware. For the Latitude 5440 there were two, and both turned out to be
 older releases of drivers in the package that Dell does not link: `chipset\853YK` (`dtt_ext.inf`,
 an older Intel Dynamic Tuning) and `input\KVVGF` (`HidEventFilter.inf` 2.2.2.1; the package has the
 Intel HID Event Filter 2.2.2.18).
@@ -324,14 +346,7 @@ by its hardware ID:
 
 So all five are older releases of drivers the package has. The hardware IDs the newer releases
 dropped are, as far as known, not in a Latitude 5430, but that is not confirmed on a real
-machine. The check for that is the one under [Limits](#limits): a list of the hardware IDs on a
-reference machine that no INF in the package covers.
-
-### ConfigMgr
-
-The import of the package into Configuration Manager is not tested. This change does not touch
-it: it only decides which drivers go into the package, and the packaging and import are Driver
-Automation Tool's own code.
+machine. The report now makes this comparison in every build, in the hardware ID columns.
 
 ### BIOS
 
@@ -360,9 +375,9 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion`, and in `Invoke-DATDellLatestComponent` the signature check for a DUP with no hash to check against |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, and one line that keeps DCU's `vendorVersion`, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
-| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, and never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |

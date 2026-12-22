@@ -15548,13 +15548,16 @@ function Add-DATDellReportHardwareId {
         Adds the hardware IDs to the driver source report once the package is extracted, and says
         which IDs of a driver pack driver no INF in the package covers.
     .DESCRIPTION
-        Every row gets DriverPack_Inf and DriverPack_HardwareIds (the INF files and x64 hardware IDs
-        of the driver pack's release of the driver), InPackage_Inf and InPackage_HardwareIds (the
-        same for what the package got), and NotInPackage_HardwareIds: the driver pack IDs that no
-        INF in the whole package lists. A driver that is only in the driver pack is then either an
-        older release whose devices the package covers, or a driver for devices the package lacks.
-        Components holds the package's extracted components: FileName and Infs
-        (Get-DATInfHardwareId). Returns the log notes.
+        Every row gets DriverPack_Inf and DriverPack_HardwareIdCount (the INF files of the driver
+        pack's release of the driver and how many x64 hardware IDs they install on), InPackage_Inf
+        and InPackage_HardwareIdCount (the same for what the package got), and
+        NotInPackage_HardwareIds: the driver pack IDs that no INF in the whole package lists. A
+        driver that is only in the driver pack is then either an older release whose devices the
+        package covers, or a driver for devices the package lacks. The IDs themselves go in a
+        second report, one row per hardware ID (HardwareIdRows), as one driver can have thousands
+        and a spreadsheet cell holds 32,767 characters.
+        Components holds the package's extracted components: Identifier, FileName and Infs
+        (Get-DATInfHardwareId). Returns Notes (log lines) and HardwareIdRows.
     #>
     [CmdletBinding()]
     param (
@@ -15573,11 +15576,15 @@ function Add-DATDellReportHardwareId {
         $pkgInfs = @(foreach ($f in (& $split $row.InPackage_File)) { $Components | Where-Object { "$($_.FileName)" -ieq $f } | ForEach-Object { $_.Infs } })
         $packIds = & $idsOf $packInfs
         $missing = @($packIds | Where-Object { -not $inPackage.Contains($_) })
+        $missingText = $missing -join ' '
+        if ($missingText.Length -gt 30000) {
+            $missingText = $missingText.Substring(0, $missingText.LastIndexOf(' ', 30000)) + " ... ($($missing.Count) in all, see the hardware ID report)"
+        }
         $row | Add-Member -NotePropertyName DriverPack_Inf -NotePropertyValue (& $describe $packInfs) -Force
-        $row | Add-Member -NotePropertyName DriverPack_HardwareIds -NotePropertyValue ($packIds -join ' ') -Force
+        $row | Add-Member -NotePropertyName DriverPack_HardwareIdCount -NotePropertyValue $(if ($packInfs.Count) { $packIds.Count } else { '' }) -Force
         $row | Add-Member -NotePropertyName InPackage_Inf -NotePropertyValue (& $describe $pkgInfs) -Force
-        $row | Add-Member -NotePropertyName InPackage_HardwareIds -NotePropertyValue ((& $idsOf $pkgInfs) -join ' ') -Force
-        $row | Add-Member -NotePropertyName NotInPackage_HardwareIds -NotePropertyValue ($missing -join ' ') -Force
+        $row | Add-Member -NotePropertyName InPackage_HardwareIdCount -NotePropertyValue $(if ($pkgInfs.Count) { @(& $idsOf $pkgInfs).Count } else { '' }) -Force
+        $row | Add-Member -NotePropertyName NotInPackage_HardwareIds -NotePropertyValue $missingText -Force
         if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
             if ($missing.Count -eq 0) {
                 $row.Note = "All $($packIds.Count) hardware IDs are covered by the package: an older release of a driver it has"
@@ -15588,7 +15595,21 @@ function Add-DATDellReportHardwareId {
             }
         }
     }
-    return $notes.ToArray()
+    # One row per hardware ID, INF and release, for the driver pack and the package
+    $idRows = [System.Collections.Generic.List[object]]::new()
+    $sources = @(@($DriverPack | ForEach-Object { [pscustomobject]@{ Source = 'Driver pack'; Id = "$($_.Identifier)"; Item = $_ } }) +
+        @($Components | ForEach-Object { [pscustomobject]@{ Source = 'Package'; Id = "$($_.Identifier)"; Item = $_ } }))
+    foreach ($s in $sources) {
+        foreach ($i in @($s.Item.Infs)) {
+            foreach ($h in @($i.HardwareIds)) {
+                $idRows.Add([pscustomobject][ordered]@{
+                    HardwareId = $h; Source = $s.Source; Release_Id = $s.Id; Inf = $i.Inf; Inf_Version = $i.Version; Inf_Date = $i.Date
+                    InPackage = $(if ($inPackage.Contains($h)) { 'Yes' } else { 'No' })
+                })
+            }
+        }
+    }
+    return [pscustomobject]@{ Notes = $notes.ToArray(); HardwareIdRows = @($idRows | Sort-Object HardwareId, Source, Release_Id) }
 }
 
 function Export-DATDellDriverSourceReport {
@@ -16115,12 +16136,14 @@ function Invoke-DATDellLatestDriverPackage {
             $reportComponents = @(foreach ($s in $selected) {
                     $dir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $s.FileName)
                     if (-not (Test-Path -LiteralPath $dir)) { continue }
-                    [pscustomobject]@{ FileName = $s.FileName; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
+                    [pscustomobject]@{ Identifier = $s.Identifier; FileName = $s.FileName; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
                 })
-            $hwNotes = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents
-            foreach ($note in @($hwNotes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity $(if ($note -like '`[Warning`]*') { 2 } else { 1 }) }
+            $hw = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents
+            foreach ($note in @($hw.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity $(if ($note -like '`[Warning`]*') { 2 } else { 1 }) }
             $null = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion -Path $reportPath
-            Write-DATLogEntry -Value "[Dell] Driver source report updated with hardware IDs: $reportPath" -Severity 1
+            $idReportPath = $reportPath -replace '\.csv$', '_HardwareIds.csv'
+            $null = Export-DATDellDriverSourceReport -Rows $hw.HardwareIdRows -Model $Model -WindowsVersion $WindowsVersion -Path $idReportPath
+            Write-DATLogEntry -Value "[Dell] Driver source report updated with hardware IDs: $reportPath, and one row per hardware ID in $idReportPath" -Severity 1
         } catch {
             Write-DATLogEntry -Value "[Dell Support] The hardware IDs could not be added to the report: $($_.Exception.Message)" -Severity 2
         }

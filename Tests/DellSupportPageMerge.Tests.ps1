@@ -146,14 +146,22 @@ $rows = @(
     [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: heci.inf'; DriverPack_Id = 'D4RPV'; InPackage_File = ''; Note = '' }
     [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'input: HidEventFilter.inf'; DriverPack_Id = '78FNP'; InPackage_File = ''; Note = '' }
 )
-$notes = Add-DATDellReportHardwareId -Rows $rows `
+$hw = Add-DATDellReportHardwareId -Rows $rows `
     -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($old) }, [pscustomobject]@{ Identifier = '78FNP'; Infs = @($hid) }) `
-    -Components @([pscustomobject]@{ FileName = 'ME_M6WYJ.EXE'; Infs = @($new) }, [pscustomobject]@{ FileName = 'HID_92FH5.EXE'; Infs = @([pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.18'; HardwareIds = @('ACPI\INTC1070') }) })
-Assert-That ($rows[0].InPackage_Inf -eq 'heci.inf 2603.9.4.0' -and $rows[0].InPackage_HardwareIds -like '*DEV_7E70*') 'a packaged driver shows its INF and hardware IDs'
+    -Components @([pscustomobject]@{ Identifier = 'M6WYJ'; FileName = 'ME_M6WYJ.EXE'; Infs = @($new) }, [pscustomobject]@{ Identifier = '92FH5'; FileName = 'HID_92FH5.EXE'; Infs = @([pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.18'; HardwareIds = @('ACPI\INTC1070') }) })
+$notes = $hw.Notes
+Assert-That ($rows[0].InPackage_Inf -eq 'heci.inf 2603.9.4.0' -and $rows[0].InPackage_HardwareIdCount -eq 2) 'a packaged driver shows its INF and how many hardware IDs'
 Assert-That ($rows[1].DriverPack_Inf -eq 'heci.inf 2433.6.3.0' -and $rows[1].NotInPackage_HardwareIds -eq 'PCI\VEN_8086&DEV_D270') 'a pack driver shows the IDs no INF in the package covers'
 Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
 Assert-That ($rows[2].NotInPackage_HardwareIds -eq '' -and $rows[2].Note -like 'All 1 hardware IDs are covered*') 'a pack driver whose devices the package covers is an older release'
 Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['NotInPackage_HardwareIds'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
+$d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
+Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].InPackage -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
+Assert-That (@($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_51E0' }).Count -eq 2) 'an ID in both the driver pack and the package has a row for each'
+$many = [pscustomobject]@{ Inf = 'dock.inf'; Version = '1'; Date = ''; HardwareIds = @(1..4000 | ForEach-Object { 'USB\VID_17E9&PID_{0:X4}&MI_02' -f $_ }) }
+$big = @([pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Dock'; DriverPack_Id = 'M5JVX'; InPackage_File = ''; Note = '' })
+$null = Add-DATDellReportHardwareId -Rows $big -DriverPack @([pscustomobject]@{ Identifier = 'M5JVX'; Infs = @($many) })
+Assert-That ($big[0].NotInPackage_HardwareIds.Length -lt 32767 -and $big[0].NotInPackage_HardwareIds -like '*4000 in all, see the hardware ID report*') 'a long list is cut to fit a spreadsheet cell, and says where the rest is'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host 'Which product on the support site is the model'
