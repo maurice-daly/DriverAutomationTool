@@ -92,6 +92,22 @@ Assert-That (@($m.Rows | Where-Object { $_.SupportPage_Id -eq 'J3VXM' }).DriverP
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Only in driver pack*' }).DriverPack_Id -eq 'KVVGF') 'a pack-only driver is reported'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
 
+Write-Host 'A file Dell types as DRVR that is not a Dell Update Package (Latitude 5430, December 2026)'
+$m = Merge-DATDellSupportPageComponent -CatalogSelected @(
+    New-Dcu 'WDYFN' 'Dell Wireless 5820e LTE Driver' 'A02' '1.0' 'March 01, 2026' 'Dell-Wireless-5820e-LTE-Driver_WDYFN_WIN64_1.0_A02.EXE'
+) -SupportDrivers @(
+    New-Page 'X1KIT' 'Dell Wireless 5820e/Intel XMM 7360 Customer Kit Tool' '1.8, A00' '2026-06-01T00:00:00' 'DW5820e%20CUSTKIT%20TOOL%20V1.8.zip' @('WDYFN')
+)
+Assert-That ((Get-InPackage $m) -eq 'WDYFN') 'the zip is left out, and the DCU driver it names as older is kept'
+$kit = @($m.Rows | Where-Object { $_.SupportPage_Id -eq 'X1KIT' })
+Assert-That ($kit.Count -eq 1 -and $kit[0].Result -eq 'Not a Dell Update Package - left out') 'the report says why it was left out'
+Assert-That ($kit[0].Note -like '*DW5820e CUSTKIT TOOL V1.8.zip') 'the report names the file, decoded'
+Assert-That (@($m.Rows | Where-Object { $_.DCU_Id -eq 'WDYFN' }).Result -eq 'Only in DCU - kept') 'the DCU driver is reported as kept'
+$m = Merge-DATDellSupportPageComponent -SupportDrivers @(
+    New-Page 'D6RT2' 'Intel PPM Provisioning Package' '8.0.0, A00' '2026-04-01T00:00:00' 'Intel-PPM-Provisioning-Package_D6RT2_WIN64_8.0.0_A00_04.exe'
+)
+Assert-That ((Get-InPackage $m) -eq 'D6RT2') 'an .exe only on the support page is still added, in any letter case'
+
 Write-Host 'Which product on the support site is the model'
 function New-Dl($Id, $Type = 'DRVR', [string[]]$Older = @()) { [pscustomobject]@{ DriverId = $Id; Type = $Type; OtherVersions = $Older; Predecessor = '' } }
 $laptop = [pscustomobject]@{ Code = 'optiplex-7010-micro'; Name = 'OptiPlex 7010 Micro'; Drivers = @((New-Dl 'BIOS1' 'BIOS' @('BIOS0')), (New-Dl 'AUD1'), (New-Dl 'NIC1')) }

@@ -1,8 +1,8 @@
 <#
     Tests for the checks on Dell downloads of a support page build: the driver pack for the report
     goes through Invoke-DATContentDownload (so it follows the Download Engine setting), an .exe pack
-    is only run when Dell signed it, a .cab pack needs the catalog's MD5, and a DUP without a hash
-    to check is only extracted when Dell signed it.
+    is only run when Dell signed it, a .cab pack needs the catalog's MD5, a DUP without a hash
+    to check is only extracted when Dell signed it, and a file that is not an .exe is never run.
     Plain PowerShell, no Pester needed. Runs in Windows PowerShell 5.1 and PowerShell 7:
         powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1
     The downloads, the signature check and the extraction are replaced by stand-ins, so the test
@@ -121,6 +121,11 @@ try {
 
     & $runDup ([pscustomobject]@{ Name = 'Hash differs'; FileName = 'E_BAD.EXE'; Hash = 'FF'; HashAlgorithm = 'SHA256' })
     Assert-That ($script:Extracted -notcontains 'E_BAD.EXE') 'a DUP whose hash differs is not extracted'
+
+    # The zipped DW5820e Customer Kit Tool (Latitude 5430) passed its hash check and was then run
+    & $runDup ([pscustomobject]@{ Name = 'Customer Kit Tool'; FileName = 'DW5820e CUSTKIT TOOL V1.8.zip'; Hash = 'aa'; HashAlgorithm = 'SHA256' })
+    Assert-That ($script:Extracted -notcontains 'DW5820e CUSTKIT TOOL V1.8.zip') 'a file that is not an .exe is not run, even when its hash matches'
+    Assert-That (@($script:Failures | Where-Object { $_ -like 'Customer Kit Tool|*Not a Dell Update Package*' }).Count -eq 1) 'and it is listed as a failure'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Variable -Name DellModelXML -Scope Global -ErrorAction SilentlyContinue

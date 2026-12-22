@@ -14519,6 +14519,15 @@ function Invoke-DATDellLatestComponent {
 
     $dupFile = Join-Path $dupDir $dup.FileName
 
+    # A DUP is run to extract it, so only an .exe is: anything else is not a Dell Update Package
+    # (Merge-DATDellSupportPageComponent already leaves such support page files out)
+    if ([IO.Path]::GetExtension("$($dup.FileName)") -ne '.exe') {
+        Write-DATLogEntry -Value "[Dell] $($dup.FileName) is not a Dell Update Package (.exe) -- not run. Skipping component." -Severity 3
+        Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason 'Not a Dell Update Package (.exe), so it was not run'
+        Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
+        return
+    }
+
     # Integrity: verify the catalog hash when available; DUPs are Authenticode-signed as a fallback.
     $hashVerified = $false
     if ($dup.Hash -and $dup.HashAlgorithm) {
@@ -15242,11 +15251,23 @@ function Merge-DATDellSupportPageComponent {
     )
 
     $notes = [System.Collections.Generic.List[string]]::new()
+    $notDup = [System.Collections.Generic.List[object]]::new()
     $support = foreach ($d in $SupportDrivers) {
         if ("$($d.Type)" -notin @('DRVR', 'UTIL') -or "$($d.Cat)" -eq 'SM') { continue }
         $file = $d.FileFrmtInfo
         if (-not $file -or [string]::IsNullOrEmpty("$($file.HttpFileLocation)")) { continue }
         $uri = [Uri]"$($file.HttpFileLocation)"
+        # Only Dell Update Packages (.exe) are extracted, as every DCU component is one. Dell also types
+        # other files as DRVR, such as the zipped DW5820e Customer Kit Tool on the Latitude 5430: they
+        # hold no driver for the package, so they are left out by their format, for every model.
+        $fileName = [Uri]::UnescapeDataString([IO.Path]::GetFileName($uri.AbsolutePath))
+        if ([IO.Path]::GetExtension($fileName) -ne '.exe') {
+            $notDup.Add([pscustomobject]@{
+                Type = "$($d.Type)"; Category = "$($d.CatName)"; Name = "$($d.DriverName)"; Version = "$($d.DellVer)"
+                ReleaseDate = "$($d.ReleaseDateValue)"; Identifier = "$($d.DriverId)".ToUpperInvariant(); FileName = $fileName
+            })
+            continue
+        }
         $releaseSort = [datetime]::MinValue
         [void][datetime]::TryParse("$($d.ReleaseDateValue)", [System.Globalization.CultureInfo]::InvariantCulture,
             [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$releaseSort)
@@ -15285,6 +15306,17 @@ function Merge-DATDellSupportPageComponent {
     $catalog = @($CatalogSelected | Where-Object { $null -ne $_ })
     foreach ($x in @($support) + @($catalog)) { $x | Add-Member -NotePropertyName FileKey -NotePropertyValue (Get-DATDellDupFileKey -FileName $x.FileName) -Force }
     $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($n in $notDup) {
+        $notes.Add("$($n.Name) $($n.Version) ($($n.Identifier)): $($n.FileName) is not a Dell Update Package (.exe) -- left out")
+        $rows.Add([pscustomobject][ordered]@{
+            Category = $n.Category; Driver = $n.Name; Result = 'Not a Dell Update Package - left out'; Match = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            SupportPage_Id = $n.Identifier; SupportPage_Version = $n.Version; SupportPage_ReleaseDate = $n.ReleaseDate; SupportPage_Type = $n.Type
+            DriverPack_Id = ''; DriverPack_Version = ''
+            InPackage_Id = ''; InPackage_File = ''
+            Note = "The file is $($n.FileName)"; FileKey = ''
+        })
+    }
     $joinField = { param($items, $field) (@($items | ForEach-Object { "$($_.$field)" }) -join ' / ') }
     $dcuReleases = {
         param($c)

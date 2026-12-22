@@ -73,6 +73,10 @@ Headless and scheduled builds read the same value.
 3. **Selection.** From the support page list, everything of type `DRVR` and `UTIL` is taken.
    The Intel Chipset Device Software is a `UTIL`. Two things are left out: the *Dell Command |
    Deploy* packs (category `SM`), and firmware, applications and BIOS (`FRMW`, `APP` and `BIOS`).
+   Only Dell Update Packages (`.exe`) are taken, as every DCU component is one. Dell also types
+   other files as `DRVR`: on the Latitude 5430 the *Dell Wireless 5820e/Intel XMM 7360 Customer Kit
+   Tool* is a zip with a program in it. Such a file is left out by its format, for every model, and
+   the report shows it. A file that is not an `.exe` is never run, even when its hash matches.
    Every hardware variant is kept: two Realtek Wi-Fi drivers and several NVIDIA drivers for
    different GPUs, so no device in any configuration is left without a driver. Windows picks the
    best match at installation.
@@ -184,7 +188,7 @@ The build log names the file. There is one row per driver:
 | Column | Content |
 |---|---|
 | `Category`, `Driver` | The driver |
-| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, or `Only in driver pack - not in package` |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
 | `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name` |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate` | What the DCU catalog had |
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
@@ -289,6 +293,6 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, and one line there that keeps DCU's `vendorVersion`, and in `Invoke-DATDellLatestComponent` the signature check for a DUP with no hash to check against |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
-| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, the driver pack, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
-| `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, and a DUP without a hash only when Dell signed it). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, and never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
