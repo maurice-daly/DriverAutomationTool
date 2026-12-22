@@ -64,29 +64,30 @@ Headless and scheduled builds read the same value.
 ## How it works
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Latest Drivers build of a Dell model"] --> B["DCU catalog: the newest DRVR component<br/>for each driver, for the model's SystemIDs"]
-    B --> C{"Dell: latest versions from<br/>Dell's support page?"}
+    A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs"]
+    B --> C{"Dell: latest<br/>versions from Dell's<br/>support page?"}
     C -- "off" --> P
-    C -- "on" --> D["Edge reads Dell's support site: the product<br/>that is the model (by SystemIDs) and its driver list"]
-    D --> E["Keep DRVR and UTIL, not Deploy packs (SM)"]
-    E --> F{"A Dell Update Package (.exe)?"}
-    F -- "no" --> X1["Left out: Not a Dell Update Package"]
-    F -- "yes" --> G{"Listed as an older release<br/>of another entry on the page?"}
-    G -- "yes" --> X2["Left out: Older release on support page"]
-    G -- "no" --> H{"The same driver as a DCU component?<br/>release ID, Dell's older versions, file name"}
-    H -- "yes" --> I["The newer of the two, by release date"]
-    H -- "no" --> J["Only on the support page: added"]
+    C -- "on" --> D["Edge reads Dell's<br/>support site: the product<br/>that is the model<br/>(by SystemIDs)<br/>and its driver list"]
+    D --> E["Keep DRVR and UTIL,<br/>not Deploy packs (SM)"]
+    E --> F{"A Dell Update<br/>Package (.exe)?"}
+    F -- "no" --> X1["Left out: Not a Dell<br/>Update Package"]
+    F -- "yes" --> G{"Listed as an older<br/>release of another<br/>entry on the page?"}
+    G -- "yes" --> X2["Left out: Older release<br/>on support page"]
+    G -- "no" --> H{"The same driver as<br/>a DCU component?<br/>release ID, Dell's<br/>older versions,<br/>file name"}
+    H -- "yes" --> I["The newer of the two,<br/>by release date"]
+    H -- "no" --> J["Only on the support<br/>page: added"]
     B -. "not on the page" .-> K["Only in DCU: kept"]
     I --> P
     J --> P
     K --> P
-    P["Download from downloads.dell.com, check SHA256<br/>(or Dell's signature), extract, check INF files"] --> W["WIM / ConfigMgr / Intune package"]
+    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> W["WIM / ConfigMgr /<br/>Intune package"]
     D -.-> R
-    R["Driver pack from DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU, support page, driver pack<br/>and the package, one row per driver"]
+    R["Driver pack from<br/>DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
     P -.-> HW
     R -.-> HW
-    HW["Hardware IDs of every INF: the package's and the driver pack's.<br/>Which driver pack IDs no INF in the package covers"] --> S
+    HW["Hardware IDs of every INF:<br/>the package's and<br/>the driver pack's.<br/>Which driver pack IDs<br/>no INF in the<br/>package covers"] --> S
     I -.-> S
     J -.-> S
     K -.-> S
