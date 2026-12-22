@@ -144,6 +144,9 @@ hardware.
 
 ## How it works
 
+Colors: **purple** data sources, **yellow** decisions, **green** selected drivers and the package,
+**pink** left out, **light blue** report and comparison, **grey** start and processing.
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
@@ -174,6 +177,19 @@ flowchart TD
     K -.-> S
     X1 -.-> S
     X2 -.-> S
+
+    classDef neutral fill:#eaecee,stroke:#566573,stroke-width:2px,color:#111
+    classDef source fill:#e8daef,stroke:#7d3c98,stroke-width:2px,color:#111
+    classDef decision fill:#fcf3cf,stroke:#b7950b,stroke-width:2px,color:#111
+    classDef selected fill:#d5f5e3,stroke:#1e8449,stroke-width:2px,color:#111
+    classDef leftout fill:#fadbd8,stroke:#c0392b,stroke-width:2px,color:#111
+    classDef report fill:#d6eaf8,stroke:#2874a6,stroke-width:2px,color:#111
+    class A,E,P neutral
+    class B,D source
+    class C,F,G,H decision
+    class I,J,K,W selected
+    class X1,X2 leftout
+    class R,HW,S report
 ```
 
 Each driver ends up in the package once, in its newest release. The driver pack never changes what
