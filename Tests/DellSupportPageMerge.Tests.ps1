@@ -229,6 +229,9 @@ $rr = @(ConvertTo-DATDellReportRow -Rows @(
 Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Source,Result,*') 'Included and Source come right after the driver'
 Assert-That (($rr | ForEach-Object { $_.Included }) -join ',' -eq 'Yes,Yes,No,No,,Yes,No') 'Included'
 Assert-That (($rr | ForEach-Object { $_.Source }) -join ',' -eq 'Support page,DCU and support page,,,,DCU,') 'Source'
+$hwRow = [pscustomobject]@{ HardwareId = 'PCI\VEN_8086&DEV_51E0'; Source = 'Package'; Release_Id = 'M6WYJ'; Inf = 'heci.inf'; Inf_Version = '2603.9.4.0'; Inf_Date = '01/13/2026'; InPackage = 'Yes' }
+$hr = @(ConvertTo-DATDellReportRow -Rows @($hwRow))
+Assert-That ((($hr[0].PSObject.Properties.Name) -join ',') -eq 'HardwareId,Source,Release_Id,Inf,Inf_Version,Inf_Date,InPackage' -and $hr[0].Source -eq 'Package') 'a hardware ID row keeps its own columns and Source'
 
 Write-Host 'An incomplete build is never taken as current (Latitude 5430, December 2026)'
 $fp = '069ae6d2'

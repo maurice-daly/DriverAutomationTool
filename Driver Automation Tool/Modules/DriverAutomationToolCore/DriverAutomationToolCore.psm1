@@ -15674,10 +15674,12 @@ function ConvertTo-DATDellReportRow {
     .SYNOPSIS
         Puts what the package got first in a row of the driver source report: Included (Yes, No,
         or empty for the driver pack's own row) and Source (DCU, Support page, or both when they
-        are the same release), right after Category and Driver.
+        are the same release), right after Category and Driver. A row without Result, such as a
+        row of the hardware ID report, has its own Source and is passed on as it is.
     #>
     param ([object[]]$Rows = @())
     foreach ($r in $Rows) {
+        if ($r.PSObject.Properties.Name -notcontains 'Result') { $r; continue }
         $res = "$($r.Result)"
         $included, $source = switch -Wildcard ($res) {
             'Same release'               { 'Yes', 'DCU and support page' }
