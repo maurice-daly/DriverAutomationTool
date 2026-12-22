@@ -126,6 +126,14 @@ that neither source links to, and whether the package covers the devices of thos
 6. **Package.** Extraction, the INF check and the WIM are Driver Automation Tool's existing Latest
    Drivers pipeline, unchanged.
 
+A model whose driver set is unchanged since its last build is skipped, as before. A build that was
+incomplete (a component staged no drivers) no longer counts: its fingerprint covers only the
+components that worked, and its package is usually not published. On a Latitude 5430 the build
+that failed on the zipped Customer Kit Tool had the same 24 components as the next one, which
+left the kit out, and every later run kept the old package. The fix is in the upstream check, so
+it covers every Dell Latest Drivers build; Lenovo's Latest Drivers have the same check and are not
+changed here.
+
 ### Which product is the model
 
 Dell's support site knows a model by its product code, not by its SystemID, and one model name can
@@ -387,7 +395,7 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, and one line that keeps DCU's `vendorVersion`, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |

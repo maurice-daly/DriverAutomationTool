@@ -15258,7 +15258,7 @@ function Merge-DATDellSupportPageComponent {
         the candidate lists the component's release ID among its older versions (Dell's
         OtherVersions and Predecessor: this follows Dell's renames, such as Intel AI Boost to
         Intel NPU Driver), or when the file names match before the release ID. The newer of the
-        two is used (Compare-DATDellRelease: the release date first); a release the page lists
+        two is used (Compare-DATDellRelease: the version number first); a release the page lists
         as older is always the older one. A DCU component the page does not list is kept, so
         nothing the catalog has is lost.
         DriverPack (optional) is the content of the model's driver pack from DriverPackCatalog
