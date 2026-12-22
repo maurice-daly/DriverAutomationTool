@@ -422,9 +422,6 @@ Windows 11 workstation with the Configuration Manager console, with the build ty
 Manager* and the support page on. The package was created and distributed in 16 minutes, and the
 two screenshots above are from that build.
 
-The machine could not reach the CVE sources (CISA KEV and NVD), so the CVE check had nothing to
-compare with. That check never stops a build, and it does not depend on this change.
-
 ### BIOS
 
 BIOS packages do not use the support page: they come from Driver Automation Tool's own BIOS
