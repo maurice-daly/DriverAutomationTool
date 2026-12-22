@@ -203,12 +203,13 @@ this order:
 
 When two releases are the same driver, the newer one is used:
 
-- **The vendor's version number decides** (`2613.9.28.0`), when both releases have one with the
-  same number of parts. It grows with every release of a driver, while Dell's release date can be
-  wrong, for example when Dell publishes an old driver again.
-- Only when the version numbers cannot be compared (missing, or a different number of parts) or
-  are the same does the release date decide. Dell's revision (`A28`) comes last, as Dell starts it
-  over when it renames a driver.
+- **The vendor's version number decides** (`2613.9.28.0`), when both releases have one. It grows
+  with every release of a driver, while Dell's release date can be wrong, for example when Dell
+  publishes an old driver again. Each part is compared as a number (`23.30.13.17` is newer than
+  `23.30.2`), and a missing part counts as 0, as Dell writes one release of a driver `1.0.41.0`
+  and the next `1.0.50`.
+- Only when one release has no version number, or both have the same, does the release date
+  decide. Dell's revision (`A28`) comes last, as Dell starts it over when it renames a driver.
 - When the release dates point the other way than the version numbers, the report says so.
 
 A driver only on the support page is added, and a driver only in DCU is kept, so nothing the
@@ -308,6 +309,31 @@ faults before were all older releases that came along next to the newest: rename
 had in an older release, and older releases the support page lists next to the newer one. No driver
 was missing before or now; the packages are smaller because the older duplicates are gone. The cases
 behind the faults are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`.
+
+### Version formats, on six models
+
+On 22 December 2026 the DCU catalog and the support page were read for the Latitude 5430, Latitude
+7440, Precision 3680, XPS 13 9340 and Dell Pro 14 Plus PB14250 (the OptiPlex 7010 has no DCU model
+catalog under that name), and every two releases that could be compared were compared.
+
+- **Formats.** Most drivers have four parts (`31.0.101.4032`). Some have three, in DCU and on the
+  page: Intel Wi-Fi `35.23.836`, AMD Radeon Pro `23.30.2`, Intel PPM `16.0.0`, Cirrus audio
+  `1.2.49`. One starts with a year: Realtek Wi-Fi `2024.10.145.0`. Two parts occur only on files
+  that are not drivers (the Dell Command | Deploy driver packs, the Customer Kit Tool).
+- **The same driver in two lengths.** Windows Studio Effects went from `1.0.41.0` to `1.0.50`, Intel
+  Wi-Fi from `36.25.3250` to `40.26.403.22335` and AMD from `23.30.2` to `23.30.13.17`. In 32 such
+  pairs the version number padded with zeros and the release date gave the same answer every time.
+- **Version against date.** In 48 pairs the release dates pointed the other way than the version
+  numbers. In 35 Dell's revision agreed with the version number, for example Intel Bluetooth
+  `23.160.0.9` A49 against `23.150.0.3` A48, whose date is later, on the Dell Pro 14 Plus. In 5 the
+  revision was the same. The other 8 are not one driver: DCU's grouping puts the Dell Wireless
+  5826e (`1.0.x`) and 5934e (`0.1.0.x`) together, and the support page lists them as two drivers,
+  which the merge keeps.
+- **In the merge** every DCU driver was linked to the support page by its release ID or by Dell's
+  list of older versions, so on these models the version number never had to decide between DCU and
+  the page.
+
+These cases are kept as tests.
 
 ### A full build
 

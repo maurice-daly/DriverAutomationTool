@@ -15190,11 +15190,12 @@ function Compare-DATDellRelease {
     .SYNOPSIS
         Which of two releases of one driver is newer.
     .DESCRIPTION
-        The vendor's version number decides (2613.9.28.0), when both releases have one with the
-        same number of parts: it grows with every release of a driver, while Dell's release date
-        can be wrong, for example when Dell publishes an old driver again. The release date
-        decides only when the version numbers cannot be compared or are the same, and Dell's
-        revision (A28) comes last, as Dell starts it over when it renames a driver.
+        The vendor's version number decides (2613.9.28.0) when both releases have one: it grows
+        with every release of a driver, while Dell's release date can be wrong, for example when
+        Dell publishes an old driver again. Each part is compared as a number, and a missing part
+        counts as 0 (Dell writes one release 1.0.41.0 and the next 1.0.50). The release date
+        decides when only one has a version number or they are the same, and Dell's revision
+        (A28) comes last, as Dell starts it over when it renames a driver.
         Returns Result (1: A is newer, -1: B is newer, 0: they cannot be told apart), Basis
         (Version, Date, Revision or None) and VersionDisagrees (the release dates point the other
         way than the version numbers).
@@ -15203,9 +15204,13 @@ function Compare-DATDellRelease {
     $va = ConvertTo-DATDellVersionInfo -Text "$($A.VendorVersion) $($A.Version)"
     $vb = ConvertTo-DATDellVersionInfo -Text "$($B.VendorVersion) $($B.Version)"
     $byVersion = 0
-    if ($va.Numbers.Count -gt 0 -and $va.Numbers.Count -eq $vb.Numbers.Count) {
-        for ($i = 0; $i -lt $va.Numbers.Count -and $byVersion -eq 0; $i++) {
-            $byVersion = [Math]::Sign($va.Numbers[$i] - $vb.Numbers[$i])
+    if ($va.Numbers.Count -gt 0 -and $vb.Numbers.Count -gt 0) {
+        # A missing part counts as 0: Dell writes one driver as 1.0.41.0 and the next as 1.0.50
+        $parts = [Math]::Max($va.Numbers.Count, $vb.Numbers.Count)
+        for ($i = 0; $i -lt $parts -and $byVersion -eq 0; $i++) {
+            $x = if ($i -lt $va.Numbers.Count) { $va.Numbers[$i] } else { 0 }
+            $y = if ($i -lt $vb.Numbers.Count) { $vb.Numbers[$i] } else { 0 }
+            $byVersion = [Math]::Sign($x - $y)
         }
     }
     $byDate = 0
