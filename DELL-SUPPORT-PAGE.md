@@ -403,6 +403,23 @@ for all five: 78FNP, 904JJ and 98DKH have every hardware ID covered, D4RPV lacks
 20 of 289, all of them IDs the newer releases dropped. The report is 50 KB, and the hardware ID
 report has 39,281 rows, 620 of them driver pack IDs that no INF in the package lists.
 
+### Configuration Manager (Latitude 5430)
+
+On 22 December 2026 the Latitude 5430 was built as a *Drivers Pilot* package in a Configuration
+Manager lab, from a workstation that is not the site server. The first build after the Customer
+Kit Tool fix was skipped as unchanged: the incomplete build before it had fingerprinted the same
+24 components (see [How it works](#how-it-works)). With *Force Rebuild of
+Current Version*:
+
+- 24 of 24 components were downloaded and staged their drivers (265 INF files), in 13 minutes.
+- The WIM was 1.79 GB.
+- The package was created, moved to *Driver Packages\Dell* and distributed.
+- The report and the hardware ID report gave the same result for the five driver pack drivers as
+  in the VM.
+
+The machine could not reach the CVE sources (CISA KEV and NVD), so the CVE check had nothing to
+compare with. That check never stops a build, and it does not depend on this change.
+
 ### BIOS
 
 BIOS packages do not use the support page: they come from Driver Automation Tool's own BIOS
@@ -433,6 +450,6 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
-| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model). Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge, with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the version formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's `Included` and `Source` columns. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, and never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
