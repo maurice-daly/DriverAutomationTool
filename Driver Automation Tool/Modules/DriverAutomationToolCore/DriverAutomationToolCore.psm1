@@ -15669,6 +15669,33 @@ function Add-DATDellReportHardwareId {
     return [pscustomobject]@{ Notes = $notes.ToArray(); HardwareIdRows = @($idRows | Sort-Object HardwareId, Source, Release_Id) }
 }
 
+function ConvertTo-DATDellReportRow {
+    <#
+    .SYNOPSIS
+        Puts what the package got first in a row of the driver source report: Included (Yes, No,
+        or empty for the driver pack's own row) and Source (DCU, Support page, or both when they
+        are the same release), right after Category and Driver.
+    #>
+    param ([object[]]$Rows = @())
+    foreach ($r in $Rows) {
+        $res = "$($r.Result)"
+        $included, $source = switch -Wildcard ($res) {
+            'Same release'               { 'Yes', 'DCU and support page' }
+            'Support page newer'         { 'Yes', 'Support page' }
+            'Only on support page*'      { 'Yes', 'Support page' }
+            'DCU newer*'                 { 'Yes', 'DCU' }
+            'Only in DCU*'               { 'Yes', 'DCU' }
+            'Driver pack in*'            { '', '' }
+            default                      { 'No', '' }
+        }
+        $out = [ordered]@{ Category = $r.Category; Driver = $r.Driver; Included = $included; Source = $source }
+        foreach ($prop in $r.PSObject.Properties) {
+            if ($prop.Name -notin 'Category', 'Driver', 'Included', 'Source') { $out[$prop.Name] = $prop.Value }
+        }
+        [pscustomobject]$out
+    }
+}
+
 function Export-DATDellDriverSourceReport {
     <#
     .SYNOPSIS
@@ -15693,7 +15720,7 @@ function Export-DATDellDriverSourceReport {
             $path = Join-Path $dir $name
         }
         # UTF-8 with BOM, so that Excel opens it with the right characters
-        $Rows | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
+        @(ConvertTo-DATDellReportRow -Rows $Rows) | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
         return $path
     } catch {
         Write-DATLogEntry -Value "[Dell Support] Could not write the driver source report: $($_.Exception.Message)" -Severity 2

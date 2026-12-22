@@ -241,6 +241,8 @@ The build log names the file. There is one row per driver:
 | Column | Content |
 |---|---|
 | `Category`, `Driver` | The driver |
+| `Included` | `Yes` when the package has this driver, `No` when it was left out (the row says why). Empty on the driver pack's own row |
+| `Source` | Where the package's driver comes from: `DCU`, `Support page`, or `DCU and support page` when both have the same release |
 | `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
 | `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name`. For a driver that is only in the driver pack, `Hardware ID` when a package component installs on its devices |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate` | What the DCU catalog had |

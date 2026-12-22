@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -215,6 +215,20 @@ $sel = Select-DATDellLatestComponent -Applicable @(
     [pscustomobject]@{ Category = 'Chipset'; Name = 'Intel Dynamic Tuning Driver'; Signature = 'intel dynamic tuning driver'; Version = 'A09'; VendorVersion = '9.1.10009.1745'; ReleaseSort = [datetime]'2026-07-14'; Identifier = 'T09' }
 )
 Assert-That ($sel.Selected[0].Identifier -eq 'T09' -and @($sel.Notes).Count -eq 0) 'the same version number: the later date is kept, with no note'
+
+Write-Host 'The report says first what the package got'
+$rr = @(ConvertTo-DATDellReportRow -Rows @(
+    [pscustomobject]@{ Category = 'Audio'; Driver = 'Realtek'; Result = 'Support page newer'; Match = 'x'; Note = '' }
+    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Same release'; Match = 'Release ID'; Note = '' }
+    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Older release on support page - left out'; Match = ''; Note = '' }
+    [pscustomobject]@{ Category = 'chipset'; Driver = 'chipset: DAL.inf'; Result = 'Only in driver pack - not in package'; Match = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Driver pack'; Driver = 'RRD1V'; Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Video'; Driver = 'Intel'; Result = 'DCU newer - DCU kept'; Match = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Modem'; Driver = 'Kit'; Result = 'Not a Dell Update Package - left out'; Match = ''; Note = '' }
+))
+Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Source,Result,*') 'Included and Source come right after the driver'
+Assert-That (($rr | ForEach-Object { $_.Included }) -join ',' -eq 'Yes,Yes,No,No,,Yes,No') 'Included'
+Assert-That (($rr | ForEach-Object { $_.Source }) -join ',' -eq 'Support page,DCU and support page,,,,DCU,') 'Source'
 
 Write-Host 'An incomplete build is never taken as current (Latitude 5430, December 2026)'
 $fp = '069ae6d2'
