@@ -240,6 +240,10 @@ Filter it on a hardware ID from Device Manager to see which INF in the driver pa
 package installs on it. They are kept out of the first report because one driver can list
 thousands (the DisplayLink dock driver lists over 4,000), and a spreadsheet cell holds 32,767
 characters; a `NotInPackage_HardwareIds` list longer than that is cut and says so.
+
+![The hardware ID report for Latitude 5430, filtered](Content/Screenshots/DellSupportPageHardwareIds.png)
+
+The hardware ID report for the Latitude 5430, filtered on four IDs: the Intel HID Event Filter and the Intel Management Engine (`DEV_51E0`) are in both the driver pack and the package, in newer releases in the package, while `DEV_D270` and the display audio `DEV_2819` are only in older driver pack releases.
 | `Note` | Renames, a changed version numbering, and successors Dell names but does not list for the model |
 
 The first row is the driver pack itself (release ID, version and date). The pack is downloaded and
@@ -264,7 +268,9 @@ older releases of drivers in the package that Dell does not link: `chipset\853YK
 an older Intel Dynamic Tuning) and `input\KVVGF` (`HidEventFilter.inf` 2.2.2.1; the package has the
 Intel HID Event Filter 2.2.2.18).
 
-![The report for Latitude 5440](Content/Screenshots/DellSupportPageReport.png)
+![The report for Latitude 5430](Content/Screenshots/DellSupportPageReport.png)
+
+The report for the Latitude 5430 (its left part). The five *Only in driver pack* rows are matched to the package components that cover their hardware IDs, for example 78FNP to 92FH5. On the *Older release on support page* rows, `InPackage_Id` is the newer release the package got instead.
 
 ## Tested
 
