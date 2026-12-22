@@ -63,6 +63,38 @@ Headless and scheduled builds read the same value.
 
 ## How it works
 
+```mermaid
+flowchart TD
+    A["Latest Drivers build of a Dell model"] --> B["DCU catalog: the newest DRVR component<br/>for each driver, for the model's SystemIDs"]
+    B --> C{"Dell: latest versions from<br/>Dell's support page?"}
+    C -- "off" --> P
+    C -- "on" --> D["Edge reads Dell's support site: the product<br/>that is the model (by SystemIDs) and its driver list"]
+    D --> E["Keep DRVR and UTIL, not Deploy packs (SM)"]
+    E --> F{"A Dell Update Package (.exe)?"}
+    F -- "no" --> X1["Left out: Not a Dell Update Package"]
+    F -- "yes" --> G{"Listed as an older release<br/>of another entry on the page?"}
+    G -- "yes" --> X2["Left out: Older release on support page"]
+    G -- "no" --> H{"The same driver as a DCU component?<br/>release ID, Dell's older versions, file name"}
+    H -- "yes" --> I["The newer of the two, by release date"]
+    H -- "no" --> J["Only on the support page: added"]
+    B -. "not on the page" .-> K["Only in DCU: kept"]
+    I --> P
+    J --> P
+    K --> P
+    P["Download from downloads.dell.com, check SHA256<br/>(or Dell's signature), extract, check INF files"] --> W["WIM / ConfigMgr / Intune package"]
+    D -.-> R
+    R["Driver pack from DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU, support page, driver pack<br/>and the package, one row per driver"]
+    I -.-> S
+    J -.-> S
+    K -.-> S
+    X1 -.-> S
+    X2 -.-> S
+```
+
+Each driver ends up in the package once, in its newest release. The driver pack never changes
+what is packaged; it is read only so that the report can show what the pack has, and what it has
+that neither source links to.
+
 1. **DCU runs as before.** The model is matched on its SystemID, and the newest driver of each kind
    is selected from the DCU catalog.
 2. **The support page is read.** Edge opens Dell's support site, and the model name (for example
@@ -272,6 +304,34 @@ and the existing package was kept. With the change the same build, headless in a
 VM, left the kit out as *Not a Dell Update Package - left out*, staged 24 of 24 components (265 INF
 files) and gave a 1.73 GB WIM, version 22122026, in 14 minutes. Both test files pass in Windows
 PowerShell 5.1 and PowerShell 7.
+
+### Drivers only in the driver pack (Latitude 5430)
+
+The report for the Latitude 5430 listed five drivers that are in its driver pack (RRD1V, A13) but
+that neither the support page nor DCU links to: D4RPV (Intel Management Engine), 78FNP (Intel HID
+Event Filter), 904JJ (Intel Ethernet), 98DKH (ControlVault and NFC) and 051CR (Intel graphics).
+On 22 December 2026 the pack was downloaded (MD5 and Dell's signature checked) and every INF in
+those five was compared with the package, hardware ID by hardware ID, as Windows chooses a driver
+by its hardware ID:
+
+| Pack driver | Result |
+|---|---|
+| 78FNP `HidEventFilter.inf` 2.2.2.9 | All 12 hardware IDs in the package's 2.2.2.18 (92FH5) |
+| 904JJ `e1d.inf` 12.19.2.56, `e1dn.inf` 20.0.1.46 | All 144 in the package's 12.19.2.69 and 20.0.3.35 (140X5) |
+| 98DKH `cvusbdrv.inf` 5.14.14.6, `bcmnfcusb.inf` 5.14.1.1 | All 19 in the package's 5.15.19.20 and 5.15.15.3 (M32RD) |
+| D4RPV, Intel ME 2433/2435 | Every INF is in the package in a newer release (M6WYJ, 2603/2613). Not covered: one PCI ID (`DEV_D270`) that the newer `heci.inf` no longer lists, and software components (`SWC\…`) of the older release, among them `DAL.inf` |
+| 051CR, Intel graphics 31.0.101.4953 | Every INF that has a newer release is in the package (T4V0G, 32.0.101.7092). Not covered: PCI IDs `DEV_4F90`–`4F92` and `DEV_4FA0`–`4FA4` and display audio `DEV_2819`, which the newer release no longer lists |
+
+So all five are older releases of drivers the package has. The hardware IDs the newer releases
+dropped are, as far as known, not in a Latitude 5430, but that is not confirmed on a real
+machine. The check for that is the one under [Limits](#limits): a list of the hardware IDs on a
+reference machine that no INF in the package covers.
+
+### ConfigMgr
+
+The import of the package into Configuration Manager is not tested. This change does not touch
+it: it only decides which drivers go into the package, and the packaging and import are Driver
+Automation Tool's own code.
 
 ### BIOS
 
