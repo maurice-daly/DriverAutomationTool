@@ -195,11 +195,13 @@ this order:
 
 When two releases are the same driver, the newer one is used:
 
-- **The release date decides.**
-- Only when the dates are the same or missing do the version numbers decide, and only when both
-  have the same number of parts. Dell's revision (`A28`) comes last.
-- When the version numbers point the other way than the date, the report says that the numbering
-  changed.
+- **The vendor's version number decides** (`2613.9.28.0`), when both releases have one with the
+  same number of parts. It grows with every release of a driver, while Dell's release date can be
+  wrong, for example when Dell publishes an old driver again.
+- Only when the version numbers cannot be compared (missing, or a different number of parts) or
+  are the same does the release date decide. Dell's revision (`A28`) comes last, as Dell starts it
+  over when it renames a driver.
+- When the release dates point the other way than the version numbers, the report says so.
 
 A driver only on the support page is added, and a driver only in DCU is kept, so nothing the
 catalog has is lost.

@@ -15190,13 +15190,14 @@ function Compare-DATDellRelease {
     .SYNOPSIS
         Which of two releases of one driver is newer.
     .DESCRIPTION
-        The release date decides. Dell renames drivers and vendors change how they number their
-        versions (Intel's graphics went from 31.0.101 to 32.0.101, the Intel NPU driver was called
-        AI Boost), so the version numbers decide only when the dates are the same or missing, and
-        only when both have the same number of parts. Dell's revision (A28) comes last.
+        The vendor's version number decides (2613.9.28.0), when both releases have one with the
+        same number of parts: it grows with every release of a driver, while Dell's release date
+        can be wrong, for example when Dell publishes an old driver again. The release date
+        decides only when the version numbers cannot be compared or are the same, and Dell's
+        revision (A28) comes last, as Dell starts it over when it renames a driver.
         Returns Result (1: A is newer, -1: B is newer, 0: they cannot be told apart), Basis
-        (Date, Version, Revision or None) and VersionDisagrees (the version numbers point the
-        other way than the date, which is how a changed numbering shows).
+        (Version, Date, Revision or None) and VersionDisagrees (the release dates point the other
+        way than the version numbers).
     #>
     param ($A, $B)
     $va = ConvertTo-DATDellVersionInfo -Text "$($A.VendorVersion) $($A.Version)"
@@ -15211,10 +15212,10 @@ function Compare-DATDellRelease {
     $da = if ($A.ReleaseSort -is [datetime]) { $A.ReleaseSort.Date } else { [datetime]::MinValue }
     $db = if ($B.ReleaseSort -is [datetime]) { $B.ReleaseSort.Date } else { [datetime]::MinValue }
     if ($da -ne [datetime]::MinValue -and $db -ne [datetime]::MinValue) { $byDate = [Math]::Sign(($da - $db).Ticks) }
-    if ($byDate -ne 0) {
-        return [pscustomobject]@{ Result = $byDate; Basis = 'Date'; VersionDisagrees = ($byVersion -ne 0 -and $byVersion -ne $byDate) }
+    if ($byVersion -ne 0) {
+        return [pscustomobject]@{ Result = $byVersion; Basis = 'Version'; VersionDisagrees = ($byDate -ne 0 -and $byDate -ne $byVersion) }
     }
-    if ($byVersion -ne 0) { return [pscustomobject]@{ Result = $byVersion; Basis = 'Version'; VersionDisagrees = $false } }
+    if ($byDate -ne 0) { return [pscustomobject]@{ Result = $byDate; Basis = 'Date'; VersionDisagrees = $false } }
     if ($va.Revision -ge 0 -and $vb.Revision -ge 0 -and $va.Revision -ne $vb.Revision) {
         return [pscustomobject]@{ Result = [Math]::Sign($va.Revision - $vb.Revision); Basis = 'Revision'; VersionDisagrees = $false }
     }
@@ -15408,7 +15409,7 @@ function Merge-DATDellSupportPageComponent {
             if ($l.Match -eq "Dell's older versions" -and $l.Compare.Result -lt 0) {
                 $noteParts.Add("DCU's release date is later, but Dell lists $($l.Dcu.Identifier) as an older version")
             }
-            if ($l.Compare.VersionDisagrees) { $noteParts.Add("Version numbering changed ($($l.Dcu.VendorVersion) $($l.Dcu.Version) / $($s.Version)): the release date decided") }
+            if ($l.Compare.VersionDisagrees) { $noteParts.Add("The release dates point the other way than the version numbers ($($l.Dcu.VendorVersion) $($l.Dcu.Version), $($l.Dcu.ReleaseDate) / $($s.Version), $($s.ReleaseDate)): the version number decided") }
         }
         if ($s.Successor) { $noteParts.Add("Dell names $($s.Successor) as its successor, which the support page does not list for this model") }
         $pack = & $packFor (@($s.Identifier) + @($s.OlderIds) + @($dcu | ForEach-Object { & $dcuReleases $_ }))

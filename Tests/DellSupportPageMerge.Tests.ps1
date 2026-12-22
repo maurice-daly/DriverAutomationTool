@@ -49,15 +49,23 @@ Assert-That ((Get-InPackage $m) -eq 'KVWVW') 'the older listing is left out'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).SupportPage_Id -eq 'FXX89') 'the report shows the left-out release'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).Note -like 'Not packaged: the package has the newer release KVWVW instead*') 'and says that InPackage is the newer release, not this one'
 
-Write-Host 'Changed version numbering: the release date decides'
-$a = [pscustomobject]@{ Version = '31.0.101.5382, A03'; VendorVersion = '31.0.101.5382'; ReleaseSort = [datetime]'2026-11-01' }
-$b = [pscustomobject]@{ Version = '32.0.101.4000, A19'; VendorVersion = '32.0.101.4000'; ReleaseSort = [datetime]'2026-04-01' }
+Write-Host 'The version number decides before the release date'
+# An old driver published again by Dell gets a later date than the newer release
+$a = [pscustomobject]@{ Version = '1.1.25.0, A02'; VendorVersion = '1.1.25.0'; ReleaseSort = [datetime]'2026-11-01' }
+$b = [pscustomobject]@{ Version = '1.1.56.0, A04'; VendorVersion = '1.1.56.0'; ReleaseSort = [datetime]'2026-06-15' }
 $c = Compare-DATDellRelease -A $a -B $b
-Assert-That ($c.Result -eq 1 -and $c.Basis -eq 'Date') 'the later date wins over the higher version'
+Assert-That ($c.Result -eq -1 -and $c.Basis -eq 'Version') 'the higher version wins over the later date'
 Assert-That $c.VersionDisagrees 'the disagreement is reported'
+$a1 = [pscustomobject]@{ Version = '2613.9.28.0, A16'; VendorVersion = '2613.9.28.0'; ReleaseSort = [datetime]'2026-07-08' }
+$b1 = [pscustomobject]@{ Version = '2603.9.4.0, A17'; VendorVersion = '2603.9.4.0'; ReleaseSort = [datetime]'2026-07-08' }
+Assert-That ((Compare-DATDellRelease -A $a1 -B $b1).Result -eq 1) 'the version number decides before Dell''s revision'
 $a2 = [pscustomobject]@{ Version = 'A23'; VendorVersion = '6001.15.161.201'; ReleaseSort = [datetime]'2026-02-13' }
 $b2 = [pscustomobject]@{ Version = '6001.15.157.0, A09'; VendorVersion = '6001.15.157.0'; ReleaseSort = [datetime]'2026-02-13' }
-Assert-That ((Compare-DATDellRelease -A $a2 -B $b2).Basis -eq 'Version') 'the same date: the version numbers decide'
+Assert-That ((Compare-DATDellRelease -A $a2 -B $b2).Basis -eq 'Version') 'the version numbers decide on the same date too'
+$a4 = [pscustomobject]@{ Version = '10.1.2.3, A05'; VendorVersion = '10.1.2.3'; ReleaseSort = [datetime]'2026-09-01' }
+$b4 = [pscustomobject]@{ Version = '10.1.2, A07'; VendorVersion = '10.1.2'; ReleaseSort = [datetime]'2026-03-01' }
+$c4 = Compare-DATDellRelease -A $a4 -B $b4
+Assert-That ($c4.Result -eq 1 -and $c4.Basis -eq 'Date') 'version numbers with a different number of parts: the release date decides'
 $a3 = [pscustomobject]@{ Version = 'A05'; VendorVersion = ''; ReleaseSort = [datetime]::MinValue }
 $b3 = [pscustomobject]@{ Version = 'A04'; VendorVersion = ''; ReleaseSort = [datetime]::MinValue }
 Assert-That ((Compare-DATDellRelease -A $a3 -B $b3).Result -eq 1) 'no dates or numbers: Dell''s revision decides'
