@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -107,6 +107,54 @@ $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
     New-Page 'D6RT2' 'Intel PPM Provisioning Package' '8.0.0, A00' '2026-04-01T00:00:00' 'Intel-PPM-Provisioning-Package_D6RT2_WIN64_8.0.0_A00_04.exe'
 )
 Assert-That ((Get-InPackage $m) -eq 'D6RT2') 'an .exe only on the support page is still added, in any letter case'
+
+Write-Host 'Hardware IDs from an INF, as Windows reads it'
+$infDir = Join-Path ([IO.Path]::GetTempPath()) ("DATInf-" + [guid]::NewGuid().ToString('N'))
+New-Item -Path $infDir -ItemType Directory -Force | Out-Null
+$inf = Join-Path $infDir 'heci.inf'
+@'
+[Version]
+Signature = "$WINDOWS NT$"
+DriverVer = 01/13/2026,2603.9.4.0 ; the release
+
+[Manufacturer]
+%Intel% = Intel, NTamd64.10.0...16299, NTarm64
+
+[Intel.NTamd64.10.0...16299]
+%HECI_DESC% = HECI_Inst, PCI\VEN_8086&DEV_51E0
+%HECI_DESC% = HECI_Inst, PCI\VEN_8086&DEV_7E70, PCI\CC_078000
+"Software ; component" = SWC_Inst, %DAL_ID%
+
+[Intel.NTarm64]
+%HECI_DESC% = HECI_Inst, PCI\VEN_8086&DEV_ARM1
+
+[Strings]
+Intel = "Intel"
+HECI_DESC = "Intel(R) Management Engine Interface"
+DAL_ID = "SWC\3C4852D6-D47B-4F46-B05E-B5EDC1AA440E"
+'@ | Set-Content -LiteralPath $inf -Encoding Unicode
+$i = Get-DATInfHardwareId -Path $inf
+Assert-That ($i.Version -eq '2603.9.4.0' -and $i.Date -eq '01/13/2026') 'the version and date are read'
+Assert-That (($i.HardwareIds -join ',') -eq 'PCI\CC_078000,PCI\VEN_8086&DEV_51E0,PCI\VEN_8086&DEV_7E70,SWC\3C4852D6-D47B-4F46-B05E-B5EDC1AA440E') 'the x64 IDs, compatible IDs and expanded %strings%, not the arm64 section'
+
+Write-Host 'Hardware IDs in the report'
+$old = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2433.6.3.0'; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_51E0', 'PCI\VEN_8086&DEV_D270') }
+$new = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2603.9.4.0'; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_51E0', 'PCI\VEN_8086&DEV_7E70') }
+$hid = [pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.9'; Date = ''; HardwareIds = @('ACPI\INTC1070') }
+$rows = @(
+    [pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Intel ME'; DriverPack_Id = ''; InPackage_File = 'ME_M6WYJ.EXE'; Note = '' }
+    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: heci.inf'; DriverPack_Id = 'D4RPV'; InPackage_File = ''; Note = '' }
+    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'input: HidEventFilter.inf'; DriverPack_Id = '78FNP'; InPackage_File = ''; Note = '' }
+)
+$notes = Add-DATDellReportHardwareId -Rows $rows `
+    -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($old) }, [pscustomobject]@{ Identifier = '78FNP'; Infs = @($hid) }) `
+    -Components @([pscustomobject]@{ FileName = 'ME_M6WYJ.EXE'; Infs = @($new) }, [pscustomobject]@{ FileName = 'HID_92FH5.EXE'; Infs = @([pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.18'; HardwareIds = @('ACPI\INTC1070') }) })
+Assert-That ($rows[0].InPackage_Inf -eq 'heci.inf 2603.9.4.0' -and $rows[0].InPackage_HardwareIds -like '*DEV_7E70*') 'a packaged driver shows its INF and hardware IDs'
+Assert-That ($rows[1].DriverPack_Inf -eq 'heci.inf 2433.6.3.0' -and $rows[1].NotInPackage_HardwareIds -eq 'PCI\VEN_8086&DEV_D270') 'a pack driver shows the IDs no INF in the package covers'
+Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
+Assert-That ($rows[2].NotInPackage_HardwareIds -eq '' -and $rows[2].Note -like 'All 1 hardware IDs are covered*') 'a pack driver whose devices the package covers is an older release'
+Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['NotInPackage_HardwareIds'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
+Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host 'Which product on the support site is the model'
 function New-Dl($Id, $Type = 'DRVR', [string[]]$Older = @()) { [pscustomobject]@{ DriverId = $Id; Type = $Type; OtherVersions = $Older; Predecessor = '' } }

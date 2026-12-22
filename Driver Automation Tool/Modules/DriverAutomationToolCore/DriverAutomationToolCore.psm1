@@ -15143,6 +15143,8 @@ function Get-DATDellDriverPackContent {
                 Name        = "$($dir.Parent.Name): $((@($infNames | Select-Object -First 3)) -join ', ')$(if ($infNames.Count -gt 3) { ', ...' })"
                 Version     = if ($best) { "$($best.VerText) (INF $($best.Date))" } else { '' }
                 ReleaseDate = if ($best) { $best.Date } else { '' }
+                # Read now, as the extracted pack is removed below: the report compares them with the package
+                Infs        = @(Get-ChildItem -Path $dir.FullName -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName })
             }
         }
         $drivers = @($drivers)
@@ -15465,6 +15467,130 @@ function Merge-DATDellSupportPageComponent {
 }
 
 
+function Get-DATInfHardwareId {
+    <#
+    .SYNOPSIS
+        The x64 hardware IDs an INF file installs on, with its name, version and date.
+    .DESCRIPTION
+        Follows the INF as Windows reads it: [Manufacturer] names the models sections, each with
+        its target decorations (NTamd64.10.0...), and every line of a models section is
+        description = install section, hardware ID, compatible IDs. Sections for other
+        architectures (NTx86, NTarm64) are skipped, and %strings% are expanded from [Strings].
+        Windows chooses a driver for a device by these IDs, so they say whether one driver covers
+        the devices of another.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Path)
+
+    $sections = @{}
+    $current = $null
+    foreach ($raw in @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+        # A comment starts at a ; outside quotes
+        $line = $raw; $inQuote = $false
+        for ($i = 0; $i -lt $line.Length; $i++) {
+            if ($line[$i] -eq '"') { $inQuote = -not $inQuote }
+            elseif ($line[$i] -eq ';' -and -not $inQuote) { $line = $line.Substring(0, $i); break }
+        }
+        $line = $line.Trim()
+        if (-not $line) { continue }
+        if ($line -match '^\[(.+)\]$') {
+            $current = $Matches[1].Trim().ToLowerInvariant()
+            if (-not $sections.ContainsKey($current)) { $sections[$current] = [System.Collections.Generic.List[string]]::new() }
+            continue
+        }
+        if ($null -ne $current) { $sections[$current].Add($line) }
+    }
+    $strings = @{}
+    foreach ($name in @($sections.Keys | Where-Object { $_ -eq 'strings' -or $_ -like 'strings.*' } | Sort-Object { $_ -ne 'strings' })) {
+        foreach ($l in $sections[$name]) {
+            if ($l -match '^([^=]+?)\s*=\s*(.*)$') {
+                $key = $Matches[1].Trim().Trim('"').ToLowerInvariant()
+                if (-not $strings.ContainsKey($key)) { $strings[$key] = $Matches[2].Trim().Trim('"') }
+            }
+        }
+    }
+    $expand = {
+        param([string]$s)
+        [regex]::Replace($s, '%([^%]+)%', { param($m) $k = $m.Groups[1].Value.ToLowerInvariant(); if ($strings.ContainsKey($k)) { $strings[$k] } else { $m.Value } }).Trim().Trim('"')
+    }
+    $version = ''; $date = ''
+    foreach ($l in @($sections['version'])) {
+        if ($l -match '^DriverVer\s*=\s*(.+)$') {
+            $parts = @((& $expand $Matches[1]) -split ',' | ForEach-Object { $_.Trim() })
+            $date = $parts[0]; if ($parts.Count -gt 1) { $version = $parts[1] }
+        }
+    }
+    $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($l in @($sections['manufacturer'])) {
+        if ($l -notmatch '=(.+)$') { continue }
+        $parts = @($Matches[1] -split ',' | ForEach-Object { (& $expand $_) } | Where-Object { $_ })
+        if ($parts.Count -eq 0) { continue }
+        $models = @($parts[0])
+        foreach ($decoration in @($parts | Select-Object -Skip 1)) {
+            if ($decoration -match '^NT(amd64)?(\.|$)' -and $decoration -notmatch '^NT(x86|arm|arm64|ia64)') { $models += "$($parts[0]).$decoration" }
+        }
+        foreach ($m in $models) {
+            foreach ($ml in @($sections[$m.ToLowerInvariant()])) {
+                if ($ml -notmatch '=(.+)$') { continue }
+                foreach ($id in @($Matches[1] -split ',' | Select-Object -Skip 1)) {
+                    $id = & $expand $id
+                    if ($id) { [void]$ids.Add($id.ToUpperInvariant()) }
+                }
+            }
+        }
+    }
+    [pscustomobject]@{ Inf = [IO.Path]::GetFileName($Path); Version = $version; Date = $date; HardwareIds = @($ids | Sort-Object) }
+}
+
+function Add-DATDellReportHardwareId {
+    <#
+    .SYNOPSIS
+        Adds the hardware IDs to the driver source report once the package is extracted, and says
+        which IDs of a driver pack driver no INF in the package covers.
+    .DESCRIPTION
+        Every row gets DriverPack_Inf and DriverPack_HardwareIds (the INF files and x64 hardware IDs
+        of the driver pack's release of the driver), InPackage_Inf and InPackage_HardwareIds (the
+        same for what the package got), and NotInPackage_HardwareIds: the driver pack IDs that no
+        INF in the whole package lists. A driver that is only in the driver pack is then either an
+        older release whose devices the package covers, or a driver for devices the package lacks.
+        Components holds the package's extracted components: FileName and Infs
+        (Get-DATInfHardwareId). Returns the log notes.
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$Rows = @(),
+        [object[]]$DriverPack = @(),
+        [object[]]$Components = @()
+    )
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $inPackage = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($c in $Components) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { [void]$inPackage.Add($h) } } }
+    $describe = { param($infs) (@($infs | ForEach-Object { "$($_.Inf) $($_.Version)".Trim() } | Select-Object -Unique) -join '; ') }
+    $idsOf = { param($infs) @($infs | ForEach-Object { $_.HardwareIds } | Where-Object { $_ } | Sort-Object -Unique) }
+    $split = { param($text) @("$text" -split ' / ' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    foreach ($row in $Rows) {
+        $packInfs = @(foreach ($id in (& $split $row.DriverPack_Id)) { $DriverPack | Where-Object { "$($_.Identifier)" -ieq $id } | ForEach-Object { $_.Infs } })
+        $pkgInfs = @(foreach ($f in (& $split $row.InPackage_File)) { $Components | Where-Object { "$($_.FileName)" -ieq $f } | ForEach-Object { $_.Infs } })
+        $packIds = & $idsOf $packInfs
+        $missing = @($packIds | Where-Object { -not $inPackage.Contains($_) })
+        $row | Add-Member -NotePropertyName DriverPack_Inf -NotePropertyValue (& $describe $packInfs) -Force
+        $row | Add-Member -NotePropertyName DriverPack_HardwareIds -NotePropertyValue ($packIds -join ' ') -Force
+        $row | Add-Member -NotePropertyName InPackage_Inf -NotePropertyValue (& $describe $pkgInfs) -Force
+        $row | Add-Member -NotePropertyName InPackage_HardwareIds -NotePropertyValue ((& $idsOf $pkgInfs) -join ' ') -Force
+        $row | Add-Member -NotePropertyName NotInPackage_HardwareIds -NotePropertyValue ($missing -join ' ') -Force
+        if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
+            if ($missing.Count -eq 0) {
+                $row.Note = "All $($packIds.Count) hardware IDs are covered by the package: an older release of a driver it has"
+                $notes.Add("Driver pack: $($row.DriverPack_Id): all $($packIds.Count) hardware IDs are covered by the package")
+            } else {
+                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (NotInPackage_HardwareIds): check whether a device needs this driver"
+                $notes.Add("[Warning] Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package: $((@($missing | Select-Object -First 8)) -join ', ')$(if ($missing.Count -gt 8) { ', ...' })")
+            }
+        }
+    }
+    return $notes.ToArray()
+}
+
 function Export-DATDellDriverSourceReport {
     <#
     .SYNOPSIS
@@ -15475,13 +15601,19 @@ function Export-DATDellDriverSourceReport {
     param (
         [object[]]$Rows = @(),
         [Parameter(Mandatory)][string]$Model,
-        [string]$WindowsVersion
+        [string]$WindowsVersion,
+        # Rewrites this report, once the hardware IDs are added after the extraction
+        [string]$Path
     )
     try {
-        $dir = Join-Path $global:LogDirectory 'DellDriverSources'
-        if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
-        $name = "{0}_{1}_{2}.csv" -f (ConvertTo-DATSafePathSegment -Segment $Model), ($WindowsVersion -replace '\s', ''), (Get-Date -Format 'yyyyMMdd-HHmmss')
-        $path = Join-Path $dir $name
+        if ($Path) {
+            $path = $Path
+        } else {
+            $dir = Join-Path $global:LogDirectory 'DellDriverSources'
+            if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+            $name = "{0}_{1}_{2}.csv" -f (ConvertTo-DATSafePathSegment -Segment $Model), ($WindowsVersion -replace '\s', ''), (Get-Date -Format 'yyyyMMdd-HHmmss')
+            $path = Join-Path $dir $name
+        }
         # UTF-8 with BOM, so that Excel opens it with the right characters
         $Rows | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
         return $path
@@ -15772,6 +15904,7 @@ function Invoke-DATDellLatestDriverPackage {
 
     # Dell's support page decides the driver versions when the Dell source is 'SupportPage': the DCU
     # catalog lags it and lacks drivers it lists (#940). DCU components the page does not list are kept.
+    $merge = $null; $reportPath = $null; $packContent = $null
     if ((Get-DATDellLatestDriverSource) -eq 'SupportPage') {
         if ($Architecture -ne 'x64') { throw "Dell's support page lists x64 drivers only, and this build is $Architecture" }
         # The release IDs DCU has for the model's SystemIDs, BIOS included: they tell which product on
@@ -15974,6 +16107,23 @@ function Invoke-DATDellLatestDriverPackage {
     Write-DATLogEntry -Value "[Dell] Extraction complete: $stagedFiles driver files staged from $($dellComponents.Count) of $total component(s)" -Severity 1
     if ($stagedFiles -eq 0) {
         throw "No Dell driver files were extracted from the DCU catalog for $Model"
+    }
+    # The support page report gets the hardware IDs, now that the package is extracted: which IDs of
+    # a driver in the driver pack no INF in the package covers
+    if ($merge -and $reportPath -and -not $global:DATDriverPackExplorerRun) {
+        try {
+            $reportComponents = @(foreach ($s in $selected) {
+                    $dir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $s.FileName)
+                    if (-not (Test-Path -LiteralPath $dir)) { continue }
+                    [pscustomobject]@{ FileName = $s.FileName; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
+                })
+            $hwNotes = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents
+            foreach ($note in @($hwNotes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity $(if ($note -like '`[Warning`]*') { 2 } else { 1 }) }
+            $null = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion -Path $reportPath
+            Write-DATLogEntry -Value "[Dell] Driver source report updated with hardware IDs: $reportPath" -Severity 1
+        } catch {
+            Write-DATLogEntry -Value "[Dell Support] The hardware IDs could not be added to the report: $($_.Exception.Message)" -Severity 2
+        }
     }
     if ($nonDriverIdentifiers.Count -gt 0) {
         Write-DATLogEntry -Value "[Dell] $($nonDriverIdentifiers.Count) of $total component(s) for $Model are applications rather than drivers and were excluded -- this is expected and does not make the package incomplete." -Severity 1
