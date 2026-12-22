@@ -263,6 +263,16 @@ catalog and the pack were downloaded with curl through Driver Automation Tool's 
 headless build has no catalog loaded, so the catalog was downloaded. Every DUP had a hash, so none
 needed the signature fallback. The package was the same: 27 components and a 6.7 GB WIM.
 
+### A file that is not a Dell Update Package (Latitude 5430)
+
+On 22 December 2026 a build of the Latitude 5430 (SystemIDs 0B04 and 0B05) stopped as incomplete:
+the support page lists the *Dell Wireless 5820e/Intel XMM 7360 Customer Kit Tool* (499RV) as
+`DRVR`, but its file is a zip with a program in it. It matched its SHA256, could not be extracted,
+and the existing package was kept. With the change the same build, headless in a Windows Server 2025
+VM, left the kit out as *Not a Dell Update Package - left out*, staged 24 of 24 components (265 INF
+files) and gave a 1.73 GB WIM, version 22122026, in 14 minutes. Both test files pass in Windows
+PowerShell 5.1 and PowerShell 7.
+
 ### BIOS
 
 BIOS packages do not use the support page: they come from Driver Automation Tool's own BIOS
