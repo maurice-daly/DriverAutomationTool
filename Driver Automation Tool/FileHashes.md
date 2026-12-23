@@ -35,7 +35,7 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| MainApplication.ps1 | `UI/MainApplication.ps1` | 2012.8 | `7C39513B18F309F9C13381DC0734ED8F28C4680DDAD3FC23E4FB089C483435CF` |
+| MainApplication.ps1 | `UI/MainApplication.ps1` | 2014.6 | `DD11B7DD318FC93E323F64E078691C8BF8D9E92C4BA431C438F682EC03E87A88` |
 | ThemeDefinitions.ps1 | `UI/Themes/ThemeDefinitions.ps1` | 9.7 | `B7BC9E63C71CA7C752272D9A77B94522C77C116B12668DBAA7735F6DFCF4840F` |
 
 ## Deployment Scripts
