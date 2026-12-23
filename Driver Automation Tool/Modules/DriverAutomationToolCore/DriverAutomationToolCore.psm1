@@ -15786,13 +15786,16 @@ function Select-DATDellSameInfRelease {
         32.0.101.9150 (G3KPN), with the same INF files, so both were packaged. Components whose INF
         file names are the same set are one driver: the newest (Compare-DATDellRelease) stays, and
         each other one is returned with the newer that replaces it. A component without INF files
-        is never matched.
+        is never matched. A component whose INF files are a part of a newer one's, and whose
+        hardware IDs the newer one all has, is returned in the same way (Match: INF files and
+        hardware IDs).
         Components holds Identifier, FileName, Release (the selected component, for
         Compare-DATDellRelease) and Infs (Get-DATInfHardwareId). Returns Older and Newer pairs.
     #>
     [CmdletBinding()]
     param ([object[]]$Components = @())
     $keyOf = { param($c) (@($c.Infs | ForEach-Object { "$($_.Inf)".ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique) -join '|') }
+    $paired = [System.Collections.Generic.HashSet[object]]::new()
     $groups = @($Components | Group-Object -Property { & $keyOf $_ } | Where-Object { $_.Name -and $_.Count -gt 1 })
     foreach ($g in $groups) {
         $newest = $g.Group[0]
@@ -15800,8 +15803,34 @@ function Select-DATDellSameInfRelease {
             if ((Compare-DATDellRelease -A $c.Release -B $newest.Release).Result -gt 0) { $newest = $c }
         }
         foreach ($c in @($g.Group | Where-Object { $_ -ne $newest })) {
-            [pscustomobject]@{ Older = $c; Newer = $newest; Basis = "$((Compare-DATDellRelease -A $newest.Release -B $c.Release).Basis)" }
+            [void]$paired.Add($c)
+            [pscustomobject]@{ Older = $c; Newer = $newest; Basis = "$((Compare-DATDellRelease -A $newest.Release -B $c.Release).Basis)"; Match = 'INF files' }
         }
+    }
+    # A component whose INF files are some of a newer one's, and whose hardware IDs the newer one
+    # all has, adds nothing either (Tom 2026-12-23). On Pro Micro Plus QBM1250 Realtek PCIe 5 GBE
+    # 31M22 (2025) had 7 of the 9 INF files of Realtek PCIe Ethernet YYM44 (2026), and all its 12,076
+    # hardware IDs were in YYM44. The newest such component replaces it.
+    # The comma keeps the set whole: a script block's output is otherwise enumerated into strings
+    $idsOf = { param($c) , [System.Collections.Generic.HashSet[string]]::new([string[]]@($c.Infs | ForEach-Object { $_.HardwareIds } | Where-Object { $_ }), [System.StringComparer]::OrdinalIgnoreCase) }
+    $infsOf = { param($c) @($c.Infs | ForEach-Object { "$($_.Inf)".ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique) }
+    $left = @($Components | Where-Object { -not $paired.Contains($_) -and @(& $infsOf $_).Count -gt 0 })
+    foreach ($c in $left) {
+        $cInfs = @(& $infsOf $c); $cIds = & $idsOf $c
+        if ($cIds.Count -eq 0) { continue }
+        $covering = @($left | Where-Object {
+                $o = $_
+                if ($o -eq $c) { return $false }
+                $oInfs = @(& $infsOf $o)
+                if ($oInfs.Count -le $cInfs.Count -or @($cInfs | Where-Object { $oInfs -notcontains $_ }).Count -gt 0) { return $false }
+                if ((Compare-DATDellRelease -A $o.Release -B $c.Release).Result -le 0) { return $false }
+                $oIds = & $idsOf $o
+                $cIds.IsSubsetOf($oIds)
+            })
+        if (-not $covering) { continue }
+        $newest = $covering[0]
+        foreach ($o in @($covering | Select-Object -Skip 1)) { if ((Compare-DATDellRelease -A $o.Release -B $newest.Release).Result -gt 0) { $newest = $o } }
+        [pscustomobject]@{ Older = $c; Newer = $newest; Basis = "$((Compare-DATDellRelease -A $newest.Release -B $c.Release).Basis)"; Match = 'INF files and hardware IDs' }
     }
 }
 
@@ -16428,15 +16457,15 @@ function Invoke-DATDellLatestDriverPackage {
             foreach ($dc in @($dellComponents | Where-Object { "$($_.id)" -eq "$($o.Identifier)" })) { [void]$dellComponents.Remove($dc) }
             $sameInfIdentifiers.Add($oid)
             foreach ($row in @($merge.Rows | Where-Object { "$($_.Included_Id)" -eq "$($o.Identifier)" })) {
-                $row.Result = 'Same INF files as a newer release - left out'
-                $row.Match_Driver = 'INF files'; $row.Match_Newest = $pair.Basis
+                $row.Result = $(if ($pair.Match -eq 'INF files') { 'Same INF files as a newer release - left out' } else { 'Covered by a newer release - left out' })
+                $row.Match_Driver = $pair.Match; $row.Match_Newest = $pair.Basis
                 $row.Included_Id = "$($n.Identifier)"; $row.Included_File = "$($n.FileName)"
                 $row.Included_Version = "$(if ($n.Release.VendorVersion -and "$($n.Release.Version)" -notlike "*$($n.Release.VendorVersion)*") { "$($n.Release.VendorVersion), $($n.Release.Version)" } else { $n.Release.Version })"
                 $row.Included_ReleaseDate = "$($n.Release.ReleaseDate)"
                 if ($row.PSObject.Properties.Name -contains 'Included_Importance') { $row.Included_Importance = "$($n.Release.Criticality)".Trim() }
-                $row.Note = (@("Not packaged: $($n.Identifier) installs the same INF files and is newer (Included_Id)", "$($row.Note)") | Where-Object { $_ }) -join '; '
+                $row.Note = (@("Not packaged: $($n.Identifier) $(if ($pair.Match -eq 'INF files') { 'installs the same INF files' } else { 'has all its INF files and hardware IDs' }) and is newer (Included_Id)", "$($row.Note)") | Where-Object { $_ }) -join '; '
             }
-            Write-DATLogEntry -Value "[Dell Support] $($o.Release.Name) $($o.Release.Version) ($($o.Identifier)): the same INF files as the newer $($n.Release.Name) $($n.Release.Version) ($($n.Identifier)) -- left out" -Severity 1
+            Write-DATLogEntry -Value "[Dell Support] $($o.Release.Name) $($o.Release.Version) ($($o.Identifier)): $(if ($pair.Match -eq 'INF files') { 'the same INF files as' } else { 'its INF files and hardware IDs are all in' }) the newer $($n.Release.Name) $($n.Release.Version) ($($n.Identifier)) -- left out" -Severity 1
         }
         $reportComponents = @($reportComponents | Where-Object { $sameInfIdentifiers -notcontains $(if ($_.Identifier) { "$($_.Identifier)" } else { "$($_.FileName)" }) })
         # A component that held no driver is not in the package either (Set-DATDellReportNonDriverRow)

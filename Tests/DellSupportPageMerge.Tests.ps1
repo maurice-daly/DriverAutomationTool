@@ -376,7 +376,16 @@ Assert-That ($pairs[0].Basis -eq 'Version') 'the pair says what decided which is
 Assert-That (@(Select-DATDellSameInfRelease -Components @($wifi, $bt)).Count -eq 0) 'different INF files are two drivers, also with the same version (Wi-Fi and Bluetooth)'
 Assert-That (@(Select-DATDellSameInfRelease -Components @($noInf, $noInf2)).Count -eq 0) 'components without INF files are never matched'
 $fewer = [pscustomobject]@{ Identifier = 'G3OLD'; FileName = 'G3OLD.EXE'; Infs = @(& $gfxInfs '1' | Select-Object -First 3); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
-Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $fewer)).Count -eq 0) 'only the same set of INF files counts, not a part of it'
+$sub = @(Select-DATDellSameInfRelease -Components @($g3, $fewer))
+Assert-That ($sub.Count -eq 1 -and $sub[0].Older.Identifier -eq 'G3OLD' -and $sub[0].Match -eq 'INF files and hardware IDs') 'a part of a newer one''s INF files, with all its hardware IDs there, is left out too'
+Assert-That ($pairs[0].Match -eq 'INF files') 'the same set of INF files says so'
+$arc = [pscustomobject]@{ Identifier = '0FFPJ'; FileName = '0FFPJ.EXE'; Infs = @(& $gfxInfs '32.0.101.8724' | Select-Object -First 3) + @([pscustomobject]@{ Inf = 'iigd_dch_d.inf'; Version = '32.0.101.8724'; HardwareIds = @('PCI\VEN_8086&DEV_5690') })
+    Release = [pscustomobject]@{ Name = 'Intel Graphics/UHD Graphics Driver'; Version = '32.0.101.8724, A00'; ReleaseSort = [datetime]'2026-06-12' } }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $arc)).Count -eq 0) 'an INF file the newer lacks keeps the older (Arc on QBM1250)'
+$extraId = [pscustomobject]@{ Identifier = 'G3ID'; FileName = 'G3ID.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '1'; HardwareIds = @('PCI\VEN_8086&DEV_7D51', 'PCI\VEN_8086&DEV_5690') }); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $extraId)).Count -eq 0) 'a hardware ID the newer lacks keeps the older'
+$newerPart = [pscustomobject]@{ Identifier = 'G3NEW'; FileName = 'G3NEW.EXE'; Infs = @(& $gfxInfs '1' | Select-Object -First 3); Release = [pscustomobject]@{ Name = 'New'; VendorVersion = '99.0' } }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $newerPart)).Count -eq 0) 'a newer release is never left out for an older one that covers it'
 $buildText = Get-Content -Raw -LiteralPath $psm1
 $iRule = $buildText.IndexOf('Select-DATDellSameInfRelease -Components $reportComponents')
 $iWim = $buildText.IndexOf('# -- 6. Package via the common WIM pipeline')
