@@ -84,12 +84,12 @@ The first row is the driver pack itself (release ID, version and date).
 | `Category`, `Driver` | The driver |
 | `Included` | `Yes` or `No`: whether the package has this driver (a `No` row says why). Empty on the driver pack's own row |
 | `Source` | Where the package's driver comes from: `DCU`, `Support page`, or `DCU and support page` for the same release |
-| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
 | `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name`. For a driver only in the driver pack, `Hardware ID` when a package component installs on its devices |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate` | What the DCU catalog had |
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
 | `DriverPack_Id`, `DriverPack_Version` | The driver pack's release of this driver: release ID, and version and date from its INF files |
-| `InPackage_Id`, `InPackage_File` | What the package got. On an *Older release on support page* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
+| `InPackage_Id`, `InPackage_File` | What the package got. On an *Older release on support page* or *Same INF files* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
 | `DriverPack_Inf`, `DriverPack_HardwareIdCount` | The INF files (name and version) of the driver pack's release, and how many x64 hardware IDs they install on |
 | `InPackage_Inf`, `InPackage_HardwareIdCount` | The same for what the package got |
 | `NotInPackage_HardwareIds` | The driver pack's hardware IDs that no INF anywhere in the package lists |
@@ -166,7 +166,10 @@ flowchart TD
     I --> P
     J --> P
     K --> P
-    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> W["WIM / ConfigMgr /<br/>Intune package"]
+    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> Q{"Two components<br/>with the same<br/>INF files?"}
+    Q -- "yes" --> X3["Left out: the older,<br/>Same INF files as<br/>a newer release"]
+    Q -- "no" --> W["WIM / ConfigMgr /<br/>Intune package"]
+    X3 --> W
     D -.-> R
     R["Driver pack from<br/>DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
     P -.-> HW
@@ -177,6 +180,7 @@ flowchart TD
     K -.-> S
     X1 -.-> S
     X2 -.-> S
+    X3 -.-> S
 
     classDef neutral fill:#eaecee,stroke:#566573,stroke-width:2px,color:#111
     classDef source fill:#e8daef,stroke:#7d3c98,stroke-width:2px,color:#111
@@ -186,9 +190,9 @@ flowchart TD
     classDef report fill:#d6eaf8,stroke:#2874a6,stroke-width:2px,color:#111
     class A,E,P neutral
     class B,D source
-    class C,F,G,H decision
+    class C,F,G,H,Q decision
     class I,J,K,W selected
-    class X1,X2 leftout
+    class X1,X2,X3 leftout
     class R,HW,S report
 ```
 
@@ -304,7 +308,13 @@ DCU's grouping puts together (Dell Wireless 5826e and 5934e) still give one, as 
 
 A driver only on the support page is added, and a driver only in DCU is kept, so nothing the catalog
 has is lost. When the support page lists an older release next to a newer one (Intel Rapid Storage
-Technology 20.2 FXX89 and 20.3 KVWVW), the older is left out and shown in the report. Hardware
+Technology 20.2 FXX89 and 20.3 KVWVW), the older is left out and shown in the report. A renamed driver can
+also have nothing in common with its other name: on the Dell Pro 14 Plus the support page listed
+*Intel Graphics/UHD/Iris Xe/Arc...* 32.0.101.8724 (6F6N1) next to *Intel Graphics Driver*
+32.0.101.9150 (G3KPN), no release ID or older version linked them, and both were packaged. After
+extraction, two components that install the same set of INF files are therefore one driver: the
+newer stays and the older is taken out before the package is built (`Same INF files as a newer
+release - left out`). It counts as settled, so the next run does not rebuild the set. Hardware
 variants are different drivers and are all kept (NVIDIA GPU families, Realtek and Intel Wi-Fi). Dell
 also names a *successor* for many drivers that neither source lists for the model, some with no
 public page; those are not taken, and the report notes them.

@@ -15669,6 +15669,36 @@ function Add-DATDellReportHardwareId {
     return [pscustomobject]@{ Notes = $notes.ToArray(); HardwareIdRows = @($idRows | Sort-Object HardwareId, Source, Release_Id) }
 }
 
+function Select-DATDellSameInfRelease {
+    <#
+    .SYNOPSIS
+        Finds the older of two extracted components that install the same INF files.
+    .DESCRIPTION
+        Dell renames drivers, and a renamed driver can have neither the release ID nor Dell's list
+        of older versions in common with the other name. On the Dell Pro 14 Plus the support page
+        listed Intel Graphics/UHD/Iris Xe/Arc... 32.0.101.8724 (6F6N1) next to Intel Graphics Driver
+        32.0.101.9150 (G3KPN), with the same INF files, so both were packaged. Components whose INF
+        file names are the same set are one driver: the newest (Compare-DATDellRelease) stays, and
+        each other one is returned with the newer that replaces it. A component without INF files
+        is never matched.
+        Components holds Identifier, FileName, Release (the selected component, for
+        Compare-DATDellRelease) and Infs (Get-DATInfHardwareId). Returns Older and Newer pairs.
+    #>
+    [CmdletBinding()]
+    param ([object[]]$Components = @())
+    $keyOf = { param($c) (@($c.Infs | ForEach-Object { "$($_.Inf)".ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique) -join '|') }
+    $groups = @($Components | Group-Object -Property { & $keyOf $_ } | Where-Object { $_.Name -and $_.Count -gt 1 })
+    foreach ($g in $groups) {
+        $newest = $g.Group[0]
+        foreach ($c in @($g.Group | Select-Object -Skip 1)) {
+            if ((Compare-DATDellRelease -A $c.Release -B $newest.Release).Result -gt 0) { $newest = $c }
+        }
+        foreach ($c in @($g.Group | Where-Object { $_ -ne $newest })) {
+            [pscustomobject]@{ Older = $c; Newer = $newest }
+        }
+    }
+}
+
 function ConvertTo-DATDellReportRow {
     <#
     .SYNOPSIS
@@ -16216,15 +16246,37 @@ function Invoke-DATDellLatestDriverPackage {
     if ($stagedFiles -eq 0) {
         throw "No Dell driver files were extracted from the DCU catalog for $Model"
     }
+    # With the support page, two names can be one driver (Select-DATDellSameInfRelease): the older
+    # of two components with the same INF files is taken out of the package before it is built. It
+    # counts as settled, like an application payload, so the set is not rebuilt every run.
+    $sameInfIdentifiers = New-Object System.Collections.Generic.List[string]
+    $reportComponents = @()
+    if ($merge -and -not $global:DATDriverPackExplorerRun) {
+        $reportComponents = @(foreach ($s in $selected) {
+                $dir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $s.FileName)
+                if (-not (Test-Path -LiteralPath $dir)) { continue }
+                [pscustomobject]@{ Identifier = $s.Identifier; FileName = $s.FileName; Release = $s; Dir = $dir; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
+            })
+        foreach ($pair in @(Select-DATDellSameInfRelease -Components $reportComponents)) {
+            $o = $pair.Older; $n = $pair.Newer
+            Remove-Item -LiteralPath $o.Dir -Recurse -Force -ErrorAction SilentlyContinue
+            $oid = if ($o.Identifier) { "$($o.Identifier)" } else { "$($o.FileName)" }
+            [void]$extractedIdentifiers.Remove($oid)
+            foreach ($dc in @($dellComponents | Where-Object { "$($_.id)" -eq "$($o.Identifier)" })) { [void]$dellComponents.Remove($dc) }
+            $sameInfIdentifiers.Add($oid)
+            foreach ($row in @($merge.Rows | Where-Object { "$($_.InPackage_Id)" -eq "$($o.Identifier)" })) {
+                $row.Result = 'Same INF files as a newer release - left out'
+                $row.InPackage_Id = "$($n.Identifier)"; $row.InPackage_File = "$($n.FileName)"
+                $row.Note = (@("Not packaged: $($n.Identifier) installs the same INF files and is newer (InPackage_Id)", "$($row.Note)") | Where-Object { $_ }) -join '; '
+            }
+            Write-DATLogEntry -Value "[Dell Support] $($o.Release.Name) $($o.Release.Version) ($($o.Identifier)): the same INF files as the newer $($n.Release.Name) $($n.Release.Version) ($($n.Identifier)) -- left out" -Severity 1
+        }
+        $reportComponents = @($reportComponents | Where-Object { $sameInfIdentifiers -notcontains $(if ($_.Identifier) { "$($_.Identifier)" } else { "$($_.FileName)" }) })
+    }
     # The support page report gets the hardware IDs, now that the package is extracted: which IDs of
     # a driver in the driver pack no INF in the package covers
     if ($merge -and $reportPath -and -not $global:DATDriverPackExplorerRun) {
         try {
-            $reportComponents = @(foreach ($s in $selected) {
-                    $dir = Join-Path $stagingDir (Get-DATLatestStagingName -FileName $s.FileName)
-                    if (-not (Test-Path -LiteralPath $dir)) { continue }
-                    [pscustomobject]@{ Identifier = $s.Identifier; FileName = $s.FileName; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
-                })
             $hw = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents
             foreach ($note in @($hw.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity $(if ($note -like '`[Warning`]*') { 2 } else { 1 }) }
             $null = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion -Path $reportPath
@@ -16240,7 +16292,7 @@ function Invoke-DATDellLatestDriverPackage {
     }
     # Only genuine extraction failures leave the package incomplete; excluded application payloads
     # are a settled outcome and must not force a rebuild every run (#936).
-    $failedComponents = $total - $dellComponents.Count - $nonDriverIdentifiers.Count
+    $failedComponents = $total - $dellComponents.Count - $nonDriverIdentifiers.Count - $sameInfIdentifiers.Count
     # Reported back to Start-DATModelProcessing, which decides whether an incomplete package may
     # replace the one already deployed (see Get-DATIncompleteBuildAction).
     $global:DATLatestBuildIncomplete = [Math]::Max(0, [int]$failedComponents)
@@ -16289,7 +16341,7 @@ function Invoke-DATDellLatestDriverPackage {
     # conclusion, so it does not get the stamp: Test-DATLatestCadenceElapsed treats a missing
     # timestamp as due, which puts the model back through the gate on the next run.
     try {
-        $builtIdentifiers = @($extractedIdentifiers) + @($nonDriverIdentifiers)
+        $builtIdentifiers = @($extractedIdentifiers) + @($nonDriverIdentifiers) + @($sameInfIdentifiers)
         $builtFingerprint = Get-DATDellDUPFingerprint -Identifiers $builtIdentifiers
         $manifestSave = Get-DATDellLatestManifest
         $existingRef = $manifestSave[$manifestKey]

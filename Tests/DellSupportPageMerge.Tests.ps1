@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'Select-DATDellSameInfRelease'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -260,6 +260,32 @@ $plus = [pscustomobject]@{ Code = 'optiplex-7020t-plus-desktop'; Name = 'OptiPle
 $towerNamed = [pscustomobject]@{ Code = 'optiplex-7020t-desktop'; Name = 'OptiPlex Tower 7020'; Drivers = $tower.Drivers }
 $p = Select-DATDellSupportProduct -Model 'OptiPlex Tower 7020' -Candidates @($plus, $towerNamed) -ReferenceIds @('AUD1', 'NIC1', 'GPU1', 'BIOS9') -ReferenceBiosIds @('BIOS9')
 Assert-That ($p.ProductCode -eq 'optiplex-7020t-desktop' -and @($p.Notes | Where-Object { $_ -like '*Warning*' }).Count -eq 0) 'equal matches with the same list: the closest name, no warning'
+
+Write-Host 'Two names, the same INF files: the older is left out (Dell Pro 14 Plus, December 2026)'
+$gfxInfs = { param($v) @('iigd_dch.inf', 'iigd_ext.inf', 'cui_dch.inf', 'igs.inf', 'GSCAuxDriver.inf') | ForEach-Object { [pscustomobject]@{ Inf = $_; Version = $v; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_7D51') } } }
+$g3 = [pscustomobject]@{ Identifier = 'G3KPN'; FileName = 'Intel-Graphics-Driver_G3KPN_WIN64_32.0.101.9150_A03.EXE'; Infs = @(& $gfxInfs '32.0.101.9150')
+    Release = [pscustomobject]@{ Name = 'Intel Graphics Driver'; Version = 'A03'; VendorVersion = '32.0.101.9150'; ReleaseSort = [datetime]'2026-12-03' } }
+$f6 = [pscustomobject]@{ Identifier = '6F6N1'; FileName = 'Intel-Graphics-UHD-Iris-Xe-Arc-Arc-Pro-Graphics-Driver_6F6N1_WIN64_32.0.101.8724_A03.EXE'; Infs = @(& $gfxInfs '32.0.101.8724')
+    Release = [pscustomobject]@{ Name = 'Intel Graphics/UHD/Iris Xe/Arc/Arc Pro Graphics Driver'; Version = '32.0.101.8724, A03'; ReleaseSort = [datetime]'2026-05-22' } }
+$wifi = [pscustomobject]@{ Identifier = '474T1'; FileName = 'Wifi_474T1.EXE'; Infs = @([pscustomobject]@{ Inf = 'Netwtw.inf'; Version = '24.80.0.2'; HardwareIds = @('PCI\VEN_8086&DEV_272B') })
+    Release = [pscustomobject]@{ Name = 'Intel Wi-Fi'; VendorVersion = '24.80.0.2'; ReleaseSort = [datetime]'2026-10-27' } }
+$bt = [pscustomobject]@{ Identifier = 'T33YW'; FileName = 'BT_T33YW.EXE'; Infs = @([pscustomobject]@{ Inf = 'ibtusb.inf'; Version = '24.80.0.2'; HardwareIds = @('USB\VID_8087&PID_0037') })
+    Release = [pscustomobject]@{ Name = 'Intel Bluetooth'; VendorVersion = '24.80.0.2'; ReleaseSort = [datetime]'2026-10-27' } }
+$noInf = [pscustomobject]@{ Identifier = 'APP01'; FileName = 'App.EXE'; Infs = @(); Release = [pscustomobject]@{ Name = 'App'; VendorVersion = '1.0' } }
+$noInf2 = [pscustomobject]@{ Identifier = 'APP02'; FileName = 'App2.EXE'; Infs = @(); Release = [pscustomobject]@{ Name = 'App 2'; VendorVersion = '2.0' } }
+$pairs = @(Select-DATDellSameInfRelease -Components @($f6, $wifi, $g3, $bt, $noInf, $noInf2))
+Assert-That ($pairs.Count -eq 1 -and $pairs[0].Older.Identifier -eq '6F6N1' -and $pairs[0].Newer.Identifier -eq 'G3KPN') '6F6N1 (8724) is left out for G3KPN (9150), whatever the order'
+$pairs = @(Select-DATDellSameInfRelease -Components @($g3, $f6))
+Assert-That ($pairs.Count -eq 1 -and $pairs[0].Older.Identifier -eq '6F6N1') 'also with the newer first'
+Assert-That (@(Select-DATDellSameInfRelease -Components @($wifi, $bt)).Count -eq 0) 'different INF files are two drivers, also with the same version (Wi-Fi and Bluetooth)'
+Assert-That (@(Select-DATDellSameInfRelease -Components @($noInf, $noInf2)).Count -eq 0) 'components without INF files are never matched'
+$fewer = [pscustomobject]@{ Identifier = 'G3OLD'; FileName = 'G3OLD.EXE'; Infs = @(& $gfxInfs '1' | Select-Object -First 3); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $fewer)).Count -eq 0) 'only the same set of INF files counts, not a part of it'
+$buildText = Get-Content -Raw -LiteralPath $psm1
+$iRule = $buildText.IndexOf('Select-DATDellSameInfRelease -Components $reportComponents')
+$iWim = $buildText.IndexOf('# -- 6. Package via the common WIM pipeline')
+Assert-That ($iRule -gt 0 -and $iRule -lt $iWim) 'the build applies the rule after extraction and before the WIM is made'
+Assert-That ($buildText.Contains('@($extractedIdentifiers) + @($nonDriverIdentifiers) + @($sameInfIdentifiers)') -and $buildText.Contains('- $nonDriverIdentifiers.Count - $sameInfIdentifiers.Count')) 'a component left out counts as settled, not as a failure or a changed set'
 
 if ($script:failed -gt 0) { Write-Host "$($script:failed) failed" -ForegroundColor Red; exit 1 }
 Write-Host 'All passed'
