@@ -250,6 +250,7 @@ The Dell catalogs that **Latest Drivers** builds use (Dell Command Update) lag t
 - DCU selection runs as before; each driver then gets the newest release from either source, matched across Dell's renames by Dell's own list of older versions, with the vendor's version number deciding, part by part with a missing part as 0 (the release date when only one has a version number, or both the same)
 - Drivers that only the support page lists are added, and drivers that only DCU has are kept
 - Every file is checked against the support page's SHA256
+- No driver in the model's driver pack is lost: it is only replaced by a newer release, and a driver pack driver for hardware the package lacks is added from the pack
 - A CSV report per build, under `Logs\DellDriverSources`, shows what DCU had, what the support page has, what the model's driver pack in `DriverPackCatalog` has, and what went into the package
 
 <p align="center">

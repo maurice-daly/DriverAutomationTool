@@ -12,7 +12,9 @@ Branch: [`dell-support-page-drivers`](https://github.com/GeneralTgul/DriverAutom
   - [Which product is the model](#which-product-is-the-model)
   - [Customer Kit Tool: files that are not Dell Update Packages](#customer-kit-tool-files-that-are-not-dell-update-packages)
   - [How the newest release is chosen](#how-the-newest-release-is-chosen)
+  - [The driver pack: no driver disappears](#the-driver-pack-no-driver-disappears)
   - [Intel Bluetooth on Dell Pro 14 Plus: version against date](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)
+  - [Downloads](#downloads)
 - [Validation](#validation)
 - [Technical appendix](#technical-appendix)
 - [Changes for merging](#changes-for-merging)
@@ -79,29 +81,36 @@ Every build writes a CSV, named in the build log, with one row per driver:
 
 The first row is the driver pack itself (release ID, version and date).
 
+To get only the reports, build with the tool's own platform **Download Only**: the drivers are
+downloaded and extracted and both CSV files are written, but no WIM or package is made. A model with
+the toggle on took 21 to 31 minutes that way in the tests.
+
 | Column | Content |
 |---|---|
 | `Category`, `Driver` | The driver |
 | `Included` | `Yes` or `No`: whether the package has this driver (a `No` row says why). Empty on the driver pack's own row |
-| `Included_Id`, `Included_Version`, `Included_ReleaseDate` | The release the package got. On an *Older release on support page* or *Same INF files* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
-| `Included_Source` | Where that release comes from: `DCU`, `Support page`, or `DCU and support page` for the same release |
+| `Included_Id`, `Included_Version`, `Included_ReleaseDate` | The release the package got. On a row that is left out for a newer release (*Older release on support page*, *Same INF files*, *Covered by a newer release*), the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
+| `Included_Importance` | Dell's rating of that release: the support page's, else DCU's |
+| `Included_Source` | Where that release comes from: `DCU`, `Support page`, `DCU and support page` for the same release, or `Driver pack` |
 | `Included_File` | Its file |
-| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
-| `Match_Driver` | How two releases were found to be one driver: `Release ID` (Dell's ID of one release of a file, such as `G3KPN`: the same ID is the same file), `Dell's older versions` (Dell lists the one as an older version of the other), `File name` (the same name without ID and version), `INF files` (the same set of INF files) or `Hardware ID` (a package component installs on the devices of a driver only in the driver pack) |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `From the driver pack - the DUP holds no driver`, `From the driver pack - hardware the package lacks`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Covered by a newer release - left out`, `Not a Dell Update Package - left out`, `No driver files (an application) - left out`, or `Only in driver pack - not in package` |
+| `Match_Driver` | How two releases were found to be one driver: `Release ID` (Dell's ID of one release of a file, such as `G3KPN`: the same ID is the same file), `Dell's older versions` (Dell lists the one as an older version of the other), `File name` (the same name without ID and version), `INF files` (the same set of INF files), `INF files and hardware IDs` (the older's INF files and hardware IDs are all in the newer), `Hardware IDs in the driver pack` (the hardware IDs only the older has are not in the model's driver pack) or `Hardware ID` (a package component installs on the devices of a driver only in the driver pack) |
 | `Match_Newest` | What decided which of them is newest: `Same release` (the same release ID, nothing to compare), `Dell's older versions`, `Version` (the vendor's version number), `Date` (the release date, when a version number is missing or the same), `Revision` (Dell's `A08`, last) or `None` |
-| `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type` | What the DCU catalog had |
-| `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
-| `DriverPack_Id`, `DriverPack_Version`, `DriverPack_ReleaseDate`, `DriverPack_Type` | The driver pack's release of this driver: release ID, and version and date from the newest `DriverVer` in its INF files. On the pack's own row, the pack's version (`A09`) and date |
+| `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type`, `DCU_Importance` | What the DCU catalog had |
+| `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type`, `SupportPage_Importance` | What the support page has |
+| `DriverPack_Id`, `DriverPack_Version`, `DriverPack_ReleaseDate`, `DriverPack_Type`, `DriverPack_Importance` | The driver pack's release of this driver: release ID, and version and date from the newest `DriverVer` in its INF files (the INF's version, not Dell's: `20.40.12589.3` against `6.0.9974.1` on the support page). On the pack's own row, the pack's version (`A09`) and date. The pack has no rating, so `DriverPack_Importance` is empty |
 | `DriverPack_HardwareIdCount` | How many x64 hardware IDs the INF files of the driver pack's release install on |
 | `Included_HardwareIdCount` | The same for what the package got |
-| `Note` | Renames, changed version numbering, and successors Dell names but does not list for the model |
+| `Note` | Renames, changed version numbering, successors Dell names but does not list for the model, and the hardware IDs a newer release dropped |
 
 Every column is named `Source_Field`, and what the package got, DCU, the support page and the
 driver pack have the same columns in the same order, with every date as `yyyy-MM-dd` and every
 version as the support page writes it (`4.10.3.390, A08`), so a row reads straight across. The `_Type` is Dell's: `DRVR` for a driver, `UTIL`
 for a utility. Every DCU component and driver pack driver is a driver; the support page also lists
-utilities. Which INF files a release has, and which of its hardware IDs the package lacks, is in the
-hardware ID report.
+utilities. The `_Importance` is Dell's own word: `Critical`, `Recommended` or `Optional` on the
+support page, `Urgent`, `Recommended` or `Optional` in DCU. Where both rate the same release, DCU's
+*Urgent* is the support page's *Critical*. Which INF files a release has, and which of its hardware
+IDs the package lacks, is in the hardware ID report.
 
 ![The report for Latitude 5430](Content/Screenshots/DellSupportPageReport.png)
 
@@ -127,23 +136,30 @@ display audio `DEV_2819` are only in older driver pack releases.
 
 ### Drivers only in the driver pack
 
-A driver that neither the support page nor DCU links to gets *Only in driver pack - not in
-package*. Windows chooses a driver by hardware ID, so the IDs show which of two cases it is:
+A driver that neither the support page nor DCU links to is compared with the package by hardware ID,
+as Windows chooses a driver by hardware ID:
 
-- **An older release of one the package has:** every ID is covered, and the note says so.
-- **A driver for devices the package lacks:** the note says how many IDs, the hardware ID report
-  lists them with `Included` `No`, and the log warns.
+- **An older release of one the package has:** every ID is covered. The row says *Only in driver
+  pack - not in package*, and the note says so.
+- **A driver for devices the package lacks:** it is
+  [taken from the driver pack](#the-driver-pack-no-driver-disappears), and the row says *From the
+  driver pack - hardware the package lacks*.
 
-IDs that a newer release has dropped also show up there, so check a listed ID against the model's
-hardware.
+IDs that a newer release has dropped are noted on the newer release's row, and the hardware ID
+report lists them with `Included` `No`.
 
 ## Known limitations
 
 - The driver list comes from an internal endpoint of Dell's site, which Dell does not document. If
   Dell changes the site, reading the list stops with an error. It does not produce a partial list,
   and DCU-only builds still work with the toggle off.
-- The driver pack is downloaded for the report on every build (2.2 GB for the Latitude 5440, about
-  four minutes in the test). If it cannot be read, the build goes on without the DriverPack columns.
+- The driver pack is downloaded on every build (2.2 GB for the Latitude 5440, about four minutes in
+  the test), unless *Clean temporary storage on exit* is turned off: then the file stays until a
+  newer pack replaces it, and its MD5 is checked every time. If the pack cannot be read, the build
+  goes on without the DriverPack columns and without the
+  [driver pack check](#the-driver-pack-no-driver-disappears).
+- The driver pack is Dell's list of the model's devices. A driver that is in neither the pack, the
+  support page nor DCU is not found.
 - Only the SystemID that DCU matches is compared with the support page. A model with several
   SystemIDs (the Latitude 5440 has 0C00, 0C01 and 0D0B) can differ in DCU between them.
 - Nothing checks the package against real hardware yet. That check would list, for a reference
@@ -173,12 +189,21 @@ flowchart TD
     I --> P
     J --> P
     K --> P
-    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> Q{"Two components<br/>with the same<br/>INF files?"}
-    Q -- "yes" --> X3["Left out: the older,<br/>Same INF files as<br/>a newer release"]
-    Q -- "no" --> W["WIM / ConfigMgr /<br/>Intune package"]
-    X3 --> W
+    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
+    N -- "no" --> DP1["From the driver pack:<br/>its release there,<br/>if it has INF files"]
+    N -- "yes" --> Q{"An older component<br/>with the same INF files,<br/>or covered by a newer one?"}
+    DP1 --> Q
+    Q -- "yes" --> X3["Left out: the older<br/>(Same INF files /<br/>Covered by a newer release)"]
+    Q -- "no" --> V{"Every hardware ID<br/>of the driver pack<br/>has a driver?"}
+    X3 --> V
+    V -- "no" --> DP2["From the driver pack:<br/>the pack driver for<br/>hardware the package lacks"]
+    V -- "yes" --> W["WIM / ConfigMgr /<br/>Intune package"]
+    DP2 --> W
     D -.-> R
-    R["Driver pack from<br/>DriverPackCatalog,<br/>for the report only"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
+    R["Driver pack from<br/>DriverPackCatalog:<br/>the model's devices"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
+    R -.-> N
+    R -.-> Q
+    R -.-> V
     P -.-> HW
     R -.-> HW
     HW["Hardware IDs of every INF:<br/>the package's and<br/>the driver pack's.<br/>Which driver pack IDs<br/>no INF in the<br/>package covers"] --> S
@@ -196,15 +221,16 @@ flowchart TD
     classDef leftout fill:#fadbd8,stroke:#c0392b,stroke-width:2px,color:#111
     classDef report fill:#d6eaf8,stroke:#2874a6,stroke-width:2px,color:#111
     class A,E,P neutral
-    class B,D source
-    class C,F,G,H,Q decision
-    class I,J,K,W selected
+    class B,D,R source
+    class C,F,G,H,N,Q,V decision
+    class I,J,K,W,DP1,DP2 selected
     class X1,X2,X3 leftout
-    class R,HW,S report
+    class HW,S report
 ```
 
-Each driver ends up in the package once, in its newest release. The driver pack never changes what
-is packaged; it is read only for the report.
+Each driver ends up in the package once, in its newest release. The driver pack decides nothing
+about which release is newest. It is Dell's list of the model's devices, and it makes sure that no
+device of the model is left without a driver.
 
 1. **DCU runs as before.** The model is matched on its SystemID, and the newest driver of each kind
    is selected from the DCU catalog.
@@ -226,7 +252,9 @@ is packaged; it is read only for the report.
    failure. A file with no hash must be signed by Dell (*Dell Technologies Inc.* or *Dell Inc.*),
    since it is run to extract it. This also covers DCU files without a hash.
 6. **Package.** Extraction, the INF check and the WIM are the tool's existing Latest Drivers
-   pipeline, unchanged.
+   pipeline. Between extraction and the WIM, older components that a newer one covers are taken
+   out, and drivers from the driver pack are added where the package lacks them
+   ([the driver pack](#the-driver-pack-no-driver-disappears)).
 
 A model whose driver set is unchanged since its last build is skipped, as before, but now only if
 that build was complete. An incomplete build (a component staged no drivers) fingerprints only the
@@ -238,7 +266,8 @@ not changed here.
 
 The pack is found in the DriverPackCatalog the tool already read for Model Selection, downloaded by
 the tool's own downloader (it follows *Download Engine* and the proxy), checked against the
-catalog's MD5, extracted for the report and removed afterwards. An `.exe` pack must also carry
+catalog's MD5, and extracted into the model's temp folder (`DriverPackDrivers`), from where drivers
+can be [added to the package](#the-driver-pack-no-driver-disappears). An `.exe` pack must also carry
 Dell's signature before it is run to extract itself, and a `.cab` pack without an MD5 in the catalog
 is not used. Each driver is in a folder named by its release ID (`Win11\x64\audio\J3NY1_A00-00`), so
 it can be matched with the same IDs as the support page and DCU.
@@ -319,12 +348,63 @@ Technology 20.2 FXX89 and 20.3 KVWVW), the older is left out and shown in the re
 also have nothing in common with its other name: on the Dell Pro 14 Plus the support page listed
 *Intel Graphics/UHD/Iris Xe/Arc...* 32.0.101.8724 (6F6N1) next to *Intel Graphics Driver*
 32.0.101.9150 (G3KPN), no release ID or older version linked them, and both were packaged. After
-extraction, two components that install the same set of INF files are therefore one driver: the
-newer stays and the older is taken out before the package is built (`Same INF files as a newer
-release - left out`). It counts as settled, so the next run does not rebuild the set. Hardware
-variants are different drivers and are all kept (NVIDIA GPU families, Realtek and Intel Wi-Fi). Dell
-also names a *successor* for many drivers that neither source lists for the model, some with no
-public page; those are not taken, and the report notes them.
+extraction, two components are therefore compared by their INF files and hardware IDs, and the
+older is taken out before the package is built when:
+
+- **they install the same set of INF files** (`Same INF files as a newer release - left out`);
+- **the older's INF files are a part of the newer's, and the newer has all its hardware IDs**
+  (`Covered by a newer release - left out`, `Match_Driver` *INF files and hardware IDs*). On the
+  Pro Micro Plus QBM1250, Realtek PCIe 5 GBE 31M22 (2025) had 7 of the 9 INF files of Realtek PCIe
+  Ethernet YYM44 (2026), and all its 12,076 hardware IDs were in YYM44;
+- **they share INF files and hardware IDs, and none of the IDs only the older has is in the
+  model's driver pack** (`Covered by a newer release - left out`, `Match_Driver` *Hardware IDs in
+  the driver pack*). The build cannot know what hardware a given machine has, so the driver pack,
+  Dell's list of the model's devices, decides. On the QBM1250 the MediaTek Wi-Fi JVK5J had 6 IDs
+  that DH8W8 lacks, all cards of other makers, and is left out. The Intel graphics 0FFPJ stays next
+  to G3KPN: 22 of the IDs G3KPN lacks are in the driver pack, `PCI\VEN_8086&DEV_7D60` among them.
+
+The older always stays when the newer has no driver for one of its hardware IDs that the driver
+pack has. A component left out counts as settled, so the next run does not rebuild the set.
+Hardware variants are different drivers and are all kept (NVIDIA GPU families, Realtek and Intel
+Wi-Fi). Dell also names a *successor* for many drivers that neither source lists for the model,
+some with no public page; those are not taken, and the report notes them.
+
+### The driver pack: no driver disappears
+
+A driver in the model's driver pack may be replaced by a newer one, but never dropped so that a
+device is left without a driver. Three steps make sure of that, after extraction:
+
+1. **A DUP that holds no driver.** A DUP that extracts to no INF, CAT or SYS is an application,
+   and the build leaves it out (`No driver files (an application) - left out`). When the driver
+   pack has the release as a driver (`DriverPack_Id` on the row), that is packaged instead (`From
+   the driver pack - the DUP holds no driver`, `Included_Source` *Driver pack*). On the QBM1250 the
+   *Dell Watchdog Timer Driver* KDC02 DUP holds an installer, while the driver pack's KDC02 has
+   `WDTKernel.inf` (`ROOT\WDT`).
+2. **The pairs above** never leave out an older driver that has a hardware ID of the driver pack
+   the newer lacks.
+3. **Every hardware ID of the driver pack must have a driver in the package,** as the same ID or a
+   more general form, as Windows matches them (`PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028` is covered
+   by `PCI\VEN_8086&DEV_7D60`). A pack driver for hardware the package lacks is copied in from the
+   extracted pack (`From the driver pack - hardware the package lacks`). When two pack drivers have
+   the same hardware, the newest is taken. When the added driver is more specific than the
+   package's for an ID, so that Windows may choose it there, the row and the log warn.
+
+Two kinds of hardware ID do not count:
+
+- **A device of another Dell model.** Dell's subsystem ID is the SystemID, so
+  `SUBSYS_<id>1028` with an `<id>` that is not one of the model's SystemIDs cannot be in the
+  model. Dell's driver packs list many models: on the Precision 7680 (0C41) the pack's NVIDIA
+  driver HV7FV had 74 IDs such as `PCI\VEN_10DE&DEV_1340&SUBSYS_062B1028`. Generic IDs and other
+  vendors' subsystems still count.
+- **An ID a newer release dropped.** A pack driver that the report links to a newer Dell release
+  in the package is replaced, even when the newer lacks some of its IDs. Otherwise two drivers for
+  the same device are packaged, and it is unclear which one Windows picks. The dropped IDs are
+  noted on the newer release's row. An ID with the model's own SystemID in `SUBSYS` is a device of
+  the model, and then the older driver is added anyway. On the Precision 7680 six pack drivers
+  (J3NY1, TH1TK, G896W, YH9JW, 9P1YM and 31DGF, replaced by J3VXM, C3XRM, M6WYJ, TV5XX, J9FYC and
+  T4V0G: audio, chipset, Intel ME, Bluetooth, Wi-Fi and graphics) had 1 to 55 generic IDs each
+  that the newer releases lack, such as Lakefield and Panther Lake IDs in the chipset TH1TK.
+  None was an ID where the older would be chosen over the newer.
 
 ### Intel Bluetooth on Dell Pro 14 Plus: version against date
 
@@ -332,6 +412,25 @@ Intel Bluetooth `23.160.0.9` (A49) is newer than `23.150.0.3` (A48), but `23.150
 release date. Selection by date therefore kept the older driver from DCU on the Dell Pro 14 Plus.
 The version number now decides. The Latitude 5430 had the same fault with Realtek audio:
 `6.0.9329.1` was kept instead of `6.0.9376.1`.
+
+### Downloads
+
+The first two changes affect every Latest Drivers build, not only the support page option. Each is
+a separate block and can be dropped if upstream solves it another way:
+
+- **curl resumes a download that stopped.** curl's `--retry` does not retry an error in the middle
+  of a transfer (exit code 56, the connection was reset), and the tool then deleted the partial
+  file and downloaded all of it again with HttpClient. The 1.96 GB driver pack for the Dell Pro 14
+  Plus took 21 minutes that way, against under 4 the next time. `Invoke-DATCurlResume` now runs
+  curl again with `--continue-at -`, up to three times, before falling back to HttpClient. The hash
+  is checked afterwards, as for any download.
+- **Files from an earlier build are kept** when *Clean temporary storage on exit* is turned off.
+  The concurrent download used to delete them and download them again. A file whose size matches
+  the server's is now kept (the hash is checked after the downloads, as for a new file; hashing
+  every kept file first took longer than downloading them), and Dell DUPs that are no longer
+  selected are removed. The driver pack stays until a newer pack replaces it.
+- **The report reads INF files with string methods.** 1,467 INF files (59 MB, 48,326 hardware IDs) took
+  5.7 seconds instead of 91.5, with the same result for every file.
 
 ### BIOS
 
@@ -351,10 +450,13 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Drivers only in the pack](#drivers-only-in-the-driver-pack-latitude-5430) | Latitude 5430 | All five are older releases |
 | [Configuration Manager](#configuration-manager-latitude-5430) | Latitude 5430 | Created and distributed in two labs |
 | [BIOS](#bios-catalog-against-the-support-page) | 8 | Same versions, all hashes matched |
+| [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
 
-The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, and the download checks
-in `Tests/DellDownloadChecks.Tests.ps1`. Both pass in Windows PowerShell 5.1 and PowerShell 7. No
-package has been checked against [real hardware](#known-limitations).
+The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
+in `Tests/DellDownloadChecks.Tests.ps1`, the curl resume in `Tests/CurlResume.Tests.ps1` and the
+kept files in `Tests/KeptDownloads.Tests.ps1`. All four pass in Windows PowerShell 5.1. The first
+three also pass in PowerShell 7 on Linux; the curl test needs Windows, as it replaces curl with a
+`.cmd` file. No package has been checked against [real hardware](#known-limitations).
 
 ## Technical appendix
 
@@ -557,15 +659,62 @@ downloaded from `downloads.dell.com` and matched its hash.
 
 </details>
 
+### Reports, Pro Micro Plus QBM1250 and Precision 7680
+
+<details>
+<summary>Two models not tried before, 23 December 2026</summary>
+
+Windows 11 26H2, *Download Only*, in a Windows Server 2025 VM. Both CSV files of each model were
+checked for rows that look wrong: the matching and the choice of the newest release, two
+components for the same device, driver pack hardware IDs the package does not cover, dates that
+are not `yyyy-MM-dd`, and empty columns that should have a value. Every date was `yyyy-MM-dd`, and
+no `Included` row lacked an ID, version, date or file.
+
+**Pro Micro Plus QBM1250** (SystemIDs 0D03, 0E72, 0D05, 0E73, 0D1A): 27 rows, 136,005 hardware ID
+rows, 31 minutes.
+
+| Finding | Now |
+|---|---|
+| *Dell Watchdog Timer Driver* KDC02 was `Included` `Yes`, but its DUP holds an installer and no INF, so the build left it out. The driver pack's KDC02 has `WDTKernel.inf` | `From the driver pack - the DUP holds no driver` |
+| Realtek PCIe 5 GBE 31M22 (2025) next to Realtek PCIe Ethernet YYM44 (2026): 7 of 9 INF files and all 12,076 IDs in YYM44 | `Covered by a newer release - left out` |
+| MediaTek Wi-Fi JVK5J next to DH8W8, both `mtkwl6ex.inf`: 6 of JVK5J's 8 IDs are not in DH8W8, all MT7920 cards of other makers | Left out: none of the 6 is in the driver pack |
+| Intel graphics 0FFPJ 32.0.101.8724 next to G3KPN 32.0.101.9150: 170 of 0FFPJ's 659 IDs are not in G3KPN (Intel Arc `DEV_5690`–`5692` and others) | Kept: 22 of them are in the driver pack, `DEV_7D60` and `DEV_B640` with Dell's SUBSYS among them |
+| Intel Bluetooth T33YW lacks `ibtpci.inf`, which the driver pack's C9M9C has | C9M9C is linked to T33YW as an older release, so it counts as replaced |
+| 177 driver pack IDs not in the package, most of them graphics `DEV_7D60` with other Dell SUBSYS | Not counted: devices of other Dell models |
+| For 11 drivers Dell names a successor that is not on the model's page (M6WYJ → XWJMM) | Noted, not taken |
+
+Where DCU and the support page rate the same release (7 drivers), DCU's *Urgent* was always the
+support page's *Critical*.
+
+**Precision 7680** (SystemID 0C41): 29 rows, 33,502 hardware ID rows.
+
+| Finding | Now |
+|---|---|
+| NVIDIA: three releases on the support page, 0WMKR 32.0.15.9734, FHX9P 31.0.15.3808 and R56J1 31.0.15.2892 | The two older left out for the same INF files |
+| Intel graphics CYDTT 7084 next to T4V0G 7092 | CYDTT left out |
+| 151 driver pack IDs not in the package: NVIDIA HV7FV (74 IDs of other Dell models), and older chipset, Bluetooth, Wi-Fi and Intel ME releases | NVIDIA not counted. The six older releases are [replaced](#the-driver-pack-no-driver-disappears), and the IDs they have and the newer lack are noted on the newer rows |
+
+The ratings were *Critical*, *Recommended* and *Optional* (Dell USB Smartcard Keyboard) on the
+support page, and *Urgent* in DCU.
+
+The report took 34 minutes the first time. Run again with the [kept files](#downloads), on a VM
+with 6 processors and 16 GB and without the tool's Defender scan of the DUPs (turned off for these
+lab reports, as nothing from them is used), it took 21 minutes.
+
+</details>
+
 ## Changes for merging
 
 The change is kept small and in separate blocks, so that upstream changes merge easily:
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that takes out older components a newer one covers, adds drivers from the driver pack and adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1`, outside the support page | `Invoke-DATCurlResume` and one call before the HttpClient fallback in the downloader, and in `Invoke-DATConcurrentDriverDownload` the files an earlier build left (see [Downloads](#downloads)). Both are general fixes and can be taken out if upstream fixes them another way |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's columns: the same names and order on every row. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
+| `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
+| `Tests/KeptDownloads.Tests.ps1` | New: a file an earlier build left is kept when its size matches, and downloaded again when it does not. Offline |
