@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -207,6 +207,29 @@ $ndCsv = @(ConvertTo-DATDellReportRow -Rows $nd)
 Assert-That ($changed -eq 1 -and $ndCsv[0].Included -eq 'No' -and $ndCsv[0].Result -like 'No driver files*') 'an application is Included = No, with its reason'
 Assert-That ($ndCsv[0].Note -like '*the driver pack has KDC02 2.0.0.1 as a driver*') 'the note says when the driver pack has it as a driver'
 Assert-That ($ndCsv[1].Result -like 'Older release*' -and $ndCsv[2].Included -eq 'Yes') 'rows already left out and other components are unchanged'
+
+Write-Host 'A DUP that holds no driver: the driver is taken from the driver pack'
+$fbDir = Join-Path ([IO.Path]::GetTempPath()) ("DATFallback-" + [guid]::NewGuid().ToString('N'))
+$packDrv = Join-Path $fbDir 'pack\Application\KDC02_A00-00'; $stage = Join-Path $fbDir 'Staging'
+New-Item -ItemType Directory -Force -Path $packDrv, $stage | Out-Null
+Set-Content -LiteralPath (Join-Path $packDrv 'WDTKernel.inf') -Value '[Version]'
+$wdtInf = [pscustomobject]@{ Inf = 'WDTKernel.inf'; Version = '2.0.0.1'; Date = ''; HardwareIds = @('ROOT\WDT') }
+$pd = @(
+    [pscustomobject]@{ Identifier = 'KDC02'; Dir = $packDrv; Name = 'Application: WDTKernel.inf'; Version = '2.0.0.1'; ReleaseDate = '08/06/2026'; Infs = @($wdtInf) }
+    [pscustomobject]@{ Identifier = 'EMPTY'; Dir = $packDrv; Name = 'x'; Version = '1'; ReleaseDate = ''; Infs = @() }
+)
+$fb = @(
+    [pscustomobject]@{ Result = 'Only on support page - added'; Included_Id = 'KDC02'; Included_Version = '2.0.0.1, A00'; Included_ReleaseDate = '2026-08-06'; Included_File = 'Dell-Watchdog_KDC02.EXE'; DriverPack_Id = 'KDC02'; DriverPack_Version = '2.0.0.1'; Note = '' }
+    [pscustomobject]@{ Result = 'Only on support page - added'; Included_Id = 'APP99'; Included_Version = '1'; Included_ReleaseDate = ''; Included_File = 'App.EXE'; DriverPack_Id = 'EMPTY'; DriverPack_Version = '1'; Note = '' }
+)
+try {
+    $null = Set-DATDellReportNonDriverRow -Rows $fb -Identifiers @('KDC02', 'APP99')
+    $taken = @(Add-DATDellDriverPackFallback -Rows $fb -Identifiers @('KDC02', 'APP99') -PackDrivers $pd -StagingDirectory $stage)
+    $fbCsv = @(ConvertTo-DATDellReportRow -Rows $fb)
+    Assert-That ($taken.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $stage 'DriverPack_KDC02\WDTKernel.inf'))) 'the driver pack''s folder is copied into the staging folder'
+    Assert-That ($fbCsv[0].Included -eq 'Yes' -and $fbCsv[0].Included_Source -eq 'Driver pack' -and $fbCsv[0].Included_File -eq 'Application: WDTKernel.inf' -and $fbCsv[0].Note -notlike '*Not packaged*') 'the row says the package has it, from the driver pack'
+    Assert-That ($fbCsv[1].Included -eq 'No' -and $fbCsv[1].Result -like 'No driver files*') 'a pack release without INF files is not taken'
+} finally { Remove-Item -LiteralPath $fbDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Host 'Hardware IDs from an INF, as Windows reads it'
 $infDir = Join-Path ([IO.Path]::GetTempPath()) ("DATInf-" + [guid]::NewGuid().ToString('N'))

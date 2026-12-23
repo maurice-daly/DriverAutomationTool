@@ -15126,7 +15126,10 @@ function Get-DATDellDriverPackContent {
         [Parameter(Mandatory)][string]$WindowsVersion,
         [string]$Architecture = 'x64',
         [Parameter(Mandatory)][string]$WorkDirectory,
-        [xml]$OEMLinks
+        [xml]$OEMLinks,
+        # Keeps the extracted drivers here (each driver's Dir), so the build can take a driver from
+        # the pack when its DUP holds none (Add-DATDellDriverPackFallback). Otherwise they are removed.
+        [string]$KeepDirectory
     )
 
     $catalogUrl = $null
@@ -15210,6 +15213,7 @@ function Get-DATDellDriverPackContent {
             $infNames = @(Get-ChildItem -Path $dir.FullName -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique)
             [pscustomobject]@{
                 Identifier  = $id
+                Dir         = $dir.FullName
                 Category    = $dir.Parent.Name
                 Name        = "$($dir.Parent.Name): $((@($infNames | Select-Object -First 3)) -join ', ')$(if ($infNames.Count -gt 3) { ', ...' })"
                 # Version and date from the newest INF (DriverVer), as the pack has no release list
@@ -15223,6 +15227,11 @@ function Get-DATDellDriverPackContent {
         }
         $drivers = @($drivers)
         Write-DATLogEntry -Value "[Dell Support] Driver pack $($pack.Identifier) holds $($drivers.Count) drivers" -Severity 1
+        if ($KeepDirectory) {
+            if (Test-Path -LiteralPath $KeepDirectory) { Remove-Item -LiteralPath $KeepDirectory -Recurse -Force -ErrorAction SilentlyContinue }
+            Move-Item -LiteralPath $extractDir -Destination $KeepDirectory
+            foreach ($d in $drivers) { if ($d.Dir) { $d.Dir = Join-Path $KeepDirectory $d.Dir.Substring($extractDir.Length).TrimStart('\', '/') } }
+        }
         return [pscustomobject]@{ Pack = $pack; Drivers = $drivers }
     } finally {
         Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -15871,6 +15880,36 @@ function Set-DATDellReportNonDriverRow {
     $n
 }
 
+function Add-DATDellDriverPackFallback {
+    <#
+    .SYNOPSIS
+        Takes a driver from the model's driver pack when its DUP holds no driver.
+    .DESCRIPTION
+        A DUP that unpacks to no INF, CAT or SYS is left out as an application. When the report
+        links it to a release in the driver pack (DriverPack_Id on its row) and that release has
+        INF files, its folder from the extracted pack is copied into the staging folder, so the
+        package gets the driver (Tom 2026-12-23). On Pro Micro Plus QBM1250 the Dell Watchdog Timer
+        Driver KDC02 DUP holds an installer, while the driver pack's KDC02 has WDTKernel.inf. The
+        row becomes From the driver pack - the DUP holds no driver. Returns Identifier, PackDriver
+        and Dir for each driver taken.
+    #>
+    param ([object[]]$Rows = @(), [string[]]$Identifiers = @(), [object[]]$PackDrivers = @(), [Parameter(Mandatory)][string]$StagingDirectory)
+    foreach ($row in @($Rows)) {
+        $id = "$($row.Included_Id)"
+        if (-not $id -or $Identifiers -notcontains $id -or "$($row.Result)" -notlike 'No driver files*') { continue }
+        $packIds = @("$($row.DriverPack_Id)" -split '\s*/\s*' | Where-Object { $_ })
+        $pd = @($PackDrivers | Where-Object { $packIds -contains "$($_.Identifier)" -and $_.Dir -and (Test-Path -LiteralPath $_.Dir) -and @($_.Infs).Count -gt 0 }) | Select-Object -First 1
+        if (-not $pd) { continue }
+        $dest = Join-Path $StagingDirectory "DriverPack_$($pd.Identifier)"
+        if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $pd.Dir -Destination $dest -Recurse -Force }
+        $row.Result = 'From the driver pack - the DUP holds no driver'
+        $row.Included_Id = "$($pd.Identifier)"; $row.Included_Version = "$($pd.Version)"; $row.Included_ReleaseDate = "$($pd.ReleaseDate)"
+        $row.Included_File = "$($pd.Name)"
+        $row.Note = (@("$id unpacks to no INF, CAT or SYS, so the driver pack's $($pd.Identifier) $($pd.Version) is packaged instead") + @("$($row.Note)" -split '; ' | Where-Object { $_ -and $_ -notlike 'Not packaged:*' })) -join '; '
+        [pscustomobject]@{ Identifier = $id; PackDriver = $pd; Dir = $dest }
+    }
+}
+
 function ConvertTo-DATDellReportRow {
     <#
     .SYNOPSIS
@@ -15896,6 +15935,7 @@ function ConvertTo-DATDellReportRow {
             'Only on support page*'      { 'Yes', 'Support page' }
             'DCU newer*'                 { 'Yes', 'DCU' }
             'Only in DCU*'               { 'Yes', 'DCU' }
+            'From the driver pack*'      { 'Yes', 'Driver pack' }
             'Driver pack in*'            { '', '' }
             default                      { 'No', '' }
         }
@@ -16262,7 +16302,7 @@ function Invoke-DATDellLatestDriverPackage {
         $packContent = $null
         try {
             $packContent = Get-DATDellDriverPackContent -Model $Model -SystemSKUs $systemSKUs -WindowsVersion $WindowsVersion `
-                -Architecture $Architecture -WorkDirectory $catalogDir -OEMLinks $OEMLinks
+                -Architecture $Architecture -WorkDirectory $catalogDir -OEMLinks $OEMLinks -KeepDirectory (Join-Path $dellRoot 'DriverPackDrivers')
         } catch {
             Write-DATLogEntry -Value "[Dell Support] The driver pack could not be read for the report: $($_.Exception.Message)" -Severity 2
         }
@@ -16470,6 +16510,15 @@ function Invoke-DATDellLatestDriverPackage {
         $reportComponents = @($reportComponents | Where-Object { $sameInfIdentifiers -notcontains $(if ($_.Identifier) { "$($_.Identifier)" } else { "$($_.FileName)" }) })
         # A component that held no driver is not in the package either (Set-DATDellReportNonDriverRow)
         $null = Set-DATDellReportNonDriverRow -Rows $merge.Rows -Identifiers @($nonDriverIdentifiers)
+        # ... unless the driver pack has the driver: then it is taken from there (Tom 2026-12-23)
+        if ($packContent) {
+            $fromPack = @(Add-DATDellDriverPackFallback -Rows $merge.Rows -Identifiers @($nonDriverIdentifiers) -PackDrivers @($packContent.Drivers) -StagingDirectory $stagingDir)
+            foreach ($fp in $fromPack) {
+                Write-DATLogEntry -Value "[Dell Support] $($fp.Identifier) holds no driver: $($fp.PackDriver.Identifier) $($fp.PackDriver.Version) is taken from the driver pack instead" -Severity 1
+                # The row's Included_File is the pack driver's name, which links the row to its hardware IDs
+                $reportComponents += [pscustomobject]@{ Identifier = "$($fp.PackDriver.Identifier)"; FileName = "$($fp.PackDriver.Name)"; Release = $null; Dir = $fp.Dir; Infs = @($fp.PackDriver.Infs) }
+            }
+        }
     }
     # The support page report gets the hardware IDs, now that the package is extracted: which IDs of
     # a driver in the driver pack no INF in the package covers
