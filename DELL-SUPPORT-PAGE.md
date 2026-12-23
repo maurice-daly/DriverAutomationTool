@@ -83,19 +83,22 @@ The first row is the driver pack itself (release ID, version and date).
 |---|---|
 | `Category`, `Driver` | The driver |
 | `Included` | `Yes` or `No`: whether the package has this driver (a `No` row says why). Empty on the driver pack's own row |
-| `Source` | Where the package's driver comes from: `DCU`, `Support page`, or `DCU and support page` for the same release |
+| `Included_Id`, `Included_Version`, `Included_ReleaseDate` | The release the package got. On an *Older release on support page* or *Same INF files* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
+| `Included_Source` | Where that release comes from: `DCU`, `Support page`, or `DCU and support page` for the same release |
+| `Included_File` | Its file |
 | `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
-| `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name`. For a driver only in the driver pack, `Hardware ID` when a package component installs on its devices |
+| `Match_Driver` | How two releases were found to be one driver: `Release ID` (Dell's ID of one release of a file, such as `G3KPN`: the same ID is the same file), `Dell's older versions` (Dell lists the one as an older version of the other), `File name` (the same name without ID and version), `INF files` (the same set of INF files) or `Hardware ID` (a package component installs on the devices of a driver only in the driver pack) |
+| `Match_Newest` | What decided which of them is newest: `Same release` (the same release ID, nothing to compare), `Dell's older versions`, `Version` (the vendor's version number), `Date` (the release date, when a version number is missing or the same), `Revision` (Dell's `A08`, last) or `None` |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type` | What the DCU catalog had |
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
 | `DriverPack_Id`, `DriverPack_Version`, `DriverPack_ReleaseDate`, `DriverPack_Type` | The driver pack's release of this driver: release ID, and version and date from the newest `DriverVer` in its INF files. On the pack's own row, the pack's version (`A09`) and date |
-| `InPackage_Id`, `InPackage_File` | What the package got. On an *Older release on support page* or *Same INF files* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
 | `DriverPack_HardwareIdCount` | How many x64 hardware IDs the INF files of the driver pack's release install on |
-| `InPackage_HardwareIdCount` | The same for what the package got |
+| `Included_HardwareIdCount` | The same for what the package got |
 | `Note` | Renames, changed version numbering, and successors Dell names but does not list for the model |
 
-The three sources have the same four columns in the same order, and every date is given as
-`yyyy-MM-dd`, so a row reads straight across. The `_Type` is Dell's: `DRVR` for a driver, `UTIL`
+Every column is named `Source_Field`, and what the package got, DCU, the support page and the
+driver pack have the same columns in the same order, with every date as `yyyy-MM-dd` and every
+version as the support page writes it (`4.10.3.390, A08`), so a row reads straight across. The `_Type` is Dell's: `DRVR` for a driver, `UTIL`
 for a utility. Every DCU component and driver pack driver is a driver; the support page also lists
 utilities. Which INF files a release has, and which of its hardware IDs the package lacks, is in the
 hardware ID report.
@@ -104,13 +107,13 @@ hardware ID report.
 
 The report for the Latitude 5430 (its left part). The five *Only in driver pack* rows are matched to
 the package components that cover their hardware IDs, for example 78FNP to 92FH5. On the *Older
-release on support page* rows, `InPackage_Id` is the newer release.
+release on support page* rows, `Included_Id` is the newer release.
 
 ### The hardware ID report
 
 A second CSV, `<model>_<OS>_<time>_HardwareIds.csv`, has one row per hardware ID: `HardwareId`,
 `Source` (`Driver pack` or `Package`), `Release_Id`, `Inf`, `Inf_Version`, `Inf_Date` and
-`InPackage` (`Yes` when an INF in the package lists the ID). Filter on a hardware ID from Device
+`Included` (`Yes` when an INF in the package lists the ID). Filter on a hardware ID from Device
 Manager to see which INF in the driver pack and in the package installs on it.
 
 It is a separate file because one driver can list thousands of IDs (the DisplayLink dock driver
@@ -129,7 +132,7 @@ package*. Windows chooses a driver by hardware ID, so the IDs show which of two 
 
 - **An older release of one the package has:** every ID is covered, and the note says so.
 - **A driver for devices the package lacks:** the note says how many IDs, the hardware ID report
-  lists them with `InPackage` `No`, and the log warns.
+  lists them with `Included` `No`, and the log warns.
 
 IDs that a newer release has dropped also show up there, so check a listed ID against the model's
 hardware.
@@ -564,5 +567,5 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
-| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's `Included` and `Source` columns. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
+| `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's columns: the same names and order on every row. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |

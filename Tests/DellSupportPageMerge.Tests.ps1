@@ -37,7 +37,9 @@ $m = Merge-DATDellSupportPageComponent -CatalogSelected @(
     New-Page 'F7XT7' 'Intel NPU Driver' '32.0.100.5540, A09' '2026-12-11T00:00:00' 'Intel-NPU-Driver_F7XT7_WIN64_32.0.100.5540_A09.EXE' @('8PF4J', 'P12P2')
 )
 Assert-That ((Get-InPackage $m) -eq 'F7XT7') 'only the support page release is packaged'
-Assert-That ($m.Rows[0].Match -eq "Dell's older versions") 'matched by Dell''s older versions'
+Assert-That ($m.Rows[0].Match_Driver -eq "Dell's older versions" -and $m.Rows[0].Match_Newest -eq "Dell's older versions") 'matched by Dell''s older versions, which also says the page''s is newest'
+Assert-That ($m.Rows[0].DCU_Version -eq '32.0.100.4100, A06' -and $m.Rows[0].SupportPage_Version -eq '32.0.100.5540, A09') 'DCU''s version is written as the support page writes it'
+Assert-That ($m.Rows[0].Included_Id -eq 'F7XT7' -and $m.Rows[0].Included_Version -eq '32.0.100.5540, A09' -and $m.Rows[0].Included_ReleaseDate -eq '2026-12-11T00:00:00') 'Included has the version and date of what the package got'
 Assert-That ($m.Rows[0].Note -like 'Renamed*') 'the report notes the rename'
 
 Write-Host 'Older release listed next to the newer one on the support page'
@@ -47,7 +49,9 @@ $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
 )
 Assert-That ((Get-InPackage $m) -eq 'KVWVW') 'the older listing is left out'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).SupportPage_Id -eq 'FXX89') 'the report shows the left-out release'
-Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).Note -like 'Not packaged: the package has the newer release KVWVW instead*') 'and says that InPackage is the newer release, not this one'
+Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Older release*' }).Note -like 'Not packaged: the package has the newer release KVWVW instead*') 'and says that Included is the newer release, not this one'
+$older = @($m.Rows | Where-Object { $_.Result -like 'Older release*' })[0]
+Assert-That ($older.Match_Driver -eq 'File name' -and $older.Match_Newest -eq 'Version' -and $older.Included_Version -eq '20.3.2.1007, A08') 'the left-out release says how it was matched and that the version decided'
 
 Write-Host 'The version number decides before the release date'
 # An old driver published again by Dell gets a later date than the newer release
@@ -99,6 +103,8 @@ $m = Merge-DATDellSupportPageComponent -CatalogSelected @(
 )
 Assert-That ((Get-InPackage $m) -eq 'RHMT5') 'DCU''s newer release is packaged'
 Assert-That ($m.Rows[0].Result -eq 'DCU newer - DCU kept') 'the report says DCU was newer'
+Assert-That ($m.Rows[0].Match_Driver -eq 'File name' -and $m.Rows[0].Match_Newest -eq 'Version') 'matched by file name, and the version number decided'
+Assert-That ($m.Rows[0].Included_Id -eq 'RHMT5' -and $m.Rows[0].Included_Version -eq '6001.15.161.201, A23' -and $m.Rows[0].Included_ReleaseDate -eq 'February 12, 2026') 'Included is DCU''s release'
 
 Write-Host 'Only on one side, and hardware variants'
 $m = Merge-DATDellSupportPageComponent -CatalogSelected @(
@@ -138,6 +144,10 @@ $kinds = @($m2.Rows | ForEach-Object { $_.Result } | Select-Object -Unique)
 $bad = @(@($m.Rows) + @($m2.Rows) | Where-Object { (@($_.PSObject.Properties.Name | Where-Object { $_ -match '^(DCU|SupportPage|DriverPack)_' }) -join ',') -ne $srcCols })
 Assert-That ($kinds.Count -ge 5 -and $bad.Count -eq 0) "the three sources have the same columns in the same order on every kind of row ($($kinds.Count) kinds)"
 Assert-That (@($m2.Rows | Where-Object { $_.DCU_Id -eq 'MWN7Y' }).DCU_Type -eq 'DRVR') 'a DCU component has its type'
+$csvRows = @(ConvertTo-DATDellReportRow -Rows $m2.Rows)
+$heads = @($csvRows | ForEach-Object { ($_.PSObject.Properties.Name) -join ',' } | Select-Object -Unique)
+Assert-That ($heads.Count -eq 1 -and $heads[0] -eq "Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Source,Included_File,Result,Match_Driver,Match_Newest,$srcCols,Note") 'every row of the CSV has the same columns in the same order, and FileKey is left out'
+Assert-That (@($heads[0] -split ',' | Where-Object { $_ -notmatch '^(Category|Driver|Included|Result|Note|(Included|Match|DCU|SupportPage|DriverPack)_[A-Z][A-Za-z]+)$' }).Count -eq 0) 'every column name follows Source_Field'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
 
 Write-Host 'A file Dell types as DRVR that is not a Dell Update Package (Latitude 5430, December 2026)'
@@ -190,24 +200,26 @@ $old = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2433.6.3.0'; Date = ''; H
 $new = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2603.9.4.0'; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_51E0', 'PCI\VEN_8086&DEV_7E70') }
 $hid = [pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.9'; Date = ''; HardwareIds = @('ACPI\INTC1070') }
 $rows = @(
-    [pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Intel ME'; DriverPack_Id = ''; InPackage_File = 'ME_M6WYJ.EXE'; Note = '' }
-    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: heci.inf'; DriverPack_Id = 'D4RPV'; InPackage_File = ''; Note = '' }
-    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'input: HidEventFilter.inf'; DriverPack_Id = '78FNP'; InPackage_File = ''; Note = '' }
+    [pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Intel ME'; DriverPack_Id = ''; Included_File = 'ME_M6WYJ.EXE'; Note = '' }
+    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: heci.inf'; DriverPack_Id = 'D4RPV'; Included_File = ''; Note = '' }
+    [pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'input: HidEventFilter.inf'; DriverPack_Id = '78FNP'; Included_File = ''; Note = '' }
 )
 $hw = Add-DATDellReportHardwareId -Rows $rows `
     -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($old) }, [pscustomobject]@{ Identifier = '78FNP'; Infs = @($hid) }) `
     -Components @([pscustomobject]@{ Identifier = 'M6WYJ'; FileName = 'ME_M6WYJ.EXE'; Infs = @($new) }, [pscustomobject]@{ Identifier = '92FH5'; FileName = 'HID_92FH5.EXE'; Infs = @([pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.18'; HardwareIds = @('ACPI\INTC1070') }) })
 $notes = $hw.Notes
-Assert-That ($rows[0].InPackage_HardwareIdCount -eq 2) 'a packaged driver shows how many hardware IDs it installs on'
-Assert-That ($rows[1].DriverPack_HardwareIdCount -eq 2 -and $rows[1].Note -like '*InPackage No in the hardware ID report*') 'a pack driver whose IDs the package lacks points to the hardware ID report'
+Assert-That ($rows[0].Included_HardwareIdCount -eq 2) 'a packaged driver shows how many hardware IDs it installs on'
+$hc = @(ConvertTo-DATDellReportRow -Rows @($rows[0]))
+Assert-That ((($hc[0].PSObject.Properties.Name) | Select-Object -Last 3) -join ',' -eq 'DriverPack_HardwareIdCount,Included_HardwareIdCount,Note') 'the hardware ID counts, added after the build, come before Note, which is last'
+Assert-That ($rows[1].DriverPack_HardwareIdCount -eq 2 -and $rows[1].Note -like '*Included No in the hardware ID report*') 'a pack driver whose IDs the package lacks points to the hardware ID report'
 Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
 Assert-That ($rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is an older release'
-Assert-That ($rows[1].Match -eq 'Hardware ID' -and $rows[1].InPackage_Id -eq 'M6WYJ' -and $rows[1].InPackage_File -eq 'ME_M6WYJ.EXE') 'a pack-only driver is matched to the package component by hardware ID'
-Assert-That ($rows[2].Match -eq 'Hardware ID' -and $rows[2].InPackage_File -eq 'HID_92FH5.EXE') 'with the component''s file'
+Assert-That ($rows[1].Match_Driver -eq 'Hardware ID' -and $rows[1].Included_Id -eq 'M6WYJ' -and $rows[1].Included_File -eq 'ME_M6WYJ.EXE') 'a pack-only driver is matched to the package component by hardware ID'
+Assert-That ($rows[2].Match_Driver -eq 'Hardware ID' -and $rows[2].Included_File -eq 'HID_92FH5.EXE') 'with the component''s file'
 Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['DriverPack_HardwareIdCount'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
 Assert-That (@($rows | Where-Object { $_.PSObject.Properties.Name -match '^(DriverPack_Inf|InPackage_Inf|NotInPackage_HardwareIds)$' }).Count -eq 0) 'the INF names and the ID list are left to the hardware ID report'
 $d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
-Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].InPackage -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
+Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].Included -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
 Assert-That (@($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_51E0' }).Count -eq 2) 'an ID in both the driver pack and the package has a row for each'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -233,20 +245,20 @@ Assert-That ($sel.Selected[0].Identifier -eq 'T09' -and @($sel.Notes).Count -eq 
 
 Write-Host 'The report says first what the package got'
 $rr = @(ConvertTo-DATDellReportRow -Rows @(
-    [pscustomobject]@{ Category = 'Audio'; Driver = 'Realtek'; Result = 'Support page newer'; Match = 'x'; Note = '' }
-    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Same release'; Match = 'Release ID'; Note = '' }
-    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Older release on support page - left out'; Match = ''; Note = '' }
-    [pscustomobject]@{ Category = 'chipset'; Driver = 'chipset: DAL.inf'; Result = 'Only in driver pack - not in package'; Match = ''; Note = '' }
-    [pscustomobject]@{ Category = 'Driver pack'; Driver = 'RRD1V'; Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match = ''; Note = '' }
-    [pscustomobject]@{ Category = 'Video'; Driver = 'Intel'; Result = 'DCU newer - DCU kept'; Match = ''; Note = '' }
-    [pscustomobject]@{ Category = 'Modem'; Driver = 'Kit'; Result = 'Not a Dell Update Package - left out'; Match = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Audio'; Driver = 'Realtek'; Result = 'Support page newer'; Match_Driver = 'x'; Note = '' }
+    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Same release'; Match_Driver = 'Release ID'; Note = '' }
+    [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Older release on support page - left out'; Match_Driver = ''; Note = '' }
+    [pscustomobject]@{ Category = 'chipset'; Driver = 'chipset: DAL.inf'; Result = 'Only in driver pack - not in package'; Match_Driver = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Driver pack'; Driver = 'RRD1V'; Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match_Driver = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Video'; Driver = 'Intel'; Result = 'DCU newer - DCU kept'; Match_Driver = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Modem'; Driver = 'Kit'; Result = 'Not a Dell Update Package - left out'; Match_Driver = ''; Note = '' }
 ))
-Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Source,Result,*') 'Included and Source come right after the driver'
+Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Source,Included_File,Result,Match_Driver,Match_Newest,*') 'what the package got comes right after the driver, then how it was matched'
 Assert-That (($rr | ForEach-Object { $_.Included }) -join ',' -eq 'Yes,Yes,No,No,,Yes,No') 'Included'
-Assert-That (($rr | ForEach-Object { $_.Source }) -join ',' -eq 'Support page,DCU and support page,,,,DCU,') 'Source'
-$hwRow = [pscustomobject]@{ HardwareId = 'PCI\VEN_8086&DEV_51E0'; Source = 'Package'; Release_Id = 'M6WYJ'; Inf = 'heci.inf'; Inf_Version = '2603.9.4.0'; Inf_Date = '01/13/2026'; InPackage = 'Yes' }
+Assert-That (($rr | ForEach-Object { $_.Included_Source }) -join ',' -eq 'Support page,DCU and support page,,,,DCU,') 'Included_Source'
+$hwRow = [pscustomobject]@{ HardwareId = 'PCI\VEN_8086&DEV_51E0'; Source = 'Package'; Release_Id = 'M6WYJ'; Inf = 'heci.inf'; Inf_Version = '2603.9.4.0'; Inf_Date = '01/13/2026'; Included = 'Yes' }
 $hr = @(ConvertTo-DATDellReportRow -Rows @($hwRow))
-Assert-That ((($hr[0].PSObject.Properties.Name) -join ',') -eq 'HardwareId,Source,Release_Id,Inf,Inf_Version,Inf_Date,InPackage' -and $hr[0].Source -eq 'Package') 'a hardware ID row keeps its own columns and Source'
+Assert-That ((($hr[0].PSObject.Properties.Name) -join ',') -eq 'HardwareId,Source,Release_Id,Inf,Inf_Version,Inf_Date,Included' -and $hr[0].Source -eq 'Package') 'a hardware ID row keeps its own columns and Source'
 
 Write-Host 'An incomplete build is never taken as current (Latitude 5430, December 2026)'
 $fp = '069ae6d2'
@@ -292,6 +304,7 @@ $pairs = @(Select-DATDellSameInfRelease -Components @($f6, $wifi, $g3, $bt, $noI
 Assert-That ($pairs.Count -eq 1 -and $pairs[0].Older.Identifier -eq '6F6N1' -and $pairs[0].Newer.Identifier -eq 'G3KPN') '6F6N1 (8724) is left out for G3KPN (9150), whatever the order'
 $pairs = @(Select-DATDellSameInfRelease -Components @($g3, $f6))
 Assert-That ($pairs.Count -eq 1 -and $pairs[0].Older.Identifier -eq '6F6N1') 'also with the newer first'
+Assert-That ($pairs[0].Basis -eq 'Version') 'the pair says what decided which is newest'
 Assert-That (@(Select-DATDellSameInfRelease -Components @($wifi, $bt)).Count -eq 0) 'different INF files are two drivers, also with the same version (Wi-Fi and Bluetooth)'
 Assert-That (@(Select-DATDellSameInfRelease -Components @($noInf, $noInf2)).Count -eq 0) 'components without INF files are never matched'
 $fewer = [pscustomobject]@{ Identifier = 'G3OLD'; FileName = 'G3OLD.EXE'; Infs = @(& $gfxInfs '1' | Select-Object -First 3); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
