@@ -457,6 +457,7 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Drivers only in the pack](#drivers-only-in-the-driver-pack-latitude-5430) | Latitude 5430 | All five are older releases |
 | [Configuration Manager](#configuration-manager-latitude-5430) | Latitude 5430 | Created and distributed in two labs |
 | [BIOS](#bios-catalog-against-the-support-page) | 8 | Same versions, all hashes matched |
+| [Configuration Manager and report](#configuration-manager-and-report-dell-pro-14-plus-pb14250) | Dell Pro 14 Plus PB14250 | 27 drivers; the renamed graphics pair led to the same INF rule |
 | [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
@@ -663,6 +664,31 @@ A BIOS build of the [eight models above](#the-newest-release-on-eight-models) co
 BIOS catalog with the BIOS on each support page. The catalog had the same version for all eight,
 including Dell Pro 14 Plus BIOS 2.20.1, released by Dell two days earlier, and every file
 downloaded from `downloads.dell.com` and matched its hash.
+
+</details>
+
+### Configuration Manager and report, Dell Pro 14 Plus PB14250
+
+<details>
+<summary>Build and report check, 23 December 2026</summary>
+
+SystemIDs 0CDC, 0CE8, 0CF7, 0CF8 and 0CF9, Windows 11 26H2, in a Windows Server 2025 VM with the
+Configuration Manager console. The build made a *Drivers* package with 27 drivers in 52 minutes
+and distributed it. The report had the driver pack CP3D4 A09 (24 drivers) and 27 drivers: 20 the
+same release in DCU and on the support page, 4 newer on the support page and 3 only there. The
+hardware ID report had 39,615 rows.
+
+The check of the report found the [renamed graphics pair](#how-the-newest-release-is-chosen):
+6F6N1 *Intel Graphics/UHD/Iris Xe/Arc...* 32.0.101.8724, only on the support page, and G3KPN *Intel
+Graphics Driver* 32.0.101.9150, with the same INF files and nothing else in common. 21 of 6F6N1's
+743 hardware IDs are not in G3KPN: other makers' subsystems, other Dell models and four software
+components, none of them a Pro 14 Plus. That led to the rule for the same INF files; the report
+run again after it (48 minutes, *Download Only*) had 6F6N1 as `No`, matched by `INF files`, with
+G3KPN included.
+
+The model is named *Pro 14 Plus PB14250* in the tool's model list. With *Dell* in front, the tool
+matched the model only by baseboard and named the package *Drivers - Dell Dell Pro 14 Plus
+PB14250*, as upstream adds the maker to the name.
 
 </details>
 
