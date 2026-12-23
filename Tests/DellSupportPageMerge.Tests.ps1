@@ -18,9 +18,9 @@ function Write-DATLogEntry { param($Value, $Severity) }
 function Assert-That([bool]$Condition, [string]$What) {
     if ($Condition) { Write-Host "  ok    $What" } else { Write-Host "  FAIL  $What" -ForegroundColor Red; $script:failed++ }
 }
-function New-Page($Id, $Name, $Ver, $Date, $File, [string[]]$Older = @(), $Type = 'DRVR') {
+function New-Page($Id, $Name, $Ver, $Date, $File, [string[]]$Older = @(), $Type = 'DRVR', $Imp = '') {
     [pscustomobject]@{ DriverId = $Id; DriverName = $Name; Type = $Type; Cat = 'X'; CatName = 'Test'; DellVer = $Ver; ReleaseDateValue = $Date
-        OtherVersions = $Older; Predecessor = ''; Successor = ''; Imp = ''
+        OtherVersions = $Older; Predecessor = ''; Successor = ''; Imp = $Imp
         FileFrmtInfo = [pscustomobject]@{ HttpFileLocation = "https://dl.dell.com/FOLDER1/1/$File"; SHA256 = 'AA' } }
 }
 function New-Dcu($Id, $Name, $Ver, $VendorVer, $Date, $File) {
@@ -143,6 +143,9 @@ $audio = @(ConvertTo-DATDellReportRow -Rows @($m.Rows | Where-Object { $_.Suppor
 Assert-That ($audio[0].DriverPack_Version -eq '6.0.9900.1' -and $audio[0].DriverPack_ReleaseDate -eq '2025-05-02' -and $audio[0].DriverPack_Type -eq 'DRVR') 'the pack''s release has version, date and type, as the other sources'
 Assert-That ($audio[0].SupportPage_ReleaseDate -eq '2026-06-10') 'every source''s date is given as yyyy-MM-dd'
 $srcCols = 'DCU_Id,DCU_Version,DCU_ReleaseDate,DCU_Type,SupportPage_Id,SupportPage_Version,SupportPage_ReleaseDate,SupportPage_Type,DriverPack_Id,DriverPack_Version,DriverPack_ReleaseDate,DriverPack_Type'
+# The merge adds Dell's importance last; the report puts each source's right after its type
+$srcColsMerge = "$srcCols,DCU_Importance,SupportPage_Importance,DriverPack_Importance"
+$srcColsCsv = 'DCU_Id,DCU_Version,DCU_ReleaseDate,DCU_Type,DCU_Importance,SupportPage_Id,SupportPage_Version,SupportPage_ReleaseDate,SupportPage_Type,SupportPage_Importance,DriverPack_Id,DriverPack_Version,DriverPack_ReleaseDate,DriverPack_Type,DriverPack_Importance'
 $m2 = Merge-DATDellSupportPageComponent -CatalogSelected @(
     New-Dcu 'MWN7Y' 'Goodix Fingerprint Sensor Driver' 'A08' '4.10.3.390' 'June 09, 2025' 'Goodix-Fingerprint-Sensor-Driver_MWN7Y_WIN64_4.10.3.390_A08.EXE'
     New-Dcu 'TMP8R' 'Realtek High Definition Audio Driver' 'A80' '6.0.9900.1' 'May 02, 2025' 'Realtek-High-Definition-Audio-Driver_TMP8R_WIN64_6.0.9900.1_A80.EXE'
@@ -153,12 +156,12 @@ $m2 = Merge-DATDellSupportPageComponent -CatalogSelected @(
 ) -DriverPack @([pscustomobject]@{ Identifier = 'KVVGF'; Category = 'input'; Name = 'input: x.inf'; Version = '1.0'; ReleaseDate = '01/01/2025'; Type = 'DRVR' }) `
   -DriverPackInfo ([pscustomobject]@{ Identifier = '3M32T'; Version = 'A14'; Date = [datetime]'2026-05-25'; Path = 'x.exe' })
 $kinds = @($m2.Rows | ForEach-Object { $_.Result } | Select-Object -Unique)
-$bad = @(@($m.Rows) + @($m2.Rows) | Where-Object { (@($_.PSObject.Properties.Name | Where-Object { $_ -match '^(DCU|SupportPage|DriverPack)_' }) -join ',') -ne $srcCols })
+$bad = @(@($m.Rows) + @($m2.Rows) | Where-Object { (@($_.PSObject.Properties.Name | Where-Object { $_ -match '^(DCU|SupportPage|DriverPack)_' }) -join ',') -ne $srcColsMerge })
 Assert-That ($kinds.Count -ge 5 -and $bad.Count -eq 0) "the three sources have the same columns in the same order on every kind of row ($($kinds.Count) kinds)"
 Assert-That (@($m2.Rows | Where-Object { $_.DCU_Id -eq 'MWN7Y' }).DCU_Type -eq 'DRVR') 'a DCU component has its type'
 $csvRows = @(ConvertTo-DATDellReportRow -Rows $m2.Rows)
 $heads = @($csvRows | ForEach-Object { ($_.PSObject.Properties.Name) -join ',' } | Select-Object -Unique)
-Assert-That ($heads.Count -eq 1 -and $heads[0] -eq "Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Source,Included_File,Result,Match_Driver,Match_Newest,$srcCols,Note") 'every row of the CSV has the same columns in the same order, and FileKey is left out'
+Assert-That ($heads.Count -eq 1 -and $heads[0] -eq "Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Importance,Included_Source,Included_File,Result,Match_Driver,Match_Newest,$srcColsCsv,Note") 'every row of the CSV has the same columns in the same order, and FileKey is left out'
 Assert-That (@($heads[0] -split ',' | Where-Object { $_ -notmatch '^(Category|Driver|Included|Result|Note|(Included|Match|DCU|SupportPage|DriverPack)_[A-Z][A-Za-z]+)$' }).Count -eq 0) 'every column name follows Source_Field'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
 
@@ -177,6 +180,21 @@ $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
     New-Page 'D6RT2' 'Intel PPM Provisioning Package' '8.0.0, A00' '2026-04-01T00:00:00' 'Intel-PPM-Provisioning-Package_D6RT2_WIN64_8.0.0_A00_04.exe'
 )
 Assert-That ((Get-InPackage $m) -eq 'D6RT2') 'an .exe only on the support page is still added, in any letter case'
+
+Write-Host 'Dell''s importance of each release'
+$dcuMe = New-Dcu 'M6WYJ' 'Intel Management Engine Components Installer' 'A16' '2613.9.28.0' 'October 01, 2026' 'Intel-Management-Engine-Components-Installer_M6WYJ_WIN64_2613.9.28.0_A16.EXE'
+$dcuMe | Add-Member -NotePropertyName Criticality -NotePropertyValue 'Recommended'
+$dcuCam = New-Dcu 'XX5G7' 'Intel 2D Imaging Driver for Camera' 'A14' '80.26100.0.30' 'September 01, 2026' 'Intel-2D-Imaging-Driver-for-Camera_XX5G7_WIN64_80.26100.0.30_A14.EXE'
+$dcuCam | Add-Member -NotePropertyName Criticality -NotePropertyValue 'Optional'
+$mi = Merge-DATDellSupportPageComponent -CatalogSelected @($dcuMe, $dcuCam) -SupportDrivers @(
+    New-Page 'XWJMM' 'Intel Management Engine Components Installer' '2613.9.28.1, A17' '2026-11-20T00:00:00' 'Intel-Management-Engine-Components-Installer_XWJMM_WIN64_2613.9.28.1_A17.EXE' @('M6WYJ') -Imp 'Urgent'
+)
+$me = @($mi.Rows | Where-Object { $_.SupportPage_Id -eq 'XWJMM' })[0]
+$cam = @($mi.Rows | Where-Object { $_.DCU_Id -eq 'XX5G7' })[0]
+Assert-That ($me.Included_Importance -eq 'Urgent' -and $me.SupportPage_Importance -eq 'Urgent' -and $me.DCU_Importance -eq 'Recommended') 'each source keeps its own importance, and the package''s is the release it got'
+Assert-That ($cam.Included_Importance -eq 'Optional' -and $cam.SupportPage_Importance -eq '' -and $cam.DriverPack_Importance -eq '') 'a driver only in DCU has DCU''s importance'
+$ci = @(ConvertTo-DATDellReportRow -Rows @($me))
+Assert-That ((($ci[0].PSObject.Properties.Name) -join ',') -like '*,Included_ReleaseDate,Included_Importance,Included_Source,*,DCU_Type,DCU_Importance,SupportPage_Id,*') 'the importance comes after the release date, and after each source''s type'
 
 Write-Host 'Hardware IDs from an INF, as Windows reads it'
 $infDir = Join-Path ([IO.Path]::GetTempPath()) ("DATInf-" + [guid]::NewGuid().ToString('N'))
@@ -291,7 +309,7 @@ $rr = @(ConvertTo-DATDellReportRow -Rows @(
     [pscustomobject]@{ Category = 'Video'; Driver = 'Intel'; Result = 'DCU newer - DCU kept'; Match_Driver = ''; Note = '' }
     [pscustomobject]@{ Category = 'Modem'; Driver = 'Kit'; Result = 'Not a Dell Update Package - left out'; Match_Driver = ''; Note = '' }
 ))
-Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Source,Included_File,Result,Match_Driver,Match_Newest,*') 'what the package got comes right after the driver, then how it was matched'
+Assert-That ((($rr[0].PSObject.Properties.Name) -join ',') -like 'Category,Driver,Included,Included_Id,Included_Version,Included_ReleaseDate,Included_Importance,Included_Source,Included_File,Result,Match_Driver,Match_Newest,*') 'what the package got comes right after the driver, then how it was matched'
 Assert-That (($rr | ForEach-Object { $_.Included }) -join ',' -eq 'Yes,Yes,No,No,,Yes,No') 'Included'
 Assert-That (($rr | ForEach-Object { $_.Included_Source }) -join ',' -eq 'Support page,DCU and support page,,,,DCU,') 'Included_Source'
 $hwRow = [pscustomobject]@{ HardwareId = 'PCI\VEN_8086&DEV_51E0'; Source = 'Package'; Release_Id = 'M6WYJ'; Inf = 'heci.inf'; Inf_Version = '2603.9.4.0'; Inf_Date = '01/13/2026'; Included = 'Yes' }

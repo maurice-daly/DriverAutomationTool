@@ -15567,6 +15567,24 @@ function Merge-DATDellSupportPageComponent {
         }
     }
 
+    # Dell's importance of each release (Urgent, Recommended, Optional ...), as DCU and the support page
+    # give it, so the report shows how Dell rates what the package got. The driver pack has none.
+    $importanceOf = @{}
+    foreach ($x in @($catalog)) { if ($x.Identifier -and "$($x.Criticality)") { $importanceOf["DCU|$("$($x.Identifier)".ToUpperInvariant())"] = "$($x.Criticality)".Trim() } }
+    foreach ($x in @($support) + @($listedOlder) + @($notDup)) { if ($x.Identifier -and "$($x.Criticality)") { $importanceOf["SupportPage|$("$($x.Identifier)".ToUpperInvariant())"] = "$($x.Criticality)".Trim() } }
+    $importance = {
+        param($from, $ids)
+        @("$ids" -split '\s*/\s*' | Where-Object { $_ } | ForEach-Object { $importanceOf["$from|$($_.Trim().ToUpperInvariant())"] } | Where-Object { $_ } | Select-Object -Unique) -join ' / '
+    }
+    foreach ($row in $rows) {
+        $included = & $importance 'SupportPage' $row.Included_Id
+        if (-not $included) { $included = & $importance 'DCU' $row.Included_Id }
+        $row | Add-Member -NotePropertyName Included_Importance -NotePropertyValue $included -Force
+        $row | Add-Member -NotePropertyName DCU_Importance -NotePropertyValue (& $importance 'DCU' $row.DCU_Id) -Force
+        $row | Add-Member -NotePropertyName SupportPage_Importance -NotePropertyValue (& $importance 'SupportPage' $row.SupportPage_Id) -Force
+        $row | Add-Member -NotePropertyName DriverPack_Importance -NotePropertyValue '' -Force
+    }
+
     $rowsSorted = @($rows | Sort-Object Category, Driver)
     if ($DriverPackInfo) {
         # The pack itself first, so the report says which pack the DriverPack columns come from
@@ -15579,6 +15597,7 @@ function Merge-DATDellSupportPageComponent {
             DriverPack_ReleaseDate = $(if ($DriverPackInfo.Date -is [datetime]) { $DriverPackInfo.Date.ToString('yyyy-MM-dd') } else { "$($DriverPackInfo.Date)" })
             DriverPack_Type = ''
             Included_Id = ''; Included_Version = ''; Included_ReleaseDate = ''; Included_File = ''; Note = "$(@($DriverPack).Count) drivers"; FileKey = ''
+            Included_Importance = ''; DCU_Importance = ''; SupportPage_Importance = ''; DriverPack_Importance = ''
         }
         $rowsSorted = @($packRow) + $rowsSorted
     }
@@ -15807,15 +15826,16 @@ function ConvertTo-DATDellReportRow {
         Puts the columns of the driver source report in their order, every name as Source_Field.
     .DESCRIPTION
         First what the package got: Included (Yes, No, or empty for the driver pack's own row), then
-        Included_Id, _Version, _ReleaseDate, _Source (DCU, Support page, or DCU and support page when
-        they are the same release) and _File. Then Result, Match_Driver (how the sources were found
+        Included_Id, _Version, _ReleaseDate, _Importance (Dell's rating: Urgent, Recommended ...),
+        _Source (DCU, Support page, or DCU and support page when they are the same release) and _File. Then Result, Match_Driver (how the sources were found
         to be one driver) and Match_Newest (what decided which is newest), then DCU, the support page
-        and the driver pack with the same four columns each, the hardware ID counts, and Note last. Every release date is
+        and the driver pack with the same five columns each (Id, Version, ReleaseDate, Type, Importance),
+        the hardware ID counts, and Note last. Every release date is
         given as yyyy-MM-dd. FileKey is internal and left out. A row without Result, such as a row
         of the hardware ID report, has its own columns and is passed on as it is.
     #>
     param ([object[]]$Rows = @())
-    $first = 'Category', 'Driver', 'Included', 'Included_Id', 'Included_Version', 'Included_ReleaseDate', 'Included_Source', 'Included_File', 'Result', 'Match_Driver', 'Match_Newest'
+    $first = 'Category', 'Driver', 'Included', 'Included_Id', 'Included_Version', 'Included_ReleaseDate', 'Included_Importance', 'Included_Source', 'Included_File', 'Result', 'Match_Driver', 'Match_Newest'
     foreach ($r in $Rows) {
         if ($r.PSObject.Properties.Name -notcontains 'Result') { $r; continue }
         $res = "$($r.Result)"
@@ -15833,8 +15853,13 @@ function ConvertTo-DATDellReportRow {
         $out = [ordered]@{}
         foreach ($name in $first) { $out[$name] = $values[$name] }
         foreach ($prop in $r.PSObject.Properties) {
-            if ($prop.Name -in $first -or $prop.Name -in 'FileKey', 'Note') { continue }
+            if ($prop.Name -in $first -or $prop.Name -in 'FileKey', 'Note' -or $prop.Name -like '*_Importance') { continue }
             $out[$prop.Name] = $prop.Value
+            # Each source's importance comes right after its type, also on a row that has none
+            if ($prop.Name -like '*_Type') {
+                $imp = ($prop.Name -replace '_Type$', '_Importance')
+                $out[$imp] = $values[$imp]
+            }
         }
         $out['Note'] = $values['Note']
         # The three sources write dates three ways (DCU, the support page, DriverVer in an INF):
@@ -16386,6 +16411,7 @@ function Invoke-DATDellLatestDriverPackage {
                 $row.Included_Id = "$($n.Identifier)"; $row.Included_File = "$($n.FileName)"
                 $row.Included_Version = "$(if ($n.Release.VendorVersion -and "$($n.Release.Version)" -notlike "*$($n.Release.VendorVersion)*") { "$($n.Release.VendorVersion), $($n.Release.Version)" } else { $n.Release.Version })"
                 $row.Included_ReleaseDate = "$($n.Release.ReleaseDate)"
+                if ($row.PSObject.Properties.Name -contains 'Included_Importance') { $row.Included_Importance = "$($n.Release.Criticality)".Trim() }
                 $row.Note = (@("Not packaged: $($n.Identifier) installs the same INF files and is newer (Included_Id)", "$($row.Note)") | Where-Object { $_ }) -join '; '
             }
             Write-DATLogEntry -Value "[Dell Support] $($o.Release.Name) $($o.Release.Version) ($($o.Identifier)): the same INF files as the newer $($n.Release.Name) $($n.Release.Version) ($($n.Identifier)) -- left out" -Severity 1
