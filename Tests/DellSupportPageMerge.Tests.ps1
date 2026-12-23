@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -195,6 +195,18 @@ Assert-That ($me.Included_Importance -eq 'Urgent' -and $me.SupportPage_Importanc
 Assert-That ($cam.Included_Importance -eq 'Optional' -and $cam.SupportPage_Importance -eq '' -and $cam.DriverPack_Importance -eq '') 'a driver only in DCU has DCU''s importance'
 $ci = @(ConvertTo-DATDellReportRow -Rows @($me))
 Assert-That ((($ci[0].PSObject.Properties.Name) -join ',') -like '*,Included_ReleaseDate,Included_Importance,Included_Source,*,DCU_Type,DCU_Importance,SupportPage_Id,*') 'the importance comes after the release date, and after each source''s type'
+
+Write-Host 'A component that holds no driver is not in the package'
+$nd = @(
+    [pscustomobject]@{ Result = 'Only on support page - added'; Included_Id = 'KDC02'; DriverPack_Id = 'KDC02'; DriverPack_Version = '2.0.0.1'; Note = '' }
+    [pscustomobject]@{ Result = 'Older release on support page - left out'; Included_Id = 'KDC02'; DriverPack_Id = ''; DriverPack_Version = ''; Note = 'Not packaged: the package has the newer release KDC02 instead (Included_Id)' }
+    [pscustomobject]@{ Result = 'Same release'; Included_Id = 'G3KPN'; DriverPack_Id = ''; DriverPack_Version = ''; Note = '' }
+)
+$changed = Set-DATDellReportNonDriverRow -Rows $nd -Identifiers @('KDC02')
+$ndCsv = @(ConvertTo-DATDellReportRow -Rows $nd)
+Assert-That ($changed -eq 1 -and $ndCsv[0].Included -eq 'No' -and $ndCsv[0].Result -like 'No driver files*') 'an application is Included = No, with its reason'
+Assert-That ($ndCsv[0].Note -like '*the driver pack has KDC02 2.0.0.1 as a driver*') 'the note says when the driver pack has it as a driver'
+Assert-That ($ndCsv[1].Result -like 'Older release*' -and $ndCsv[2].Included -eq 'Yes') 'rows already left out and other components are unchanged'
 
 Write-Host 'Hardware IDs from an INF, as Windows reads it'
 $infDir = Join-Path ([IO.Path]::GetTempPath()) ("DATInf-" + [guid]::NewGuid().ToString('N'))

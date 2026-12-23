@@ -15820,6 +15820,28 @@ function ConvertTo-DATDellReportDate {
         }) -join ' / '
 }
 
+function Set-DATDellReportNonDriverRow {
+    <#
+    .SYNOPSIS
+        Marks the report rows of components that turned out to hold no driver as left out.
+    .DESCRIPTION
+        A DUP that unpacks to no INF, CAT or SYS is an application, and the build leaves it out of
+        the package (nonDriverIdentifiers). The report was written before the extraction, so its row
+        still said Included = Yes. On Pro Micro Plus QBM1250 that was Dell Watchdog Timer Driver
+        KDC02, whose release in the driver pack has an INF (WDTKernel.inf). Returns how many rows changed.
+    #>
+    param ([object[]]$Rows = @(), [string[]]$Identifiers = @())
+    $n = 0
+    foreach ($row in @($Rows)) {
+        if (-not "$($row.Included_Id)" -or $Identifiers -notcontains "$($row.Included_Id)") { continue }
+        if ("$($row.Result)" -like '*left out*' -or "$($row.Result)" -like 'Driver pack in*') { continue }
+        $row.Result = 'No driver files (an application) - left out'
+        $row.Note = (@("Not packaged: $($row.Included_Id) unpacks to no INF, CAT or SYS, so it is an application, not a driver$(if ("$($row.DriverPack_Id)") { "; the driver pack has $($row.DriverPack_Id) $($row.DriverPack_Version) as a driver" })", "$($row.Note)") | Where-Object { $_ }) -join '; '
+        $n++
+    }
+    $n
+}
+
 function ConvertTo-DATDellReportRow {
     <#
     .SYNOPSIS
@@ -16417,6 +16439,8 @@ function Invoke-DATDellLatestDriverPackage {
             Write-DATLogEntry -Value "[Dell Support] $($o.Release.Name) $($o.Release.Version) ($($o.Identifier)): the same INF files as the newer $($n.Release.Name) $($n.Release.Version) ($($n.Identifier)) -- left out" -Severity 1
         }
         $reportComponents = @($reportComponents | Where-Object { $sameInfIdentifiers -notcontains $(if ($_.Identifier) { "$($_.Identifier)" } else { "$($_.FileName)" }) })
+        # A component that held no driver is not in the package either (Set-DATDellReportNonDriverRow)
+        $null = Set-DATDellReportNonDriverRow -Rows $merge.Rows -Identifiers @($nonDriverIdentifiers)
     }
     # The support page report gets the hardware IDs, now that the package is extracted: which IDs of
     # a driver in the driver pack no INF in the package covers
