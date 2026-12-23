@@ -15623,7 +15623,7 @@ function Merge-DATDellSupportPageComponent {
     if ($DriverPackInfo) {
         # The pack itself first, so the report says which pack the DriverPack columns come from
         $packRow = [pscustomobject][ordered]@{
-            Category = 'Driver pack'; Driver = [IO.Path]::GetFileName("$($DriverPackInfo.Path)"); Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match_Driver = ''; Match_Newest = ''
+            Category = 'Driver pack'; Driver = [IO.Path]::GetFileName("$($DriverPackInfo.Path)"); Result = 'Driver pack in DriverPackCatalog'; Match_Driver = ''; Match_Newest = ''
             DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
             SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
             DriverPack_Id = "$($DriverPackInfo.Identifier)"
@@ -15745,7 +15745,9 @@ function Add-DATDellReportHardwareId {
         what the package got). A driver that is only in the driver pack is then either an older
         release whose devices the package covers, or a driver for devices the package lacks: its
         Note says which. The IDs themselves go in a second report, one row per hardware ID
-        (HardwareIdRows), with InPackage Yes or No, as one driver can have thousands.
+        (HardwareIdRows), with Included Yes or No, as one driver can have thousands. Its Inf_Date is
+        yyyy-MM-dd, as in the driver source report, and an ID that an INF lists more than once (in
+        several models or install sections) is one row.
         Components holds the package's extracted components: Identifier, FileName and Infs
         (Get-DATInfHardwareId). Returns Notes (log lines) and HardwareIdRows.
     #>
@@ -15792,15 +15794,20 @@ function Add-DATDellReportHardwareId {
             }
         }
     }
-    # One row per hardware ID, INF and release, for the driver pack and the package
+    # One row per hardware ID, INF and release, for the driver pack and the package. An INF can list
+    # an ID in several sections (274 extra rows on Precision 7680, most in Intel ME), so a row
+    # that is the same as one before it is left out
     $idRows = [System.Collections.Generic.List[object]]::new()
+    $seenRow = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $sources = @(@($DriverPack | ForEach-Object { [pscustomobject]@{ Source = 'Driver pack'; Id = "$($_.Identifier)"; Item = $_ } }) +
         @($Components | ForEach-Object { [pscustomobject]@{ Source = 'Package'; Id = "$($_.Identifier)"; Item = $_ } }))
     foreach ($s in $sources) {
         foreach ($i in @($s.Item.Infs)) {
+            $infDate = ConvertTo-DATDellReportDate -Text $i.Date
             foreach ($h in @($i.HardwareIds)) {
+                if (-not $seenRow.Add("$h|$($s.Source)|$($s.Id)|$($i.Inf)|$($i.Version)|$infDate")) { continue }
                 $idRows.Add([pscustomobject][ordered]@{
-                    HardwareId = $h; Source = $s.Source; Release_Id = $s.Id; Inf = $i.Inf; Inf_Version = $i.Version; Inf_Date = $i.Date
+                    HardwareId = $h; Source = $s.Source; Release_Id = $s.Id; Inf = $i.Inf; Inf_Version = $i.Version; Inf_Date = $infDate
                     Included = $(if ($inPackage.Contains($h)) { 'Yes' } else { 'No' })
                 })
             }

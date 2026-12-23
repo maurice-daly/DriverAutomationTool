@@ -312,6 +312,11 @@ Assert-That (@($rows | Where-Object { $_.PSObject.Properties.Name -match '^(Driv
 $d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
 Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].Included -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
 Assert-That (@($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_51E0' }).Count -eq 2) 'an ID in both the driver pack and the package has a row for each'
+# Precision 7680, 2026-12-23: Inf_Date was MM/dd/yyyy as in DriverVer, and WiMan.inf listed IDs in several sections
+$wiman = [pscustomobject]@{ Inf = 'WiMan.inf'; Version = '2543.98.178.0'; Date = '07/18/1968'; HardwareIds = @('SWC\86B43EA6', 'SWC\86B43EA6', 'SWC\A3C034FB') }
+$hw2 = Add-DATDellReportHardwareId -Rows @() -DriverPack @([pscustomobject]@{ Identifier = 'G896W'; Infs = @($wiman) }) -Components @()
+Assert-That (@($hw2.HardwareIdRows).Count -eq 2) 'an ID an INF lists twice is one row in the hardware ID report'
+Assert-That (@($hw2.HardwareIdRows | Where-Object { $_.Inf_Date -ne '1968-07-18' }).Count -eq 0) 'the hardware ID report gives Inf_Date as yyyy-MM-dd'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host 'DCU selection: the version number decides which DUP of a driver is newest'
@@ -340,7 +345,7 @@ $rr = @(ConvertTo-DATDellReportRow -Rows @(
     [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Same release'; Match_Driver = 'Release ID'; Note = '' }
     [pscustomobject]@{ Category = 'Chipset'; Driver = 'Genesys'; Result = 'Older release on support page - left out'; Match_Driver = ''; Note = '' }
     [pscustomobject]@{ Category = 'chipset'; Driver = 'chipset: DAL.inf'; Result = 'Only in driver pack - not in package'; Match_Driver = ''; Note = '' }
-    [pscustomobject]@{ Category = 'Driver pack'; Driver = 'RRD1V'; Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match_Driver = ''; Note = '' }
+    [pscustomobject]@{ Category = 'Driver pack'; Driver = 'RRD1V'; Result = 'Driver pack in DriverPackCatalog'; Match_Driver = ''; Note = '' }
     [pscustomobject]@{ Category = 'Video'; Driver = 'Intel'; Result = 'DCU newer - DCU kept'; Match_Driver = ''; Note = '' }
     [pscustomobject]@{ Category = 'Modem'; Driver = 'Kit'; Result = 'Not a Dell Update Package - left out'; Match_Driver = ''; Note = '' }
 ))
