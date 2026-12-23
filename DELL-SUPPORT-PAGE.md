@@ -79,7 +79,7 @@ Every build writes a CSV, named in the build log, with one row per driver:
 
 `C:\ProgramData\Driver Automation Tool\Logs\DellDriverSources\<model>_<OS>_<time>.csv`
 
-The first row is the driver pack itself (release ID, version and date).
+The first row is the driver pack itself (file, release ID, version and date).
 
 To get only the reports, build with the tool's own platform **Download Only**: the drivers are
 downloaded and extracted and both CSV files are written, but no WIM or package is made. A model with
@@ -112,27 +112,34 @@ support page, `Urgent`, `Recommended` or `Optional` in DCU. Where both rate the 
 *Urgent* is the support page's *Critical*. Which INF files a release has, and which of its hardware
 IDs the package lacks, is in the hardware ID report.
 
-![The report for Latitude 5430](Content/Screenshots/DellSupportPageReport.png)
+![The report for Precision 7680](Content/Screenshots/DellSupportPageReport.png)
 
-The report for the Latitude 5430 (its left part). The five *Only in driver pack* rows are matched to
-the package components that cover their hardware IDs, for example 78FNP to 92FH5. On the *Older
-release on support page* rows, `Included_Id` is the newer release.
+The report for the Precision 7680 (its left part: what the package got and how it was decided). The
+two older NVIDIA releases are left out for the same INF files as 0WMKR, and the older Intel graphics
+release because the support page lists it next to T4V0G; on those rows `Included_Id` is the newer
+release. The two *Only in driver pack* rows are matched by hardware ID to the components that cover
+them. `Included_Importance` is Dell's rating, *Optional* for the smartcard keyboard.
 
 ### The hardware ID report
 
 A second CSV, `<model>_<OS>_<time>_HardwareIds.csv`, has one row per hardware ID: `HardwareId`,
-`Source` (`Driver pack` or `Package`), `Release_Id`, `Inf`, `Inf_Version`, `Inf_Date` and
-`Included` (`Yes` when an INF in the package lists the ID). Filter on a hardware ID from Device
-Manager to see which INF in the driver pack and in the package installs on it.
+`Source` (`Driver pack` or `Package`), `Release_Id`, `Inf`, `Inf_Version`, `Inf_Date`
+(`yyyy-MM-dd`) and `Included` (`Yes` when an INF in the package lists the ID). An ID that an INF lists
+in several sections is one row. Filter on a hardware ID from Device Manager to see which INF in the
+driver pack and in the package installs on it.
 
 It is a separate file because one driver can list thousands of IDs (the DisplayLink dock driver
 lists over 4,000) and a spreadsheet cell holds 32,767 characters.
 
-![The hardware ID report for Latitude 5430, filtered](Content/Screenshots/DellSupportPageHardwareIds.png)
+![The hardware ID report for Precision 7680, filtered](Content/Screenshots/DellSupportPageHardwareIds.png)
 
-Filtered on four IDs: the Intel HID Event Filter and the Intel Management Engine (`DEV_51E0`) are in
-both the driver pack and the package, in newer releases in the package, while `DEV_D270` and the
-display audio `DEV_2819` are only in older driver pack releases.
+Filtered on four IDs. The Intel HID Event Filter (`ACPI\INTC1070`) is in the driver pack as 2.2.2.1
+and in the package as 2.2.2.18, and the Meteor Lake chipset ID (`DEV_7E7F`) is in both. The
+Bluetooth UART `ACPI\INT33E0` and the Panther Lake `DEV_E35D` are only in older driver pack
+releases (YH9JW and TH1TK), whose newer releases in the package dropped them. Neither has the
+model's SystemID, so the older releases count as replaced and are
+[not added](#the-driver-pack-no-driver-disappears). Intel dates its chipset INF files 1968-07-18,
+so that any other driver for the same device wins over them.
 
 ### Drivers only in the driver pack
 
@@ -692,6 +699,7 @@ support page's *Critical*.
 |---|---|
 | NVIDIA: three releases on the support page, 0WMKR 32.0.15.9734, FHX9P 31.0.15.3808 and R56J1 31.0.15.2892 | The two older left out for the same INF files |
 | Intel graphics CYDTT 7084 next to T4V0G 7092 | CYDTT left out |
+| The hardware ID report gave `Inf_Date` as `MM/dd/yyyy`, as in the INF's `DriverVer`, and had 274 extra copies of rows (an ID that an INF lists in several sections, most of them in Intel ME G896W) | `yyyy-MM-dd`, and one row each |
 | 151 driver pack IDs not in the package: NVIDIA HV7FV (74 IDs of other Dell models), and older chipset, Bluetooth, Wi-Fi and Intel ME releases | NVIDIA not counted. The six older releases are [replaced](#the-driver-pack-no-driver-disappears), and the IDs they have and the newer lack are noted on the newer rows |
 
 The ratings were *Critical*, *Recommended* and *Optional* (Dell USB Smartcard Keyboard) on the
