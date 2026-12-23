@@ -750,11 +750,34 @@ hardware ID report had no duplicate rows.
 | Finding | Now |
 |---|---|
 | Intel Ethernet: Dell lists DCU's 1CC81 (Intel PROSet 23.5.2.1, 2019) as an older version of VP20T, so 1CC81 was left out. Its file name also matched the support page's 140X5 (20.0.3.35, 2026), and the higher number made 1CC81 the newer of that pair, so 140X5 was left out too. The row said `Included` `Yes` for 1CC81, which the package did not have | A DCU release that a newer one replaces no longer keeps a page release out: 140X5 is *Only on support page - added* |
-| The driver pack check added XX4J1 (`E1D68x64.inf`, the onboard I219, `DEV_0D4C` and others) and X0VX3 (`ixt68x64.inf` and others, add-in cards), as the package had no driver for their IDs | With 140X5 in the package, XX4J1 is expected to be covered by it; to be confirmed in the next run |
+| The driver pack check added XX4J1 (`E1D68x64.inf`, the onboard I219, `DEV_0D4C` and others) and X0VX3 (`ixt68x64.inf` and others, add-in cards), as the package had no driver for their IDs | Run again with 140X5 in the package: XX4J1 is *Only in driver pack - not in package*, all 334 of its IDs covered by 140X5 and VP20T. X0VX3 is still added, for 16 IDs of Intel X540 add-in cards (`DEV_1528`) |
 | *Dell Watchdog Timer Driver*: the DCU and support page release KDC02 2.0.0.1 is an installer with no driver, and the older RWM04 1.2.1.0 is listed next to it | The driver pack's RWM04 1.2.1.0 is packaged |
 | AMD Radeon R5 430 (KWT1N) and R550/R540 (7GYJN) next to Radeon 550/540/RX 640 R3CCG | Left out: the IDs only they have are not in the driver pack |
 | Two NVIDIA releases share `nvdd.inf`, with 1 and 74 IDs the other lacks | Both kept, as hardware variants |
 | Intel RST: the support page's 17.9.6.1019 has an earlier date than DCU's 17.9.1.1009 | The version number decided, and the report says so |
+
+</details>
+
+### Report, Pro Max 16 Plus MB16250
+
+<details>
+<summary>A mobile workstation with Intel and NVIDIA graphics, 23 December 2026</summary>
+
+SystemIDs 0D12 and 0E86, Windows 11 26H2, *Download Only*: 32 rows and 25,522 hardware ID rows in
+31 minutes. Every date was `yyyy-MM-dd`. Rows with the same ID, release and INF name are not
+duplicates: they are the same release in the driver pack and in the package (Cirrus Logic audio
+76V3X is in both), or two INF files of the same name in different folders (Qualcomm `qcude.inf`
+0.2.0.7 and 0.2.0.8 in R43C8).
+
+| Finding | Now |
+|---|---|
+| Three Intel graphics releases in the package: 4NMCR 32.0.101.9150 (DCU and support page), and from the support page V7WC4 32.0.101.8724 and XR7M4 32.0.101.8132. All have `iigd_dch.inf` and `iigd_ext.inf`. XR7M4 has 14 IDs 4NMCR lacks and V7WC4 3, among them `PCI\VEN_8086&DEV_B640` and `DEV_7D60`, which are in the driver pack | Both kept, by the rule that an older release stays when it has a driver pack ID the newer lacks |
+| 4NMCR has no `DEV_B640` at all. The driver pack's T43TD 32.0.101.8860 has `DEV_B640&SUBSYS_0D121028` and `SUBSYS_0E861028`, the model's own. In the package, `SUBSYS_0D121028` is only in XR7M4 8132 and the generic `DEV_B640` in V7WC4 and XR7M4 | A device with `DEV_B640` gets 8132 or 8724, older than the driver pack's 8860. Not changed: the driver pack check counts an ID as covered when any package driver has it, whatever its version |
+| 186 rows of T43TD are `Included` `No` in the hardware ID report (94 IDs, `DEV_7D60` with other Dell SUBSYS), while the graphics row notes 1 ID the package lacks | As described: the hardware ID report compares exact IDs, the row counts an ID covered by its general form (all 94 have `PCI\VEN_8086&DEV_7D60` in the package) |
+| Intel PCIe Ethernet YNHT8 and the dock's N48DT, both 2.1.5.15 A06 of 2026-12-15 with the same INF files | YNHT8 left out. The note says N48DT is newer, though the two are the same version (`Match_Newest` *None*) |
+| Chipset: the support page's C3XRM replaces the driver pack's TH1TK, which has 55 IDs C3XRM lacks (Lakefield and Panther Lake) | Not added: none has the model's SystemID |
+| NVIDIA RTX PRO Blackwell 29HTK 32.0.15.8197 next to 0WMKR 32.0.15.9734, the same INF files and all 274 IDs | 29HTK left out |
+| For 15 drivers Dell names a successor that is not on the model's page | Noted, not taken |
 
 </details>
 
