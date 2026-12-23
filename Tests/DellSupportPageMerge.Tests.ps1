@@ -42,6 +42,18 @@ Assert-That ($m.Rows[0].DCU_Version -eq '32.0.100.4100, A06' -and $m.Rows[0].Sup
 Assert-That ($m.Rows[0].Included_Id -eq 'F7XT7' -and $m.Rows[0].Included_Version -eq '32.0.100.5540, A09' -and $m.Rows[0].Included_ReleaseDate -eq '2026-12-11T00:00:00') 'Included has the version and date of what the package got'
 Assert-That ($m.Rows[0].Note -like 'Renamed*') 'the report notes the rename'
 
+Write-Host 'DCU lists the same release and an older one of the driver (Pro 14 Plus, December 2026)'
+$m = Merge-DATDellSupportPageComponent -CatalogSelected @(
+    New-Dcu 'CG7GP' 'Intel Innovation Platform Framework Driver' 'A15' '2.5.10200.2201' 'December 11, 2026' 'Intel-Innovation-Platform-Framework-and-Provider_CG7GP_WIN64_2.5.10200.2201_A15.EXE'
+    New-Dcu 'H5G7M' 'Intel Innovation Platform Framework Driver' 'A04' '2.2.10204.8' 'March 10, 2025' 'Intel-Innovation-Platform-Framework_H5G7M_WIN64_2.2.10204.8_A04.EXE'
+) -SupportDrivers @(
+    New-Page 'CG7GP' 'Intel Innovation Platform Framework Driver' '2.5.10200.2201, A15' '2026-12-11T00:00:00' 'Intel-Innovation-Platform-Framework-and-Provider_CG7GP_WIN64_2.5.10200.2201_A15.EXE' @('H5G7M')
+)
+$ipf = @(ConvertTo-DATDellReportRow -Rows $m.Rows)
+Assert-That ((Get-InPackage $m) -eq 'CG7GP') 'only the release both have is packaged'
+Assert-That ($ipf.Count -eq 1 -and $ipf[0].Result -eq 'Same release' -and $ipf[0].Included_Source -eq 'DCU and support page') 'the row says the same release, from both sources'
+Assert-That ($ipf[0].DCU_Id -eq 'CG7GP / H5G7M' -and $ipf[0].Note -like '*DCU also lists the older H5G7M 2.2.10204.8, A04*left out*') 'and names the older DCU release that was left out'
+
 Write-Host 'Older release listed next to the newer one on the support page'
 $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
     New-Page 'KVWVW' 'Intel Rapid Storage Technology Driver and Application' '20.3.2.1007, A08' '2026-10-14T00:00:00' 'Intel-Rapid-Storage-Technology-Driver-and-Application_KVWVW_WIN64_20.3.2.1007_A08.EXE'

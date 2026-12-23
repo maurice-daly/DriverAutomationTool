@@ -15448,6 +15448,14 @@ function Merge-DATDellSupportPageComponent {
             $result = 'DCU newer - DCU kept'
             $used = @($own | Where-Object { $_.PageNewer -lt 0 } | ForEach-Object { $_.Dcu })
             $notes.Add("$($s.Name): DCU $(& $joinField $used 'Version') ($(& $joinField $used 'Identifier')) is newer than the support page's $($s.Version) ($($s.Identifier)) -- DCU's is used")
+        } elseif (@($own | Where-Object { $_.Match -eq 'Release ID' }).Count -gt 0) {
+            # DCU has the same release, and can also list older ones of the driver (Intel Innovation Platform
+            # Framework on the Pro 14 Plus: CG7GP and the older H5G7M): the package gets the release both have
+            $result = 'Same release'
+            $used = @($s)
+            foreach ($l in @($own | Where-Object { $_.Match -ne 'Release ID' -and $_.PageNewer -gt 0 })) {
+                $noteParts.Add("DCU also lists the older $($l.Dcu.Identifier) $(& $versionOf $l.Dcu) ($($l.Match)), left out")
+            }
         } elseif (@($own | Where-Object { $_.PageNewer -gt 0 }).Count -gt 0) {
             $result = 'Support page newer'
             $used = @($s)
