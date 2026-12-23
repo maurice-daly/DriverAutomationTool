@@ -44,7 +44,7 @@ try {
     Write-Host 'A download that stopped part of the way'
     Reset-Case -Partial '12345' -Append '67890' -Exit 0
     $r = Invoke-DATCurlResume -CurlPath $fake -CurlArgs $curlArgs -Destination $dest -ExpectedSize 10
-    $calls = Get-Calls
+    $calls = @(Get-Calls)
     Assert-That ($r -eq $true) 'curl completes the file, so there is no fallback'
     Assert-That ($calls.Count -eq 1 -and $calls[0].StartsWith('--continue-at - --location')) 'curl is run once, with --continue-at - before the original arguments'
     Assert-That ([IO.File]::ReadAllText($dest) -eq '1234567890') 'the missing bytes are added to the partial file, which is kept'
