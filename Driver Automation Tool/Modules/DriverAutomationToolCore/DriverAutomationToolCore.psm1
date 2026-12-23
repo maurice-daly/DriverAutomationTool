@@ -15784,6 +15784,20 @@ function Add-DATDellReportHardwareId {
     return [pscustomobject]@{ Notes = $notes.ToArray(); HardwareIdRows = @($idRows | Sort-Object HardwareId, Source, Release_Id) }
 }
 
+function Test-DATDellOtherModelHardwareId {
+    <#
+    .SYNOPSIS
+        True for a hardware ID of a device in another Dell model: SUBSYS_<id>1028, where <id> is
+        not one of this model's SystemIDs. Dell's subsystem ID is the SystemID, so such a device
+        cannot be in this model. The driver packs list many models: on Precision 7680 (0C41) the
+        pack's NVIDIA driver had 74 IDs such as SUBSYS_062B1028. Without SystemIDs it is never true.
+    #>
+    param ([string]$Id, [string[]]$SystemIds = @())
+    if (@($SystemIds).Count -eq 0) { return $false }
+    if ("$Id" -match 'SUBSYS_([0-9A-F]{4})1028') { return (@($SystemIds | ForEach-Object { "$_".Trim().ToUpperInvariant() }) -notcontains $Matches[1].ToUpperInvariant()) }
+    $false
+}
+
 function Get-DATHardwareIdForm {
     <#
     .SYNOPSIS
@@ -15826,16 +15840,17 @@ function Add-DATDellDriverPackCoverage {
         extracted pack. Its row (Only in driver pack) becomes From the driver pack - hardware the
         package lacks, or a new row is added when the driver had none of its own. On Pro Micro
         Plus QBM1250 the Intel Bluetooth T33YW has no ibtpci.inf, which the driver pack's C9M9C has.
+        An ID of a device in another Dell model (Test-DATDellOtherModelHardwareId) does not count.
         Returns Added (Identifier, PackDriver, Dir, Uncovered) and NewRows.
     #>
-    param ([object[]]$Rows = @(), [object[]]$PackDrivers = @(), [object[]]$Components = @(), [Parameter(Mandatory)][string]$StagingDirectory)
+    param ([object[]]$Rows = @(), [object[]]$PackDrivers = @(), [object[]]$Components = @(), [Parameter(Mandatory)][string]$StagingDirectory, [string[]]$SystemIds = @())
     $covered = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($c in @($Components)) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { if ($h) { [void]$covered.Add("$h".ToUpperInvariant()) } } } }
     $added = [System.Collections.Generic.List[object]]::new(); $newRows = [System.Collections.Generic.List[object]]::new()
     $columns = @(if (@($Rows).Count) { @($Rows)[0].PSObject.Properties.Name })
     foreach ($pd in @($PackDrivers)) {
         if (-not $pd.Dir -or -not (Test-Path -LiteralPath $pd.Dir)) { continue }
-        $uncovered = @(@($pd.Infs | ForEach-Object { $_.HardwareIds }) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { -not (Test-DATHardwareIdCovered -Id $_ -Covered $covered) })
+        $uncovered = @(@($pd.Infs | ForEach-Object { $_.HardwareIds }) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { -not (Test-DATDellOtherModelHardwareId -Id $_ -SystemIds $SystemIds) -and -not (Test-DATHardwareIdCovered -Id $_ -Covered $covered) })
         if ($uncovered.Count -eq 0) { continue }
         $dest = Join-Path $StagingDirectory "DriverPack_$($pd.Identifier)"
         if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $pd.Dir -Destination $dest -Recurse -Force }
@@ -15875,10 +15890,10 @@ function Select-DATDellSameInfRelease {
         Compare-DATDellRelease) and Infs (Get-DATInfHardwareId). Returns Older and Newer pairs.
     #>
     [CmdletBinding()]
-    param ([object[]]$Components = @(), [string[]]$PackHardwareIds = @())
+    param ([object[]]$Components = @(), [string[]]$PackHardwareIds = @(), [string[]]$SystemIds = @())
     # No pair may leave a hardware ID of the driver pack without a driver: the older is only left
     # out when the newer has a driver for each of its IDs that the driver pack has (Tom 2026-12-23)
-    $guardIds = [System.Collections.Generic.HashSet[string]]::new([string[]]@($PackHardwareIds | Where-Object { $_ } | ForEach-Object { "$_".ToUpperInvariant() }), [System.StringComparer]::OrdinalIgnoreCase)
+    $guardIds = [System.Collections.Generic.HashSet[string]]::new([string[]]@($PackHardwareIds | Where-Object { $_ -and -not (Test-DATDellOtherModelHardwareId -Id $_ -SystemIds $SystemIds) } | ForEach-Object { "$_".ToUpperInvariant() }), [System.StringComparer]::OrdinalIgnoreCase)
     $pairs = & {
     $keyOf = { param($c) (@($c.Infs | ForEach-Object { "$($_.Inf)".ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique) -join '|') }
     $paired = [System.Collections.Generic.HashSet[object]]::new()
@@ -16589,7 +16604,7 @@ function Invoke-DATDellLatestDriverPackage {
                 if (-not (Test-Path -LiteralPath $dir)) { continue }
                 [pscustomobject]@{ Identifier = $s.Identifier; FileName = $s.FileName; Release = $s; Dir = $dir; Infs = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName }) }
             })
-        foreach ($pair in @(Select-DATDellSameInfRelease -Components $reportComponents -PackHardwareIds @(if ($packContent) { $packContent.Drivers | ForEach-Object { $_.Infs } | ForEach-Object { $_.HardwareIds } }))) {
+        foreach ($pair in @(Select-DATDellSameInfRelease -Components $reportComponents -SystemIds $systemSKUs -PackHardwareIds @(if ($packContent) { $packContent.Drivers | ForEach-Object { $_.Infs } | ForEach-Object { $_.HardwareIds } }))) {
             $o = $pair.Older; $n = $pair.Newer
             Remove-Item -LiteralPath $o.Dir -Recurse -Force -ErrorAction SilentlyContinue
             $oid = if ($o.Identifier) { "$($o.Identifier)" } else { "$($o.FileName)" }
@@ -16622,7 +16637,7 @@ function Invoke-DATDellLatestDriverPackage {
         # No driver of the driver pack disappears: what it has hardware for that the package has no
         # driver for is packaged from it (Add-DATDellDriverPackCoverage)
         if ($packContent) {
-            $cov = Add-DATDellDriverPackCoverage -Rows @($merge.Rows) -PackDrivers @($packContent.Drivers) -Components $reportComponents -StagingDirectory $stagingDir
+            $cov = Add-DATDellDriverPackCoverage -Rows @($merge.Rows) -PackDrivers @($packContent.Drivers) -Components $reportComponents -StagingDirectory $stagingDir -SystemIds $systemSKUs
             if (@($cov.NewRows).Count) { $merge.Rows = @(@($merge.Rows) + @($cov.NewRows)) }
             foreach ($a in @($cov.Added)) {
                 Write-DATLogEntry -Value "[Dell Support] The package had no driver for $(@($a.Uncovered).Count) hardware ID(s) of the driver pack's $($a.PackDriver.Name) ($($a.Identifier)): packaged from the driver pack" -Severity 2

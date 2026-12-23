@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -419,6 +419,7 @@ Write-Host 'No driver of the driver pack disappears'
 $forms = @(Get-DATHardwareIdForm -Id 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028&REV_04')
 Assert-That (($forms -join ',') -eq 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028&REV_04,PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028,PCI\VEN_8086&DEV_7D60') 'an ID and its more general forms, down to vendor and device'
 $set = [System.Collections.Generic.HashSet[string]]::new([string[]]@('PCI\VEN_8086&DEV_7D60'), [System.StringComparer]::OrdinalIgnoreCase)
+Assert-That ((Test-DATDellOtherModelHardwareId -Id 'PCI\VEN_10DE&DEV_1340&SUBSYS_062B1028' -SystemIds @('0C41')) -and -not (Test-DATDellOtherModelHardwareId -Id 'PCI\VEN_8086&DEV_2723&SUBSYS_00848086' -SystemIds @('0C41')) -and -not (Test-DATDellOtherModelHardwareId -Id 'PCI\VEN_10DE&DEV_1340&SUBSYS_0C411028' -SystemIds @('0C41'))) 'only a Dell SUBSYS with another SystemID is another model''s device'
 Assert-That ((Test-DATHardwareIdCovered -Id 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028' -Covered $set) -and -not (Test-DATHardwareIdCovered -Id 'IBTPCI\PCIDEVICE' -Covered $set)) 'a general ID covers the specific one; an ID without & needs itself'
 $guardPack = @('PCI\VEN_8086&DEV_5690')
 Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $f6, $arc) -PackHardwareIds $guardPack | Where-Object { $_.Older.Identifier -eq '0FFPJ' }).Count -eq 0) 'a pair is never made when the newer lacks an ID of the older that the driver pack has'
@@ -442,6 +443,9 @@ try {
     $cov = Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $packDrivers -Components $pkgComponents -StagingDirectory $cvStage
     Assert-That (@($cov.Added).Count -eq 1 -and $cov.Added[0].Identifier -eq 'C9M9C' -and (Test-Path -LiteralPath (Join-Path $cvStage 'DriverPack_C9M9C\ibtpci.inf'))) 'a pack driver with hardware the package lacks is packaged from the pack'
     Assert-That (@($cov.Added | Where-Object Identifier -eq 'W8X2C').Count -eq 0) 'a pack driver whose hardware the package covers with a general ID is not'
+    $nv = @([pscustomobject]@{ Identifier = 'HV7FV'; Dir = $btDir; Name = 'Video: nvdm.inf'; Category = 'Video'; Version = '1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'nvdm.inf'; HardwareIds = @('PCI\VEN_10DE&DEV_1340&SUBSYS_062B1028') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $nv -Components $pkgComponents -StagingDirectory $cvStage -SystemIds @('0C41')).Added).Count -eq 0) 'a device of another Dell model (SUBSYS_062B1028 on Precision 7680, 0C41) does not count'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $nv -Components $pkgComponents -StagingDirectory $cvStage -SystemIds @('062B')).Added).Count -eq 1) 'the model''s own SystemID in SUBSYS does'
     $cr = @(ConvertTo-DATDellReportRow -Rows @($cov.NewRows))
     Assert-That (@($cov.NewRows).Count -eq 1 -and $cr[0].Included -eq 'Yes' -and $cr[0].Included_Source -eq 'Driver pack' -and $cr[0].Note -like '*IBTPCI\PCIDEVICE*' -and $cvRows[0].Result -eq 'Same release') 'it gets a row of its own, and the packaged driver''s row is unchanged'
 } finally { Remove-Item -LiteralPath $cvDir -Recurse -Force -ErrorAction SilentlyContinue }
