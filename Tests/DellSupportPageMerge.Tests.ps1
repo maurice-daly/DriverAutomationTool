@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -415,10 +415,43 @@ Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $arc) -PackHardwa
 Assert-That (@(Select-DATDellSameInfRelease -Components @($wifi, $bt) -PackHardwareIds @('PCI\VEN_8086&DEV_0000')).Count -eq 0) 'no INF file in common: two drivers, whatever the pack has'
 $noCommonId = [pscustomobject]@{ Identifier = 'G3OTH'; FileName = 'G3OTH.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '1'; HardwareIds = @('PCI\VEN_8086&DEV_1111') }); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
 Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $noCommonId) -PackHardwareIds @('PCI\VEN_8086&DEV_7D51')).Count -eq 0) 'no hardware ID in common: two drivers'
+Write-Host 'No driver of the driver pack disappears'
+$forms = @(Get-DATHardwareIdForm -Id 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028&REV_04')
+Assert-That (($forms -join ',') -eq 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028&REV_04,PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028,PCI\VEN_8086&DEV_7D60') 'an ID and its more general forms, down to vendor and device'
+$set = [System.Collections.Generic.HashSet[string]]::new([string[]]@('PCI\VEN_8086&DEV_7D60'), [System.StringComparer]::OrdinalIgnoreCase)
+Assert-That ((Test-DATHardwareIdCovered -Id 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028' -Covered $set) -and -not (Test-DATHardwareIdCovered -Id 'IBTPCI\PCIDEVICE' -Covered $set)) 'a general ID covers the specific one; an ID without & needs itself'
+$guardPack = @('PCI\VEN_8086&DEV_5690')
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $f6, $arc) -PackHardwareIds $guardPack | Where-Object { $_.Older.Identifier -eq '0FFPJ' }).Count -eq 0) 'a pair is never made when the newer lacks an ID of the older that the driver pack has'
+$f6b = [pscustomobject]@{ Identifier = '6F6N1'; FileName = '6F6N1.EXE'; Infs = @(& $gfxInfs '32.0.101.8724') + @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '1'; HardwareIds = @('PCI\VEN_8086&DEV_ABCD') }); Release = $f6.Release }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $f6b) -PackHardwareIds @('PCI\VEN_8086&DEV_ABCD')).Count -eq 0) 'also with the same INF files'
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $f6b) -PackHardwareIds @('PCI\VEN_8086&DEV_7D51')).Count -eq 1) 'and the pair stands when the pack has no ID that would be lost'
+$cvDir = Join-Path ([IO.Path]::GetTempPath()) ("DATCoverage-" + [guid]::NewGuid().ToString('N'))
+$btDir = Join-Path $cvDir 'pack\Network\C9M9C_A00-00'; $gpDir = Join-Path $cvDir 'pack\Video\W8X2C_A00-00'; $cvStage = Join-Path $cvDir 'Staging'
+New-Item -ItemType Directory -Force -Path $btDir, $gpDir, $cvStage | Out-Null
+Set-Content -LiteralPath (Join-Path $btDir 'ibtpci.inf') -Value '[Version]'
+$packDrivers = @(
+    [pscustomobject]@{ Identifier = 'C9M9C'; Dir = $btDir; Name = 'Network: ibtpci.inf, ibtusb.inf'; Category = 'Network'; Version = '24.50.0.4'; ReleaseDate = '01/01/2026'; Type = 'DRVR'
+        Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; HardwareIds = @('IBTPCI\PCIDEVICE') }, [pscustomobject]@{ Inf = 'ibtusb.inf'; HardwareIds = @('USB\VID_8087&PID_0037') }) }
+    [pscustomobject]@{ Identifier = 'W8X2C'; Dir = $gpDir; Name = 'Video: iigd_dch.inf'; Category = 'Video'; Version = '1'; ReleaseDate = ''; Type = 'DRVR'
+        Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; HardwareIds = @('PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028') }) }
+)
+$pkgComponents = @([pscustomobject]@{ Identifier = 'T33YW'; FileName = 'BT.EXE'; Infs = @([pscustomobject]@{ Inf = 'ibtusb.inf'; HardwareIds = @('USB\VID_8087&PID_0037') }) }
+    [pscustomobject]@{ Identifier = '0FFPJ'; FileName = 'GFX.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch_d.inf'; HardwareIds = @('PCI\VEN_8086&DEV_7D60') }) })
+$cvRows = @([pscustomobject][ordered]@{ Category = 'Network'; Driver = 'Intel Bluetooth'; Result = 'Same release'; Included_Id = 'T33YW'; Included_Version = '24.80.0.2'; Included_ReleaseDate = ''; Included_File = 'BT.EXE'; DriverPack_Id = 'C9M9C'; DriverPack_Version = '24.50.0.4'; DriverPack_ReleaseDate = ''; DriverPack_Type = 'DRVR'; Note = '' })
+try {
+    $cov = Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $packDrivers -Components $pkgComponents -StagingDirectory $cvStage
+    Assert-That (@($cov.Added).Count -eq 1 -and $cov.Added[0].Identifier -eq 'C9M9C' -and (Test-Path -LiteralPath (Join-Path $cvStage 'DriverPack_C9M9C\ibtpci.inf'))) 'a pack driver with hardware the package lacks is packaged from the pack'
+    Assert-That (@($cov.Added | Where-Object Identifier -eq 'W8X2C').Count -eq 0) 'a pack driver whose hardware the package covers with a general ID is not'
+    $cr = @(ConvertTo-DATDellReportRow -Rows @($cov.NewRows))
+    Assert-That (@($cov.NewRows).Count -eq 1 -and $cr[0].Included -eq 'Yes' -and $cr[0].Included_Source -eq 'Driver pack' -and $cr[0].Note -like '*IBTPCI\PCIDEVICE*' -and $cvRows[0].Result -eq 'Same release') 'it gets a row of its own, and the packaged driver''s row is unchanged'
+} finally { Remove-Item -LiteralPath $cvDir -Recurse -Force -ErrorAction SilentlyContinue }
+
 $buildText = Get-Content -Raw -LiteralPath $psm1
 $iRule = $buildText.IndexOf('Select-DATDellSameInfRelease -Components $reportComponents')
 $iWim = $buildText.IndexOf('# -- 6. Package via the common WIM pipeline')
 Assert-That ($iRule -gt 0 -and $iRule -lt $iWim) 'the build applies the rule after extraction and before the WIM is made'
+$iCover = $buildText.IndexOf('Add-DATDellDriverPackCoverage -Rows @($merge.Rows)')
+Assert-That ($iCover -gt $iRule -and $iCover -lt $iWim) 'the driver pack check runs after the rules that leave components out, and before the WIM is made'
 Assert-That ($buildText.Contains('@($extractedIdentifiers) + @($nonDriverIdentifiers) + @($sameInfIdentifiers)') -and $buildText.Contains('- $nonDriverIdentifiers.Count - $sameInfIdentifiers.Count')) 'a component left out counts as settled, not as a failure or a changed set'
 
 if ($script:failed -gt 0) { Write-Host "$($script:failed) failed" -ForegroundColor Red; exit 1 }
