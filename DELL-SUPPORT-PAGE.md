@@ -458,6 +458,7 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Configuration Manager](#configuration-manager-latitude-5430) | Latitude 5430 | Created and distributed in two labs |
 | [BIOS](#bios-catalog-against-the-support-page) | 8 | Same versions, all hashes matched |
 | [Configuration Manager and report](#configuration-manager-and-report-dell-pro-14-plus-pb14250) | Dell Pro 14 Plus PB14250 | 27 drivers; the renamed graphics pair led to the same INF rule |
+| [Report, OptiPlex 7080](#report-optiplex-7080) | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
 | [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
@@ -734,6 +735,26 @@ support page, and *Urgent* in DCU.
 The report took 34 minutes the first time. Run again with the [kept files](#downloads), on a VM
 with 6 processors and 16 GB and without the tool's Defender scan of the DUPs (turned off for these
 lab reports, as nothing from them is used), it took 21 minutes.
+
+</details>
+
+### Report, OptiPlex 7080
+
+<details>
+<summary>An older desktop with add-in cards, 23 December 2026</summary>
+
+SystemIDs 09A4 and 09A5, Windows 11 26H2, *Download Only*: 32 rows and 27,493 hardware ID rows in
+43 minutes (the 2.7 GB driver pack came at about 1.4 MB/s). Every date was `yyyy-MM-dd`, and the
+hardware ID report had no duplicate rows.
+
+| Finding | Now |
+|---|---|
+| Intel Ethernet: Dell lists DCU's 1CC81 (Intel PROSet 23.5.2.1, 2019) as an older version of VP20T, so 1CC81 was left out. Its file name also matched the support page's 140X5 (20.0.3.35, 2026), and the higher number made 1CC81 the newer of that pair, so 140X5 was left out too. The row said `Included` `Yes` for 1CC81, which the package did not have | A DCU release that a newer one replaces no longer keeps a page release out: 140X5 is *Only on support page - added* |
+| The driver pack check added XX4J1 (`E1D68x64.inf`, the onboard I219, `DEV_0D4C` and others) and X0VX3 (`ixt68x64.inf` and others, add-in cards), as the package had no driver for their IDs | With 140X5 in the package, XX4J1 is expected to be covered by it; to be confirmed in the next run |
+| *Dell Watchdog Timer Driver*: the DCU and support page release KDC02 2.0.0.1 is an installer with no driver, and the older RWM04 1.2.1.0 is listed next to it | The driver pack's RWM04 1.2.1.0 is packaged |
+| AMD Radeon R5 430 (KWT1N) and R550/R540 (7GYJN) next to Radeon 550/540/RX 640 R3CCG | Left out: the IDs only they have are not in the driver pack |
+| Two NVIDIA releases share `nvdd.inf`, with 1 and 74 IDs the other lacks | Both kept, as hardware variants |
+| Intel RST: the support page's 17.9.6.1019 has an earlier date than DCU's 17.9.1.1009 | The version number decided, and the report says so |
 
 </details>
 

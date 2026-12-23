@@ -54,6 +54,19 @@ Assert-That ((Get-InPackage $m) -eq 'CG7GP') 'only the release both have is pack
 Assert-That ($ipf.Count -eq 1 -and $ipf[0].Result -eq 'Same release' -and $ipf[0].Included_Source -eq 'DCU and support page') 'the row says the same release, from both sources'
 Assert-That ($ipf[0].DCU_Id -eq 'CG7GP / H5G7M' -and $ipf[0].Note -like '*DCU also lists the older H5G7M 2.2.10204.8, A04*left out*') 'and names the older DCU release that was left out'
 
+Write-Host 'A DCU release that a newer one replaces does not keep a page release out (OptiPlex 7080, December 2026)'
+$m = Merge-DATDellSupportPageComponent -CatalogSelected @(
+    New-Dcu '1CC81' 'Intel PCIe Ethernet Controller Driver' 'A12' '23.5.2.1' 'June 19, 2019' 'Intel-PCIe-Ethernet-Controller-Driver_1CC81_WIN_23.5.2.1_A12_03.EXE'
+    New-Dcu 'VP20T' 'Intel PCIe Ethernet Network Driver' 'A13' '24.1.0.0' 'November 12, 2019' 'Intel-PCIe-Ethernet-Network-Driver_VP20T_WIN_24.1.0.0_A13_04.EXE'
+) -SupportDrivers @(
+    New-Page 'VP20T' 'Intel PCIe Ethernet Network Driver' '24.1.0.0, A13' '2019-11-15T00:00:00' 'Intel-PCIe-Ethernet-Network-Driver_VP20T_WIN_24.1.0.0_A13_04.EXE' @('1CC81')
+    New-Page '140X5' 'Intel PCIe Ethernet Controller Driver' '20.0.3.35, A08' '2026-11-02T00:00:00' 'Intel-PCIe-Ethernet-Controller-Driver_140X5_WIN64_20.0.3.35_A08.EXE'
+)
+$eth = @($m.Rows | Where-Object { $_.SupportPage_Id -eq '140X5' })
+Assert-That ((Get-InPackage $m) -eq '140X5,VP20T') 'the page release is packaged when the DCU release that looked newer is itself replaced'
+Assert-That ($eth.Count -eq 1 -and $eth[0].Result -eq 'Only on support page - added' -and $eth[0].Included_Id -eq '140X5') 'its row says what the package got'
+Assert-That ($eth[0].Note -like "*DCU's 1CC81 23.5.2.1, A12 has the same file name*") 'and names the DCU release that no longer decides'
+
 Write-Host 'Older release listed next to the newer one on the support page'
 $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
     New-Page 'KVWVW' 'Intel Rapid Storage Technology Driver and Application' '20.3.2.1007, A08' '2026-10-14T00:00:00' 'Intel-Rapid-Storage-Technology-Driver-and-Application_KVWVW_WIN64_20.3.2.1007_A08.EXE'

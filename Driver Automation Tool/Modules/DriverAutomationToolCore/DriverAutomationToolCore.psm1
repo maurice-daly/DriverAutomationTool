@@ -15521,6 +15521,12 @@ function Merge-DATDellSupportPageComponent {
     # 3. The newer of each linked pair is used. A tie goes to the page, as both are the same release.
     $selected = [System.Collections.Generic.List[object]]::new()
     $dcuDropped = @($catalog | Where-Object { $c = $_; @($links | Where-Object { $_.Dcu -eq $c -and $_.PageNewer -ge 0 }).Count -gt 0 })
+    # A DCU release that a page release replaces is not packaged, so it cannot keep another page release
+    # out either. OptiPlex 7080, December 2026: Dell lists DCU's 1CC81 (Intel PROSet 23.5.2.1, 2019) as an
+    # older version of VP20T, and its file name matched 140X5 (20.0.3.35, 2026), whose lower number made
+    # 1CC81 look newer, so neither 1CC81 nor 140X5 was packaged
+    $staleLinks = @($links | Where-Object { $_.PageNewer -lt 0 -and $dcuDropped -contains $_.Dcu })
+    foreach ($l in $staleLinks) { [void]$links.Remove($l) }
     $pageDropped = @($support | Where-Object { $s = $_; @($links | Where-Object { $_.Page -eq $s -and $_.PageNewer -lt 0 }).Count -gt 0 })
     foreach ($s in $support) { if ($pageDropped -notcontains $s) { $selected.Add($s) } }
     foreach ($c in $catalog) { if ($dcuDropped -notcontains $c) { $selected.Add($c) } }
@@ -15559,6 +15565,9 @@ function Merge-DATDellSupportPageComponent {
                 $noteParts.Add("DCU's release date is later, but Dell lists $($l.Dcu.Identifier) as an older version")
             }
             if ($l.Compare.VersionDisagrees) { $noteParts.Add("The release dates point the other way than the version numbers ($($l.Dcu.VendorVersion) $($l.Dcu.Version), $($l.Dcu.ReleaseDate) / $($s.Version), $($s.ReleaseDate)): the version number decided") }
+        }
+        foreach ($l in @($staleLinks | Where-Object { $_.Page -eq $s })) {
+            $noteParts.Add("DCU's $($l.Dcu.Identifier) $(& $versionOf $l.Dcu) has the same file name and a higher version number, but a newer release replaces it, so this one is packaged")
         }
         if ($s.Successor) { $noteParts.Add("Dell names $($s.Successor) as its successor, which the support page does not list for this model") }
         $pack = & $packFor (@($s.Identifier) + @($s.OlderIds) + @($dcu | ForEach-Object { & $dcuReleases $_ }))
