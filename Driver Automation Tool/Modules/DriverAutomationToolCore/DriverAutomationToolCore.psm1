@@ -15847,13 +15847,20 @@ function Add-DATDellDriverPackCoverage {
     $covered = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($c in @($Components)) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { if ($h) { [void]$covered.Add("$h".ToUpperInvariant()) } } } }
     $added = [System.Collections.Generic.List[object]]::new(); $newRows = [System.Collections.Generic.List[object]]::new()
-    $columns = @(if (@($Rows).Count) { @($Rows)[0].PSObject.Properties.Name })
-    foreach ($pd in @($PackDrivers)) {
+    $columns = @(@(if (@($Rows).Count) { @($Rows)[0].PSObject.Properties.Name }) + @('Category', 'Driver', 'Result', 'Included_Id', 'Included_Version', 'Included_ReleaseDate', 'Included_File', 'DriverPack_Id', 'DriverPack_Version', 'DriverPack_ReleaseDate', 'DriverPack_Type', 'Note') | Select-Object -Unique)
+    # Newest first: when two pack drivers have the same hardware the package lacks, the newer is
+    # taken and the older is then covered (Tom 2026-12-23: the older go, as long as a driver remains)
+    $verOf = { param($d) $v = $null; if ([version]::TryParse(("$($d.Version)" -replace '[^0-9.]', '').Trim('.'), [ref]$v)) { $v } else { [version]'0.0' } }
+    foreach ($pd in @($PackDrivers | Sort-Object -Property @{ Expression = { & $verOf $_ }; Descending = $true })) {
         if (-not $pd.Dir -or -not (Test-Path -LiteralPath $pd.Dir)) { continue }
         $uncovered = @(@($pd.Infs | ForEach-Object { $_.HardwareIds }) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { -not (Test-DATDellOtherModelHardwareId -Id $_ -SystemIds $SystemIds) -and -not (Test-DATHardwareIdCovered -Id $_ -Covered $covered) })
         if ($uncovered.Count -eq 0) { continue }
         $dest = Join-Path $StagingDirectory "DriverPack_$($pd.Identifier)"
         if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $pd.Dir -Destination $dest -Recurse -Force }
+        # Windows ranks a more specific ID above a newer version: an ID of this driver that the package
+        # has only in a more general form lets it win that device over the package's newer driver
+        $moreSpecific = @(@($pd.Infs | ForEach-Object { $_.HardwareIds }) | Where-Object { $_ } | Sort-Object -Unique | Where-Object {
+                -not (Test-DATDellOtherModelHardwareId -Id $_ -SystemIds $SystemIds) -and -not $covered.Contains("$_") -and (Test-DATHardwareIdCovered -Id $_ -Covered $covered) })
         foreach ($i in @($pd.Infs)) { foreach ($h in @($i.HardwareIds)) { if ($h) { [void]$covered.Add("$h".ToUpperInvariant()) } } }
         $note = "The package had no driver for $($uncovered.Count) of the driver pack's hardware IDs ($((@($uncovered | Select-Object -First 3)) -join ', ')$(if ($uncovered.Count -gt 3) { ', ...' })), so the driver pack's $($pd.Identifier) $($pd.Version) is packaged"
         $row = @($Rows | Where-Object { "$($_.Result)" -like 'Only in driver pack*' -and @("$($_.DriverPack_Id)" -split '\s*/\s*') -contains "$($pd.Identifier)" }) | Select-Object -First 1
@@ -15866,8 +15873,9 @@ function Add-DATDellDriverPackCoverage {
         }
         $row.Result = 'From the driver pack - hardware the package lacks'
         $row.Included_Id = "$($pd.Identifier)"; $row.Included_Version = "$($pd.Version)"; $row.Included_ReleaseDate = "$($pd.ReleaseDate)"; $row.Included_File = "$($pd.Name)"
+        if ($moreSpecific.Count) { $note += "; [Warning] for $($moreSpecific.Count) hardware ID(s) it is more specific than the package's driver, so Windows may choose it there ($((@($moreSpecific | Select-Object -First 3)) -join ', '))" }
         $row.Note = (@($note) + @("$($row.Note)" -split '; ' | Where-Object { $_ -and $_ -ne 'Check whether a device needs it' })) -join '; '
-        $added.Add([pscustomobject]@{ Identifier = "$($pd.Identifier)"; PackDriver = $pd; Dir = $dest; Uncovered = $uncovered })
+        $added.Add([pscustomobject]@{ Identifier = "$($pd.Identifier)"; PackDriver = $pd; Dir = $dest; Uncovered = $uncovered; MoreSpecific = $moreSpecific })
     }
     [pscustomobject]@{ Added = @($added); NewRows = @($newRows) }
 }
@@ -16641,6 +16649,7 @@ function Invoke-DATDellLatestDriverPackage {
             if (@($cov.NewRows).Count) { $merge.Rows = @(@($merge.Rows) + @($cov.NewRows)) }
             foreach ($a in @($cov.Added)) {
                 Write-DATLogEntry -Value "[Dell Support] The package had no driver for $(@($a.Uncovered).Count) hardware ID(s) of the driver pack's $($a.PackDriver.Name) ($($a.Identifier)): packaged from the driver pack" -Severity 2
+                if (@($a.MoreSpecific).Count) { Write-DATLogEntry -Value "[Dell Support] [Warning] $($a.Identifier) is more specific than the package's driver for $(@($a.MoreSpecific).Count) hardware ID(s), so Windows may choose it there: $((@($a.MoreSpecific | Select-Object -First 3)) -join ', ')" -Severity 2 }
                 $reportComponents += [pscustomobject]@{ Identifier = "$($a.Identifier)"; FileName = "$($a.PackDriver.Name)"; Release = $null; Dir = $a.Dir; Infs = @($a.PackDriver.Infs) }
             }
         }

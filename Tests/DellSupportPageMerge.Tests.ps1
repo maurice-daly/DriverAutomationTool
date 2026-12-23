@@ -446,6 +446,18 @@ try {
     $nv = @([pscustomobject]@{ Identifier = 'HV7FV'; Dir = $btDir; Name = 'Video: nvdm.inf'; Category = 'Video'; Version = '1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'nvdm.inf'; HardwareIds = @('PCI\VEN_10DE&DEV_1340&SUBSYS_062B1028') }) })
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $nv -Components $pkgComponents -StagingDirectory $cvStage -SystemIds @('0C41')).Added).Count -eq 0) 'a device of another Dell model (SUBSYS_062B1028 on Precision 7680, 0C41) does not count'
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $nv -Components $pkgComponents -StagingDirectory $cvStage -SystemIds @('062B')).Added).Count -eq 1) 'the model''s own SystemID in SUBSYS does'
+    $twoBt = @(
+        [pscustomobject]@{ Identifier = 'OLDBT'; Dir = $btDir; Name = 'Network: ibtpci.inf'; Category = 'Network'; Version = '23.10.0.1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; HardwareIds = @('IBTPCI\PCIDEVICE') }) }
+        [pscustomobject]@{ Identifier = 'NEWBT'; Dir = $btDir; Name = 'Network: ibtpci.inf'; Category = 'Network'; Version = '24.50.0.4'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; HardwareIds = @('IBTPCI\PCIDEVICE') }) }
+    )
+    $tb = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $twoBt -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S2')
+    Assert-That (@($tb.Added).Count -eq 1 -and $tb.Added[0].Identifier -eq 'NEWBT') 'two pack drivers for the same hardware: only the newer is taken'
+    $spec = @([pscustomobject]@{ Identifier = 'SPEC1'; Dir = $btDir; Name = 'Video: x.inf'; Category = 'Video'; Version = '1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'x.inf'; HardwareIds = @('PCI\VEN_8086&DEV_7D60&SUBSYS_0C411028', 'ACPI\NEW0001') }) })
+    $sp = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $spec -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S3') -SystemIds @('0C41')
+    Assert-That (@($sp.Added).Count -eq 1 -and @($sp.Added[0].MoreSpecific) -contains 'PCI\VEN_8086&DEV_7D60&SUBSYS_0C411028' -and $sp.NewRows[0].Note -like '*Windows may choose it there*') 'an ID more specific than the package''s driver is named as a warning'
+    $exact = @([pscustomobject]@{ Identifier = 'EXACT'; Dir = $btDir; Name = 'Video: y.inf'; Category = 'Video'; Version = '1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'y.inf'; HardwareIds = @('PCI\VEN_8086&DEV_7D60', 'ACPI\NEW0002') }) })
+    $ex = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $exact -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S4')
+    Assert-That (@($ex.Added).Count -eq 1 -and @($ex.Added[0].MoreSpecific).Count -eq 0) 'the same ID as the package''s driver is no warning: the newer wins it'
     $cr = @(ConvertTo-DATDellReportRow -Rows @($cov.NewRows))
     Assert-That (@($cov.NewRows).Count -eq 1 -and $cr[0].Included -eq 'Yes' -and $cr[0].Included_Source -eq 'Driver pack' -and $cr[0].Note -like '*IBTPCI\PCIDEVICE*' -and $cvRows[0].Result -eq 'Same release') 'it gets a row of its own, and the packaged driver''s row is unchanged'
 } finally { Remove-Item -LiteralPath $cvDir -Recurse -Force -ErrorAction SilentlyContinue }
