@@ -15157,8 +15157,11 @@ function Get-DATDellDriverPackContent {
                 Identifier  = $id
                 Category    = $dir.Parent.Name
                 Name        = "$($dir.Parent.Name): $((@($infNames | Select-Object -First 3)) -join ', ')$(if ($infNames.Count -gt 3) { ', ...' })"
-                Version     = if ($best) { "$($best.VerText) (INF $($best.Date))" } else { '' }
+                # Version and date from the newest INF (DriverVer), as the pack has no release list
+                Version     = if ($best) { $best.VerText } else { '' }
                 ReleaseDate = if ($best) { $best.Date } else { '' }
+                # Everything in a driver pack is a driver, as DCU's components (componentType DRVR)
+                Type        = 'DRVR'
                 # Read now, as the extracted pack is removed below: the report compares them with the package
                 Infs        = @(Get-ChildItem -Path $dir.FullName -Recurse -Filter '*.inf' -ErrorAction SilentlyContinue | ForEach-Object { Get-DATInfHardwareId -Path $_.FullName })
             }
@@ -15356,9 +15359,9 @@ function Merge-DATDellSupportPageComponent {
         $notes.Add("$($n.Name) $($n.Version) ($($n.Identifier)): $($n.FileName) is not a Dell Update Package (.exe) -- left out")
         $rows.Add([pscustomobject][ordered]@{
             Category = $n.Category; Driver = $n.Name; Result = 'Not a Dell Update Package - left out'; Match = ''
-            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
             SupportPage_Id = $n.Identifier; SupportPage_Version = $n.Version; SupportPage_ReleaseDate = $n.ReleaseDate; SupportPage_Type = $n.Type
-            DriverPack_Id = ''; DriverPack_Version = ''
+            DriverPack_Id = ''; DriverPack_Version = ''; DriverPack_ReleaseDate = ''; DriverPack_Type = ''
             InPackage_Id = ''; InPackage_File = ''
             Note = "The file is $($n.FileName)"; FileKey = ''
         })
@@ -15390,9 +15393,9 @@ function Merge-DATDellSupportPageComponent {
         $notes.Add("$($s.Name) $($s.Version) ($($s.Identifier)): the support page also lists its newer release $(& $joinField $newer 'Identifier') -- left out")
         $rows.Add([pscustomobject][ordered]@{
             Category = $s.Category; Driver = $s.Name; Result = 'Older release on support page - left out'; Match = ''
-            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
             SupportPage_Id = $s.Identifier; SupportPage_Version = $s.Version; SupportPage_ReleaseDate = $s.ReleaseDate; SupportPage_Type = $s.Type
-            DriverPack_Id = ''; DriverPack_Version = ''
+            DriverPack_Id = ''; DriverPack_Version = ''; DriverPack_ReleaseDate = ''; DriverPack_Type = ''
             InPackage_Id = & $joinField $newer 'Identifier'; InPackage_File = & $joinField $newer 'FileName'
             Note = "Not packaged: the package has the newer release $(& $joinField $newer 'Identifier') instead (InPackage_Id)"; FileKey = $s.FileKey
         })
@@ -15458,9 +15461,9 @@ function Merge-DATDellSupportPageComponent {
         $pack = & $packFor (@($s.Identifier) + @($s.OlderIds) + @($dcu | ForEach-Object { & $dcuReleases $_ }))
         $rows.Add([pscustomobject][ordered]@{
             Category = $s.Category; Driver = $s.Name; Result = $result; Match = (@($own | ForEach-Object { $_.Match } | Select-Object -Unique) -join ' / ')
-            DCU_Id = & $joinField $dcu 'Identifier'; DCU_Version = & $joinField $dcu 'Version'; DCU_ReleaseDate = & $joinField $dcu 'ReleaseDate'
+            DCU_Id = & $joinField $dcu 'Identifier'; DCU_Version = & $joinField $dcu 'Version'; DCU_ReleaseDate = & $joinField $dcu 'ReleaseDate'; DCU_Type = & $joinField $dcu 'Type'
             SupportPage_Id = $s.Identifier; SupportPage_Version = $s.Version; SupportPage_ReleaseDate = $s.ReleaseDate; SupportPage_Type = $s.Type
-            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'
+            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'; DriverPack_ReleaseDate = & $joinField $pack 'ReleaseDate'; DriverPack_Type = & $joinField $pack 'Type'
             InPackage_Id = & $joinField $used 'Identifier'; InPackage_File = & $joinField $used 'FileName'
             Note = (@($noteParts | Select-Object -Unique) -join '; '); FileKey = $s.FileKey
         })
@@ -15470,9 +15473,9 @@ function Merge-DATDellSupportPageComponent {
         $pack = & $packFor @(& $dcuReleases $c)
         $rows.Add([pscustomobject][ordered]@{
             Category = $c.Category; Driver = $c.Name; Result = 'Only in DCU - kept'; Match = ''
-            DCU_Id = $c.Identifier; DCU_Version = $c.Version; DCU_ReleaseDate = $c.ReleaseDate
+            DCU_Id = $c.Identifier; DCU_Version = $c.Version; DCU_ReleaseDate = $c.ReleaseDate; DCU_Type = $c.Type
             SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
-            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'
+            DriverPack_Id = & $joinField $pack 'Identifier'; DriverPack_Version = & $joinField $pack 'Version'; DriverPack_ReleaseDate = & $joinField $pack 'ReleaseDate'; DriverPack_Type = & $joinField $pack 'Type'
             InPackage_Id = $c.Identifier; InPackage_File = $c.FileName
             Note = ''; FileKey = $c.FileKey
         })
@@ -15485,9 +15488,9 @@ function Merge-DATDellSupportPageComponent {
             $notes.Add("[Warning] Driver pack: $($p.Name) $($p.Version) ($($p.Identifier)) is in the driver pack, but neither the support page nor DCU links to it")
             $rows.Add([pscustomobject][ordered]@{
                 Category = $p.Category; Driver = $p.Name; Result = 'Only in driver pack - not in package'; Match = ''
-                DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+                DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
                 SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
-                DriverPack_Id = $p.Identifier; DriverPack_Version = $p.Version
+                DriverPack_Id = $p.Identifier; DriverPack_Version = $p.Version; DriverPack_ReleaseDate = $p.ReleaseDate; DriverPack_Type = $p.Type
                 InPackage_Id = ''; InPackage_File = ''
                 Note = 'Check whether a device needs it'; FileKey = ''
             })
@@ -15499,10 +15502,12 @@ function Merge-DATDellSupportPageComponent {
         # The pack itself first, so the report says which pack the DriverPack columns come from
         $packRow = [pscustomobject][ordered]@{
             Category = 'Driver pack'; Driver = [IO.Path]::GetFileName("$($DriverPackInfo.Path)"); Result = 'Driver pack in DriverPackCatalog (for comparison only)'; Match = ''
-            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''
+            DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
             SupportPage_Id = ''; SupportPage_Version = ''; SupportPage_ReleaseDate = ''; SupportPage_Type = ''
             DriverPack_Id = "$($DriverPackInfo.Identifier)"
-            DriverPack_Version = "$($DriverPackInfo.Version) ($(if ($DriverPackInfo.Date -is [datetime]) { $DriverPackInfo.Date.ToString('yyyy-MM-dd') }))"
+            DriverPack_Version = "$($DriverPackInfo.Version)"
+            DriverPack_ReleaseDate = $(if ($DriverPackInfo.Date -is [datetime]) { $DriverPackInfo.Date.ToString('yyyy-MM-dd') } else { "$($DriverPackInfo.Date)" })
+            DriverPack_Type = ''
             InPackage_Id = ''; InPackage_File = ''; Note = "$(@($DriverPack).Count) drivers"; FileKey = ''
         }
         $rowsSorted = @($packRow) + $rowsSorted
@@ -15592,14 +15597,12 @@ function Add-DATDellReportHardwareId {
         Adds the hardware IDs to the driver source report once the package is extracted, and says
         which IDs of a driver pack driver no INF in the package covers.
     .DESCRIPTION
-        Every row gets DriverPack_Inf and DriverPack_HardwareIdCount (the INF files of the driver
-        pack's release of the driver and how many x64 hardware IDs they install on), InPackage_Inf
-        and InPackage_HardwareIdCount (the same for what the package got), and
-        NotInPackage_HardwareIds: the driver pack IDs that no INF in the whole package lists. A
-        driver that is only in the driver pack is then either an older release whose devices the
-        package covers, or a driver for devices the package lacks. The IDs themselves go in a
-        second report, one row per hardware ID (HardwareIdRows), as one driver can have thousands
-        and a spreadsheet cell holds 32,767 characters.
+        Every row gets DriverPack_HardwareIdCount (how many x64 hardware IDs the INF files of the
+        driver pack's release of the driver install on) and InPackage_HardwareIdCount (the same for
+        what the package got). A driver that is only in the driver pack is then either an older
+        release whose devices the package covers, or a driver for devices the package lacks: its
+        Note says which. The IDs themselves go in a second report, one row per hardware ID
+        (HardwareIdRows), with InPackage Yes or No, as one driver can have thousands.
         Components holds the package's extracted components: Identifier, FileName and Infs
         (Get-DATInfHardwareId). Returns Notes (log lines) and HardwareIdRows.
     #>
@@ -15612,7 +15615,6 @@ function Add-DATDellReportHardwareId {
     $notes = [System.Collections.Generic.List[string]]::new()
     $inPackage = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($c in $Components) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { [void]$inPackage.Add($h) } } }
-    $describe = { param($infs) (@($infs | ForEach-Object { "$($_.Inf) $($_.Version)".Trim() } | Select-Object -Unique) -join '; ') }
     $idsOf = { param($infs) @($infs | ForEach-Object { $_.HardwareIds } | Where-Object { $_ } | Sort-Object -Unique) }
     $split = { param($text) @("$text" -split ' / ' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     foreach ($row in $Rows) {
@@ -15633,21 +15635,14 @@ function Add-DATDellReportHardwareId {
         }
         $pkgInfs = @(foreach ($f in (& $split $row.InPackage_File)) { $Components | Where-Object { "$($_.FileName)" -ieq $f } | ForEach-Object { $_.Infs } })
         $missing = @($packIds | Where-Object { -not $inPackage.Contains($_) })
-        $missingText = $missing -join ' '
-        if ($missingText.Length -gt 30000) {
-            $missingText = $missingText.Substring(0, $missingText.LastIndexOf(' ', 30000)) + " ... ($($missing.Count) in all, see the hardware ID report)"
-        }
-        $row | Add-Member -NotePropertyName DriverPack_Inf -NotePropertyValue (& $describe $packInfs) -Force
         $row | Add-Member -NotePropertyName DriverPack_HardwareIdCount -NotePropertyValue $(if ($packInfs.Count) { $packIds.Count } else { '' }) -Force
-        $row | Add-Member -NotePropertyName InPackage_Inf -NotePropertyValue (& $describe $pkgInfs) -Force
         $row | Add-Member -NotePropertyName InPackage_HardwareIdCount -NotePropertyValue $(if ($pkgInfs.Count) { @(& $idsOf $pkgInfs).Count } else { '' }) -Force
-        $row | Add-Member -NotePropertyName NotInPackage_HardwareIds -NotePropertyValue $missingText -Force
         if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
             if ($missing.Count -eq 0) {
                 $row.Note = "All $($packIds.Count) hardware IDs are covered by the package ($($row.InPackage_Id)): an older release of a driver it has"
                 $notes.Add("Driver pack: $($row.DriverPack_Id): all $($packIds.Count) hardware IDs are covered by the package")
             } else {
-                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (NotInPackage_HardwareIds)$(if ($row.InPackage_Id) { "; the rest by $($row.InPackage_Id)" }): check whether a device needs this driver"
+                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (InPackage No in the hardware ID report)$(if ($row.InPackage_Id) { "; the rest by $($row.InPackage_Id)" }): check whether a device needs this driver"
                 $notes.Add("[Warning] Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package: $((@($missing | Select-Object -First 8)) -join ', ')$(if ($missing.Count -gt 8) { ', ...' })")
             }
         }
@@ -15699,6 +15694,21 @@ function Select-DATDellSameInfRelease {
     }
 }
 
+function ConvertTo-DATDellReportDate {
+    <#
+    .SYNOPSIS
+        A release date of the driver source report as yyyy-MM-dd. Several dates joined with ' / '
+        are each converted; a date that cannot be read is given as it is.
+    #>
+    param ([object]$Text)
+    $parts = @("$Text" -split ' / ')
+    @(foreach ($t in $parts) {
+            $d = [datetime]::MinValue
+            if ($t.Trim() -and [datetime]::TryParse($t.Trim(), [System.Globalization.CultureInfo]::InvariantCulture,
+                    [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$d)) { $d.ToString('yyyy-MM-dd') } else { $t }
+        }) -join ' / '
+}
+
 function ConvertTo-DATDellReportRow {
     <#
     .SYNOPSIS
@@ -15722,7 +15732,10 @@ function ConvertTo-DATDellReportRow {
         }
         $out = [ordered]@{ Category = $r.Category; Driver = $r.Driver; Included = $included; Source = $source }
         foreach ($prop in $r.PSObject.Properties) {
-            if ($prop.Name -notin 'Category', 'Driver', 'Included', 'Source') { $out[$prop.Name] = $prop.Value }
+            if ($prop.Name -in 'Category', 'Driver', 'Included', 'Source') { continue }
+            # The three sources write dates three ways (DCU, the support page, DriverVer in an INF):
+            # the report gives them all as yyyy-MM-dd, so they line up
+            $out[$prop.Name] = if ($prop.Name -like '*_ReleaseDate') { ConvertTo-DATDellReportDate -Text $prop.Value } else { $prop.Value }
         }
         [pscustomobject]$out
     }

@@ -86,14 +86,19 @@ The first row is the driver pack itself (release ID, version and date).
 | `Source` | Where the package's driver comes from: `DCU`, `Support page`, or `DCU and support page` for the same release |
 | `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Not a Dell Update Package - left out`, or `Only in driver pack - not in package` |
 | `Match` | How DCU and the support page were matched: `Release ID`, `Dell's older versions` or `File name`. For a driver only in the driver pack, `Hardware ID` when a package component installs on its devices |
-| `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate` | What the DCU catalog had |
+| `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type` | What the DCU catalog had |
 | `SupportPage_Id`, `SupportPage_Version`, `SupportPage_ReleaseDate`, `SupportPage_Type` | What the support page has |
-| `DriverPack_Id`, `DriverPack_Version` | The driver pack's release of this driver: release ID, and version and date from its INF files |
+| `DriverPack_Id`, `DriverPack_Version`, `DriverPack_ReleaseDate`, `DriverPack_Type` | The driver pack's release of this driver: release ID, and version and date from the newest `DriverVer` in its INF files. On the pack's own row, the pack's version (`A09`) and date |
 | `InPackage_Id`, `InPackage_File` | What the package got. On an *Older release on support page* or *Same INF files* row, the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
-| `DriverPack_Inf`, `DriverPack_HardwareIdCount` | The INF files (name and version) of the driver pack's release, and how many x64 hardware IDs they install on |
-| `InPackage_Inf`, `InPackage_HardwareIdCount` | The same for what the package got |
-| `NotInPackage_HardwareIds` | The driver pack's hardware IDs that no INF anywhere in the package lists |
+| `DriverPack_HardwareIdCount` | How many x64 hardware IDs the INF files of the driver pack's release install on |
+| `InPackage_HardwareIdCount` | The same for what the package got |
 | `Note` | Renames, changed version numbering, and successors Dell names but does not list for the model |
+
+The three sources have the same four columns in the same order, and every date is given as
+`yyyy-MM-dd`, so a row reads straight across. The `_Type` is Dell's: `DRVR` for a driver, `UTIL`
+for a utility. Every DCU component and driver pack driver is a driver; the support page also lists
+utilities. Which INF files a release has, and which of its hardware IDs the package lacks, is in the
+hardware ID report.
 
 ![The report for Latitude 5430](Content/Screenshots/DellSupportPageReport.png)
 
@@ -109,8 +114,7 @@ A second CSV, `<model>_<OS>_<time>_HardwareIds.csv`, has one row per hardware ID
 Manager to see which INF in the driver pack and in the package installs on it.
 
 It is a separate file because one driver can list thousands of IDs (the DisplayLink dock driver
-lists over 4,000) and a spreadsheet cell holds 32,767 characters. A longer
-`NotInPackage_HardwareIds` list is cut and says so.
+lists over 4,000) and a spreadsheet cell holds 32,767 characters.
 
 ![The hardware ID report for Latitude 5430, filtered](Content/Screenshots/DellSupportPageHardwareIds.png)
 
@@ -124,8 +128,8 @@ A driver that neither the support page nor DCU links to gets *Only in driver pac
 package*. Windows chooses a driver by hardware ID, so the IDs show which of two cases it is:
 
 - **An older release of one the package has:** every ID is covered, and the note says so.
-- **A driver for devices the package lacks:** `NotInPackage_HardwareIds` lists them, and the log
-  warns.
+- **A driver for devices the package lacks:** the note says how many IDs, the hardware ID report
+  lists them with `InPackage` `No`, and the log warns.
 
 IDs that a newer release has dropped also show up there, so check a listed ID against the model's
 hardware.

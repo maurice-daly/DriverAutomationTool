@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'Select-DATDellSameInfRelease'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -114,12 +114,30 @@ Write-Host 'Driver pack in the report'
 $m = Merge-DATDellSupportPageComponent -SupportDrivers @(
     New-Page 'J3VXM' 'Realtek High Definition Audio Driver' '6.0.9954.2, A88' '2026-06-10T00:00:00' 'Realtek-High-Definition-Audio-Driver_J3VXM_WIN64_6.0.9954.2_A88.EXE' @('TMP8R', 'J3NY1')
 ) -DriverPack @(
-    [pscustomobject]@{ Identifier = 'J3NY1'; Category = 'audio'; Name = 'audio: HDXDell.inf'; Version = '6.0.9900.1 (INF 05/02/2025)' }
+    [pscustomobject]@{ Identifier = 'J3NY1'; Category = 'audio'; Name = 'audio: HDXDell.inf'; Version = '6.0.9900.1'; ReleaseDate = '05/02/2025'; Type = 'DRVR' }
     [pscustomobject]@{ Identifier = 'KVVGF'; Category = 'input'; Name = 'input: x.inf'; Version = '1.0' }
 ) -DriverPackInfo ([pscustomobject]@{ Identifier = '3M32T'; Version = 'A14'; Date = [datetime]'2026-05-25'; Path = 'FOLDER/1/Latitude-5440-3M32T_Win11_1.0_A14.exe' })
 Assert-That ($m.Rows[0].Category -eq 'Driver pack' -and $m.Rows[0].DriverPack_Id -eq '3M32T') 'the pack is the first row'
 Assert-That (@($m.Rows | Where-Object { $_.SupportPage_Id -eq 'J3VXM' }).DriverPack_Id -eq 'J3NY1') 'the pack''s older release is shown next to the driver'
 Assert-That (@($m.Rows | Where-Object { $_.Result -like 'Only in driver pack*' }).DriverPack_Id -eq 'KVVGF') 'a pack-only driver is reported'
+Assert-That ($m.Rows[0].DriverPack_Version -eq 'A14' -and $m.Rows[0].DriverPack_ReleaseDate -eq '2026-05-25') 'the pack row has its version and date in their own columns'
+$audio = @(ConvertTo-DATDellReportRow -Rows @($m.Rows | Where-Object { $_.SupportPage_Id -eq 'J3VXM' }))
+Assert-That ($audio[0].DriverPack_Version -eq '6.0.9900.1' -and $audio[0].DriverPack_ReleaseDate -eq '2025-05-02' -and $audio[0].DriverPack_Type -eq 'DRVR') 'the pack''s release has version, date and type, as the other sources'
+Assert-That ($audio[0].SupportPage_ReleaseDate -eq '2026-06-10') 'every source''s date is given as yyyy-MM-dd'
+$srcCols = 'DCU_Id,DCU_Version,DCU_ReleaseDate,DCU_Type,SupportPage_Id,SupportPage_Version,SupportPage_ReleaseDate,SupportPage_Type,DriverPack_Id,DriverPack_Version,DriverPack_ReleaseDate,DriverPack_Type'
+$m2 = Merge-DATDellSupportPageComponent -CatalogSelected @(
+    New-Dcu 'MWN7Y' 'Goodix Fingerprint Sensor Driver' 'A08' '4.10.3.390' 'June 09, 2025' 'Goodix-Fingerprint-Sensor-Driver_MWN7Y_WIN64_4.10.3.390_A08.EXE'
+    New-Dcu 'TMP8R' 'Realtek High Definition Audio Driver' 'A80' '6.0.9900.1' 'May 02, 2025' 'Realtek-High-Definition-Audio-Driver_TMP8R_WIN64_6.0.9900.1_A80.EXE'
+) -SupportDrivers @(
+    New-Page 'J3VXM' 'Realtek High Definition Audio Driver' '6.0.9954.2, A88' '2026-06-10T00:00:00' 'Realtek-High-Definition-Audio-Driver_J3VXM_WIN64_6.0.9954.2_A88.EXE' @('TMP8R', 'J3NY1')
+    New-Page 'J3OLD' 'Realtek High Definition Audio Driver' '6.0.9900.1, A80' '2025-05-02T00:00:00' 'Realtek-High-Definition-Audio-Driver_J3OLD_WIN64_6.0.9900.1_A80.EXE'
+    New-Page 'X1KIT' 'Dell Wireless 5820e/Intel XMM 7360 Customer Kit Tool' '1.8, A00' '2026-06-01T00:00:00' 'DW5820e%20CUSTKIT%20TOOL%20V1.8.zip'
+) -DriverPack @([pscustomobject]@{ Identifier = 'KVVGF'; Category = 'input'; Name = 'input: x.inf'; Version = '1.0'; ReleaseDate = '01/01/2025'; Type = 'DRVR' }) `
+  -DriverPackInfo ([pscustomobject]@{ Identifier = '3M32T'; Version = 'A14'; Date = [datetime]'2026-05-25'; Path = 'x.exe' })
+$kinds = @($m2.Rows | ForEach-Object { $_.Result } | Select-Object -Unique)
+$bad = @(@($m.Rows) + @($m2.Rows) | Where-Object { (@($_.PSObject.Properties.Name | Where-Object { $_ -match '^(DCU|SupportPage|DriverPack)_' }) -join ',') -ne $srcCols })
+Assert-That ($kinds.Count -ge 5 -and $bad.Count -eq 0) "the three sources have the same columns in the same order on every kind of row ($($kinds.Count) kinds)"
+Assert-That (@($m2.Rows | Where-Object { $_.DCU_Id -eq 'MWN7Y' }).DCU_Type -eq 'DRVR') 'a DCU component has its type'
 Assert-That ((Get-InPackage $m) -eq 'J3VXM') 'the pack does not change what is packaged'
 
 Write-Host 'A file Dell types as DRVR that is not a Dell Update Package (Latitude 5430, December 2026)'
@@ -180,20 +198,17 @@ $hw = Add-DATDellReportHardwareId -Rows $rows `
     -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($old) }, [pscustomobject]@{ Identifier = '78FNP'; Infs = @($hid) }) `
     -Components @([pscustomobject]@{ Identifier = 'M6WYJ'; FileName = 'ME_M6WYJ.EXE'; Infs = @($new) }, [pscustomobject]@{ Identifier = '92FH5'; FileName = 'HID_92FH5.EXE'; Infs = @([pscustomobject]@{ Inf = 'HidEventFilter.inf'; Version = '2.2.2.18'; HardwareIds = @('ACPI\INTC1070') }) })
 $notes = $hw.Notes
-Assert-That ($rows[0].InPackage_Inf -eq 'heci.inf 2603.9.4.0' -and $rows[0].InPackage_HardwareIdCount -eq 2) 'a packaged driver shows its INF and how many hardware IDs'
-Assert-That ($rows[1].DriverPack_Inf -eq 'heci.inf 2433.6.3.0' -and $rows[1].NotInPackage_HardwareIds -eq 'PCI\VEN_8086&DEV_D270') 'a pack driver shows the IDs no INF in the package covers'
+Assert-That ($rows[0].InPackage_HardwareIdCount -eq 2) 'a packaged driver shows how many hardware IDs it installs on'
+Assert-That ($rows[1].DriverPack_HardwareIdCount -eq 2 -and $rows[1].Note -like '*InPackage No in the hardware ID report*') 'a pack driver whose IDs the package lacks points to the hardware ID report'
 Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
-Assert-That ($rows[2].NotInPackage_HardwareIds -eq '' -and $rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is an older release'
-Assert-That ($rows[1].Match -eq 'Hardware ID' -and $rows[1].InPackage_Id -eq 'M6WYJ' -and $rows[1].InPackage_Inf -eq 'heci.inf 2603.9.4.0') 'a pack-only driver is matched to the package component by hardware ID'
+Assert-That ($rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is an older release'
+Assert-That ($rows[1].Match -eq 'Hardware ID' -and $rows[1].InPackage_Id -eq 'M6WYJ' -and $rows[1].InPackage_File -eq 'ME_M6WYJ.EXE') 'a pack-only driver is matched to the package component by hardware ID'
 Assert-That ($rows[2].Match -eq 'Hardware ID' -and $rows[2].InPackage_File -eq 'HID_92FH5.EXE') 'with the component''s file'
-Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['NotInPackage_HardwareIds'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
+Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['DriverPack_HardwareIdCount'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
+Assert-That (@($rows | Where-Object { $_.PSObject.Properties.Name -match '^(DriverPack_Inf|InPackage_Inf|NotInPackage_HardwareIds)$' }).Count -eq 0) 'the INF names and the ID list are left to the hardware ID report'
 $d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
 Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].InPackage -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
 Assert-That (@($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_51E0' }).Count -eq 2) 'an ID in both the driver pack and the package has a row for each'
-$many = [pscustomobject]@{ Inf = 'dock.inf'; Version = '1'; Date = ''; HardwareIds = @(1..4000 | ForEach-Object { 'USB\VID_17E9&PID_{0:X4}&MI_02' -f $_ }) }
-$big = @([pscustomobject][ordered]@{ Result = 'Same release'; Driver = 'Dock'; DriverPack_Id = 'M5JVX'; InPackage_File = ''; Note = '' })
-$null = Add-DATDellReportHardwareId -Rows $big -DriverPack @([pscustomobject]@{ Identifier = 'M5JVX'; Infs = @($many) })
-Assert-That ($big[0].NotInPackage_HardwareIds.Length -lt 32767 -and $big[0].NotInPackage_HardwareIds -like '*4000 in all, see the hardware ID report*') 'a long list is cut to fit a spreadsheet cell, and says where the rest is'
 Remove-Item -LiteralPath $infDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host 'DCU selection: the version number decides which DUP of a driver is newest'
