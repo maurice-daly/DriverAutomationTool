@@ -409,6 +409,12 @@ $extraId = [pscustomobject]@{ Identifier = 'G3ID'; FileName = 'G3ID.EXE'; Infs =
 Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $extraId)).Count -eq 0) 'a hardware ID the newer lacks keeps the older'
 $newerPart = [pscustomobject]@{ Identifier = 'G3NEW'; FileName = 'G3NEW.EXE'; Infs = @(& $gfxInfs '1' | Select-Object -First 3); Release = [pscustomobject]@{ Name = 'New'; VendorVersion = '99.0' } }
 Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $newerPart)).Count -eq 0) 'a newer release is never left out for an older one that covers it'
+$noPack = @(Select-DATDellSameInfRelease -Components @($g3, $arc) -PackHardwareIds @('PCI\VEN_8086&DEV_7D51', 'PCI\VEN_8086&DEV_9999'))
+Assert-That ($noPack.Count -eq 1 -and $noPack[0].Older.Identifier -eq '0FFPJ' -and $noPack[0].Match -eq 'Hardware IDs in the driver pack') 'the driver pack decides: IDs only the older has, none of them in the pack, leave it out'
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $arc) -PackHardwareIds @('PCI\VEN_8086&DEV_5690')).Count -eq 0) 'an ID only the older has that the driver pack has keeps it (0FFPJ on QBM1250)'
+Assert-That (@(Select-DATDellSameInfRelease -Components @($wifi, $bt) -PackHardwareIds @('PCI\VEN_8086&DEV_0000')).Count -eq 0) 'no INF file in common: two drivers, whatever the pack has'
+$noCommonId = [pscustomobject]@{ Identifier = 'G3OTH'; FileName = 'G3OTH.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '1'; HardwareIds = @('PCI\VEN_8086&DEV_1111') }); Release = [pscustomobject]@{ Name = 'Old'; VendorVersion = '1.0' } }
+Assert-That (@(Select-DATDellSameInfRelease -Components @($g3, $noCommonId) -PackHardwareIds @('PCI\VEN_8086&DEV_7D51')).Count -eq 0) 'no hardware ID in common: two drivers'
 $buildText = Get-Content -Raw -LiteralPath $psm1
 $iRule = $buildText.IndexOf('Select-DATDellSameInfRelease -Components $reportComponents')
 $iWim = $buildText.IndexOf('# -- 6. Package via the common WIM pipeline')
