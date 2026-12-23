@@ -67,6 +67,13 @@ try {
     Assert-That ($script:SignatureChecks -contains 'Latitude-5440-ABCDE_A05.exe') 'its signature was checked'
     Assert-That ($script:Downloads.Count -eq 1 -and $script:Downloads[0] -eq 'https://downloads.dell.com/FOLDER1/1/Latitude-5440-ABCDE_A05.exe') 'only the pack is downloaded, through Invoke-DATContentDownload'
 
+    Write-Host 'The pack file is kept for the next build, and an older pack file is removed'
+    $packDir = Join-Path $work 'DriverPack'
+    Assert-That (Test-Path -LiteralPath (Join-Path $packDir 'Latitude-5440-ABCDE_A05.exe')) 'the pack file is kept in WorkDirectory\DriverPack'
+    Set-Content -LiteralPath (Join-Path $packDir 'Latitude-5440-ABCDE_A04.exe') -Value 'old'
+    try { Get-DATDellDriverPackContent @packArgs | Out-Null } catch { }
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $packDir 'Latitude-5440-ABCDE_A04.exe'))) 'the older pack file is removed'
+
     Write-Host 'Driver pack whose MD5 does not match the catalog'
     $global:DellModelXML = New-Catalog 'Latitude-5440-ABCDE_A05.exe' ('0' * 32)
     $script:Signed = $true; $script:SignatureChecks.Clear()
@@ -74,6 +81,7 @@ try {
     try { Get-DATDellDriverPackContent @packArgs | Out-Null } catch { $err = $_.Exception.Message }
     Assert-That ($err -like "*MD5*does not match*") 'the pack is refused'
     Assert-That ($script:SignatureChecks.Count -eq 0) 'the MD5 is checked before anything else'
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $packDir 'Latitude-5440-ABCDE_A05.exe'))) 'the file that failed the MD5 is removed, so it is not kept for the next build'
 
     Write-Host 'Driver pack (.cab) without an MD5 in the catalog'
     $global:DellModelXML = New-Catalog 'Latitude-5440-ABCDE_A05.cab' ''

@@ -15115,7 +15115,8 @@ function Get-DATDellDriverPackContent {
         signed by Dell before it is run to extract it. Dell puts each driver of the pack in a folder named by its release ID
         (Latitude-5440\Win11\x64\audio\J3NY1_A00-00), which is the same ID the support page and
         DCU use, so the drivers can be matched by it. The version and date are read from each
-        driver's INF files (DriverVer). The extracted files are removed afterwards.
+        driver's INF files (DriverVer). The extracted files are removed afterwards; the pack file is
+        kept in WorkDirectory\\DriverPack until a newer pack replaces it.
         Returns Pack (the pack's release ID, version, date and file) and Drivers (Identifier,
         Category, Name, Version, ReleaseDate), or $null when the catalog has no pack for the model.
     #>
@@ -15175,13 +15176,23 @@ function Get-DATDellDriverPackContent {
         }
         $baseUrl = ($catalogUrl -replace '/catalog/.*$', '')
         $packUrl = "$baseUrl/$($pack.Path.TrimStart('/'))"
-        $packFile = Join-Path $work ([IO.Path]::GetFileName($pack.Path))
+        # The pack file stays in WorkDirectory\DriverPack until a newer pack replaces it, so a
+        # rebuild with "Clean temporary storage on exit" turned off downloads it only once
+        # (Invoke-DATContentDownload skips a file whose size matches). The MD5 is checked every time.
+        $packDir = Join-Path $WorkDirectory 'DriverPack'
+        New-Item -Path $packDir -ItemType Directory -Force | Out-Null
+        $packFile = Join-Path $packDir ([IO.Path]::GetFileName($pack.Path))
+        Get-ChildItem -LiteralPath $packDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $packFile } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
         Write-DATLogEntry -Value "[Dell Support] Driver pack for the report: $($pack.Identifier) $($pack.Version) ($($pack.Date.ToString('yyyy-MM-dd'))), $packUrl" -Severity 1
-        Invoke-DATContentDownload -DownloadURL $packUrl -DownloadDestination $work
+        Invoke-DATContentDownload -DownloadURL $packUrl -DownloadDestination $packDir
         if (-not (Test-Path -LiteralPath $packFile)) { throw "the driver pack could not be downloaded from $packUrl" }
         if ($pack.MD5) {
             $md5 = (Get-FileHash -LiteralPath $packFile -Algorithm MD5).Hash
-            if ($md5 -ne $pack.MD5.ToUpperInvariant()) { throw "the driver pack's MD5 $md5 does not match the catalog's $($pack.MD5)" }
+            if ($md5 -ne $pack.MD5.ToUpperInvariant()) {
+                Remove-Item -LiteralPath $packFile -Force -ErrorAction SilentlyContinue
+                throw "the driver pack's MD5 $md5 does not match the catalog's $($pack.MD5)"
+            }
         } elseif ($packFile -like '*.cab') {
             throw "the catalog gives no MD5 for the driver pack $($pack.Identifier), so it cannot be checked"
         }
