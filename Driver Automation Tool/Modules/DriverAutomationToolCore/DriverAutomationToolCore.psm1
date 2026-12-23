@@ -2131,6 +2131,51 @@ function Resolve-DATCurlExecutable {
     return $null
 }
 
+function Invoke-DATCurlResume {
+    <#
+    .SYNOPSIS
+        Resumes a curl download that stopped part of the way, instead of starting again from zero.
+    .DESCRIPTION
+        curl's --retry does not retry an error in the middle of a transfer (exit code 56, the
+        connection was reset), and without --continue-at a retry starts from the first byte.
+        On a 2 GB Dell driver pack that cost 17 minutes: curl stopped after 10.7 minutes and
+        HttpClient downloaded the whole file again. This runs curl again with --continue-at -,
+        so it asks the server only for the bytes that are missing, up to MaxAttempts times. The
+        download is complete when curl exits with 0 and the file has the expected size (when it
+        is known). The callers check the file's hash afterwards, as for any download.
+        A local fix (fork of maurice-daly/DriverAutomationTool): remove it when curl resumes upstream.
+    .OUTPUTS
+        $true when the file is complete, otherwise $false (the caller falls back to HttpClient).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$CurlPath,
+        [Parameter(Mandatory)][string]$CurlArgs,
+        [Parameter(Mandatory)][string]$Destination,
+        [long]$ExpectedSize = 0,
+        [int]$MaxAttempts = 3,
+        [string]$WindowStyle = 'Hidden',
+        [string]$WorkingDirectory
+    )
+    if (-not $WorkingDirectory) { $WorkingDirectory = Split-Path -Path $CurlPath -Parent }
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if (-not (Test-Path -LiteralPath $Destination)) { return $false }
+        $have = (Get-Item -LiteralPath $Destination).Length
+        if ($have -le 0) { return $false }
+        if ($ExpectedSize -gt 0 -and $have -ge $ExpectedSize) { return ($have -eq $ExpectedSize) }
+        Write-DATLogEntry -Value "- CURL stopped after $([math]::Round($have / 1MB, 1)) MB -- resuming from there (attempt $attempt/$MaxAttempts)" -Severity 2
+        $p = Start-Process -FilePath $CurlPath -ArgumentList "--continue-at - $CurlArgs" -Wait -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory
+        $now = if (Test-Path -LiteralPath $Destination) { (Get-Item -LiteralPath $Destination).Length } else { 0 }
+        if ($p.ExitCode -eq 0 -and ($ExpectedSize -le 0 -or $now -eq $ExpectedSize)) {
+            Write-DATLogEntry -Value "- CURL resumed and completed the download: $now bytes" -Severity 1
+            return $true
+        }
+        Write-DATLogEntry -Value "[Warning] - CURL resume exited with code $($p.ExitCode) at $now bytes" -Severity 2
+    }
+    return $false
+}
+
 function Invoke-DATContentDownload {
     [CmdletBinding()]
     param (
@@ -2434,6 +2479,16 @@ function Invoke-DATContentDownload {
                 }
                 return
             } else {
+                # Resume the partial file before falling back (Invoke-DATCurlResume, a local fix)
+                if (-not $PostData -and (Invoke-DATCurlResume -CurlPath $CurlProcess -CurlArgs $CurlArgs -Destination $DownloadDestination -ExpectedSize $DownloadSize -WindowStyle $curlWindowStyle -WorkingDirectory $curlWorkDir)) {
+                    Remove-Item -Path $CurlHeaderDumpFile -Force -ErrorAction SilentlyContinue
+                    Set-DATRegistryValue -Name "DownloadSpeed" -Value "---" -Type String
+                    Set-DATRegistryValue -Name "RunningState"  -Value "Running" -Type String
+                    Set-DATRegistryValue -Name "RunningMode"   -Value "Download Completed" -Type String
+                    Set-DATRegistryValue -Name "RunningProcessID" -Value " " -Type String
+                    Set-DATRegistryValue -Name "RunningProcess"   -Value " " -Type String
+                    return
+                }
                 Write-DATLogEntry -Value "[Warning] - CURL exited with code $($DownloadProcess.ExitCode). Falling back to HttpClient" -Severity 2
             }
         } catch {
