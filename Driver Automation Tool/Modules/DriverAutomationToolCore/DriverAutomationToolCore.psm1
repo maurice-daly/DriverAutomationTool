@@ -13650,8 +13650,8 @@ function Invoke-DATConcurrentDriverDownload {
         MaxConcurrency is 1, Download Engine is .NET HttpClient, or system curl is unavailable.
     .PARAMETER Items
         Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures),
-        and optionally .Hash and .HashAlgorithm: a file already in DestinationDirectory that matches
-        them is kept instead of downloaded again.
+        A file already in DestinationDirectory whose size matches the server's is kept instead of
+        downloaded again.
     .PARAMETER OnDownloaded
         Runs for each file as soon as it has landed, called as & $OnDownloaded <item> <state>. A
         Driver Pack Explorer read uses it to extract and list each driver while the others are still
@@ -13752,9 +13752,12 @@ function Invoke-DATConcurrentDriverDownload {
                     $outFile = Join-Path $DestinationDirectory $it.FileName
                     if (Test-Path -LiteralPath $outFile) {
                         # A file left by an earlier build (Clean temporary storage on exit turned off)
-                        # is kept when it matches the item's hash, so only what changed is downloaded
-                        if ($it.Hash -and $it.HashAlgorithm -and "$(Get-DATVerificationHash -FilePath $outFile -Algorithm $it.HashAlgorithm)" -ieq "$($it.Hash)") {
-                            Write-DATLogEntry -Value "[$OEM] Already downloaded (hash verified): $($it.Name)" -Severity 1
+                        # is kept when its size matches the server's, as Invoke-DATContentDownload
+                        # does, so only what changed is downloaded. The caller checks its hash, as for
+                        # a new download: hashing here too took longer than downloading on DAT01.
+                        $remoteSize = [long](Get-DATRemoteFileSize -Url $it.Url)
+                        if ($remoteSize -gt 0 -and (Get-Item -LiteralPath $outFile).Length -eq $remoteSize) {
+                            Write-DATLogEntry -Value "[$OEM] Already downloaded (size verified): $($it.Name)" -Severity 1
                             if ($OnDownloaded) { $landedItems.Add($it) }
                             continue
                         }
@@ -16589,14 +16592,14 @@ function Invoke-DATDellLatestDriverPackage {
     # Download all selected DUPs -- concurrently when the user's Concurrent Driver Downloads setting
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
-    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name; Hash = $_.Hash; HashAlgorithm = $_.HashAlgorithm } })
+    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
     # A DUP of an earlier build that is no longer selected (a newer release replaced it) goes, so
     # the folder holds one version of each driver when the temporary storage is kept between builds
     $selectedNames = @($selected | ForEach-Object { "$($_.FileName)" })
-    foreach ($old in @(Get-ChildItem -LiteralPath $dupDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $selectedNames -notcontains $_.Name })) {
-        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
-        Write-DATLogEntry -Value "[Dell] Removed $($old.Name) from an earlier build: it is no longer selected" -Severity 1
-    }
+    $oldFiles = @(Get-ChildItem -LiteralPath $dupDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $selectedNames -notcontains $_.Name })
+    foreach ($old in $oldFiles) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+    $oldDups = @($oldFiles | Where-Object { $_.Extension -ieq '.exe' })
+    if ($oldDups.Count) { Write-DATLogEntry -Value "[Dell] Removed $($oldDups.Count) DUP(s) of an earlier build that are no longer selected: $((@($oldDups | ForEach-Object Name)) -join ', ')" -Severity 1 }
 
     # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
     # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each
