@@ -13649,7 +13649,9 @@ function Invoke-DATConcurrentDriverDownload {
         failures are recorded via Add-DATDriverDownloadFailure. Downloads one at a time when
         MaxConcurrency is 1, Download Engine is .NET HttpClient, or system curl is unavailable.
     .PARAMETER Items
-        Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures).
+        Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures),
+        and optionally .Hash and .HashAlgorithm: a file already in DestinationDirectory that matches
+        them is kept instead of downloaded again.
     .PARAMETER OnDownloaded
         Runs for each file as soon as it has landed, called as & $OnDownloaded <item> <state>. A
         Driver Pack Explorer read uses it to extract and list each driver while the others are still
@@ -13748,7 +13750,16 @@ function Invoke-DATConcurrentDriverDownload {
                         continue
                     }
                     $outFile = Join-Path $DestinationDirectory $it.FileName
-                    if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue }
+                    if (Test-Path -LiteralPath $outFile) {
+                        # A file left by an earlier build (Clean temporary storage on exit turned off)
+                        # is kept when it matches the item's hash, so only what changed is downloaded
+                        if ($it.Hash -and $it.HashAlgorithm -and "$(Get-DATVerificationHash -FilePath $outFile -Algorithm $it.HashAlgorithm)" -ieq "$($it.Hash)") {
+                            Write-DATLogEntry -Value "[$OEM] Already downloaded (hash verified): $($it.Name)" -Severity 1
+                            if ($OnDownloaded) { $landedItems.Add($it) }
+                            continue
+                        }
+                        Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+                    }
                     $argList = "--location --proto =https --max-redirs 5 --output `"$outFile`" --url `"$($it.Url)`" --connect-timeout 30 --retry 10 --retry-delay 60 --retry-max-time 600 --retry-connrefused $proxyArgs"
                     if ($proxyCfg) { $argList = "--config `"$proxyCfg`" $argList" }
                     $proc = Start-Process -FilePath $systemCurl -ArgumentList $argList -WindowStyle $winStyle -PassThru
@@ -16578,7 +16589,14 @@ function Invoke-DATDellLatestDriverPackage {
     # Download all selected DUPs -- concurrently when the user's Concurrent Driver Downloads setting
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
-    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
+    $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name; Hash = $_.Hash; HashAlgorithm = $_.HashAlgorithm } })
+    # A DUP of an earlier build that is no longer selected (a newer release replaced it) goes, so
+    # the folder holds one version of each driver when the temporary storage is kept between builds
+    $selectedNames = @($selected | ForEach-Object { "$($_.FileName)" })
+    foreach ($old in @(Get-ChildItem -LiteralPath $dupDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $selectedNames -notcontains $_.Name })) {
+        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+        Write-DATLogEntry -Value "[Dell] Removed $($old.Name) from an earlier build: it is no longer selected" -Severity 1
+    }
 
     # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
     # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each
