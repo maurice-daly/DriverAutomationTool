@@ -1,10 +1,10 @@
 <#
     ===========================================================================
      Created by:    Maurice Daly
-     Organization:  MSEndpointMgr / Patch My PC
+     Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.0.0
+     Version:       10.5.9.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.0.0"
-$global:ScriptBuildDate = "06-12-2026"
+[version]$global:ScriptRelease = "10.5.9.0"
+$global:ScriptBuildDate = "21-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -61,17 +61,280 @@ function Get-DATScriptDirectory {
     }
 }
 
-# Determine install directory
-if ([boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $true) {
-    $global:ScriptDirectory = (Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue).InstallDirectory
-}
-if ([string]::IsNullOrEmpty($global:ScriptDirectory) -or $global:ScriptDirectory -like "C:\Windows\Temp*") {
-    [string]$global:ScriptDirectory = Join-Path -Path $env:SystemDrive -ChildPath "Program Files\MSEndpointMgr\Driver Automation Tool"
+#region Program and data directories
+
+# The tool keeps two roots apart:
+#   Program directory -- the shipped, read-only files: UI, Scripts, Branding, Data, Modules and the
+#                        entry scripts. A standalone (ZIP) install, a PowerShell Gallery module
+#                        folder or a development checkout.
+#   Data directory    -- everything written at run time: Settings, Logs, Temp, Tools, Packages,
+#                        Downloads and Backup. Always %ProgramData%\Driver Automation Tool,
+#                        whatever the install type, so a Gallery install (whose module folder
+#                        is versioned and replaced by Update-Module) and a ZIP install keep their
+#                        state in the same place and survive an upgrade or a switch between them.
+# Get-DATApplicationPath is the one place both are turned into folder paths; Set-DATApplicationPath
+# publishes them as the $global: variables the rest of the tool reads.
+
+# The PowerShell Gallery package. The tool is published as DriverAutomationTool and, for installs
+# made before the plain ID was transferred to the project (2026-12-10), as
+# DriverAutomationTool-Official too; Get-DATInstallInfo recognises both and names the one installed.
+[string]$script:DATGalleryModuleName = 'DriverAutomationTool'
+
+function Get-DATDefaultDataDirectory {
+    <#
+    .SYNOPSIS
+        Returns the data directory: %ProgramData%\Driver Automation Tool.
+    .DESCRIPTION
+        Falls back to the CommonApplicationData special folder when the ProgramData variable is
+        missing (a stripped service environment, or a non-Windows test host). Returns an empty
+        string when neither can be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $programData = $env:ProgramData
+    if ([string]::IsNullOrEmpty($programData)) {
+        try { $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData) } catch { $programData = '' }
+    }
+    if ([string]::IsNullOrEmpty($programData)) { return '' }
+    return (Join-Path -Path $programData -ChildPath 'Driver Automation Tool')
 }
 
-[string]$global:TempDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Temp"
-[string]$global:LogDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Logs"
-[string]$global:ToolsDirectory = Join-Path -Path $global:ScriptDirectory -ChildPath "Tools"
+function Resolve-DATProgramDirectory {
+    <#
+    .SYNOPSIS
+        Works out the program directory: where the tool's shipped files are.
+    .DESCRIPTION
+        In order:
+          1. The folder two levels above this module, when it holds Start-DriverAutomationTool.ps1.
+             That is the ZIP layout, the PowerShell Gallery module layout (the core module is
+             nested at the same relative path) and a development checkout, so the module always
+             finds the files it shipped with -- even when several Gallery versions sit side by
+             side and the registry names a different one.
+          2. The InstallDirectory registry value the launcher records, unless it is under
+             C:\Windows\Temp.
+          3. %ProgramFiles%\Driver Automation Tool.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$ModuleDirectory = $PSScriptRoot,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath
+    )
+
+    if (-not [string]::IsNullOrEmpty($ModuleDirectory)) {
+        $candidate = Split-Path -Path (Split-Path -Path $ModuleDirectory -Parent) -Parent
+        if (-not [string]::IsNullOrEmpty($candidate) -and (Test-Path -LiteralPath (Join-Path -Path $candidate -ChildPath 'Start-DriverAutomationTool.ps1'))) {
+            return $candidate
+        }
+    }
+
+    $registered = $null
+    if (-not [string]::IsNullOrEmpty($RegistryPath)) {
+        try { $registered = (Get-ItemProperty -Path $RegistryPath -Name 'InstallDirectory' -ErrorAction Stop).InstallDirectory } catch { $registered = $null }
+    }
+    if (-not [string]::IsNullOrEmpty($registered) -and $registered -notlike 'C:\Windows\Temp*') {
+        return [string]$registered
+    }
+
+    # A string, not Join-Path: Join-Path needs the drive to exist, which C: does not off Windows
+    $systemDrive = if ([string]::IsNullOrEmpty($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
+    return "$($systemDrive.TrimEnd('\'))\Program Files\Driver Automation Tool"
+}
+
+function Get-DATApplicationPath {
+    <#
+    .SYNOPSIS
+        Returns every folder the tool uses, from the program directory and the data directory.
+    .DESCRIPTION
+        The single source of the folder layout. Read-only shipped content resolves under
+        ProgramDirectory; everything the tool writes resolves under DataDirectory. An empty
+        -DataDirectory means the default (Get-DATDefaultDataDirectory).
+
+        The user-configurable TempStoragePath and PackageStoragePath settings still win where
+        they are read; TempDirectory and PackagesDirectory here are the defaults behind them.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$DataDirectory
+    )
+
+    if ([string]::IsNullOrEmpty($DataDirectory)) { $DataDirectory = Get-DATDefaultDataDirectory }
+
+    [pscustomobject]@{
+        ProgramDirectory   = $ProgramDirectory
+        DataDirectory      = $DataDirectory
+        SettingsDirectory  = Join-Path -Path $DataDirectory -ChildPath 'Settings'
+        LogDirectory       = Join-Path -Path $DataDirectory -ChildPath 'Logs'
+        TempDirectory      = Join-Path -Path $DataDirectory -ChildPath 'Temp'
+        ToolsDirectory     = Join-Path -Path $DataDirectory -ChildPath 'Tools'
+        PackagesDirectory  = Join-Path -Path $DataDirectory -ChildPath 'Packages'
+        DownloadsDirectory = Join-Path -Path $DataDirectory -ChildPath 'Downloads'
+        BackupDirectory    = Join-Path -Path $DataDirectory -ChildPath 'Backup'
+    }
+}
+
+function Set-DATApplicationPath {
+    <#
+    .SYNOPSIS
+        Publishes the program and data folders as the $global: variables the tool reads.
+    .DESCRIPTION
+        Sets $global:ScriptDirectory (program directory) and $global:DataDirectory,
+        $global:SettingsDirectory, $global:LogDirectory, $global:TempDirectory,
+        $global:ToolsDirectory, $global:PackagesDirectory and $global:BackupDirectory (all under
+        the data directory). Returns the Get-DATApplicationPath object.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$DataDirectory
+    )
+
+    $paths = Get-DATApplicationPath -ProgramDirectory $ProgramDirectory -DataDirectory $DataDirectory
+    $global:ScriptDirectory   = [string]$paths.ProgramDirectory
+    $global:DataDirectory     = [string]$paths.DataDirectory
+    $global:SettingsDirectory = [string]$paths.SettingsDirectory
+    $global:LogDirectory      = [string]$paths.LogDirectory
+    $global:TempDirectory     = [string]$paths.TempDirectory
+    $global:ToolsDirectory    = [string]$paths.ToolsDirectory
+    $global:PackagesDirectory = [string]$paths.PackagesDirectory
+    $global:BackupDirectory   = [string]$paths.BackupDirectory
+    return $paths
+}
+
+function Get-DATSettingsDirectory {
+    <#
+    .SYNOPSIS
+        Returns the Settings folder in the data directory, creating it when it is missing.
+    .DESCRIPTION
+        Resolved at call time from $global:SettingsDirectory, falling back to the data directory,
+        so a caller (or a test) that points the data directory elsewhere is followed.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $dir = $global:SettingsDirectory
+    if ([string]::IsNullOrEmpty($dir)) {
+        $dir = (Get-DATApplicationPath -DataDirectory $global:DataDirectory).SettingsDirectory
+    }
+    if (-not (Test-Path -LiteralPath $dir)) {
+        try { New-Item -Path $dir -ItemType Directory -Force | Out-Null } catch { }
+    }
+    return $dir
+}
+
+function Get-DATInstallInfo {
+    <#
+    .SYNOPSIS
+        Describes how this copy of the tool was installed.
+    .DESCRIPTION
+        InstallType is one of:
+          Gallery    -- installed from the PowerShell Gallery (Install-Module, Install-PSResource
+                        or Save-Module). The program directory holds the module manifest
+                        (DriverAutomationTool.psd1) and the PSGetModuleInfo.xml that
+                        PowerShellGet and PSResourceGet write beside it.
+          Module     -- the module layout without PSGetModuleInfo.xml: a staged build or a
+                        module folder copied by hand.
+          Standalone -- the ZIP / GitHub layout (no module manifest at the root).
+
+        The standalone build never carries the module manifest at its root: the Gallery
+        manifest lives under Build\Gallery and is only copied in by the Gallery build, so its
+        presence reliably marks a module install. A DriverAutomationTool-Official.psd1 manifest
+        is recognised too, and ModuleName and UpdateCommand then carry that name.
+
+        A module install is managed by PowerShellGet, so it must never be overwritten in place:
+        CanSelfUpdate is $false and UpdateCommand is what the administrator runs instead.
+        ModuleRoot is the unversioned module folder above a versioned module
+        folder; importing it loads the newest version installed, which is what shortcuts and the
+        scheduled build start so they keep working after Update-Module.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory
+    )
+
+    $moduleName = $script:DATGalleryModuleName
+    $installType = 'Standalone'
+    $moduleRoot = ''
+    $manifestFound = $false
+    if (-not [string]::IsNullOrEmpty($ProgramDirectory)) {
+        foreach ($candidate in @($script:DATGalleryModuleName, 'DriverAutomationTool-Official')) {
+            if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath "$candidate.psd1")) {
+                $moduleName = $candidate
+                $manifestFound = $true
+                break
+            }
+        }
+    }
+    if ($manifestFound) {
+        $installType = if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath 'PSGetModuleInfo.xml')) { 'Gallery' } else { 'Module' }
+
+        # <...>\<module name>\<version> -> <...>\<module name>
+        $moduleRoot = $ProgramDirectory.TrimEnd('\', '/')
+        $leaf = Split-Path -Path $moduleRoot -Leaf
+        $parent = Split-Path -Path $moduleRoot -Parent
+        $parsedVersion = $null
+        if (-not [string]::IsNullOrEmpty($parent) -and [version]::TryParse($leaf, [ref]$parsedVersion) -and
+            (Split-Path -Path $parent -Leaf) -eq $moduleName) {
+            $moduleRoot = $parent
+        }
+    }
+
+    $updateCommand = switch ($installType) {
+        'Gallery' { "Update-Module $moduleName" }
+        'Module'  { "Install-Module $moduleName -Scope AllUsers -Force" }
+        default   { '' }
+    }
+
+    [pscustomobject]@{
+        InstallType      = $installType
+        IsModuleInstall  = ($installType -ne 'Standalone')
+        CanSelfUpdate    = ($installType -eq 'Standalone')
+        ModuleName       = $moduleName
+        ModuleRoot       = $moduleRoot
+        ProgramDirectory = $ProgramDirectory
+        DataDirectory    = if ([string]::IsNullOrEmpty($global:DataDirectory)) { Get-DATDefaultDataDirectory } else { $global:DataDirectory }
+        UpdateCommand    = $updateCommand
+    }
+}
+
+function Get-DATModuleLaunchCommand {
+    <#
+    .SYNOPSIS
+        Builds the -Command text that starts a command from the tool's PowerShell Gallery module.
+    .DESCRIPTION
+        Used for a module install, where the module folder is versioned and Update-Module adds a
+        new one: a shortcut or scheduled task that named a versioned folder would keep starting the
+        old version, or nothing once it is removed. The module is imported from its unversioned
+        root (the newest version installed is loaded), or by name when there is no root, and the
+        command's exit code is passed back to the caller so Task Scheduler records it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$ModuleRoot,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Command,
+        [AllowEmptyString()][string]$Arguments = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Command)) { throw 'Get-DATModuleLaunchCommand needs the command to run.' }
+
+    $moduleTarget = if ([string]::IsNullOrEmpty($ModuleRoot)) { $script:DATGalleryModuleName } else { "'$($ModuleRoot.Replace("'", "''"))'" }
+    $invocation = if ([string]::IsNullOrEmpty($Arguments)) { $Command } else { "$Command $Arguments" }
+    return "& { Import-Module $moduleTarget -ErrorAction Stop; $invocation; exit `$LASTEXITCODE }"
+}
+
+# Resolve both roots now; Initialize-DATDataDirectory (end of this file) creates and protects the
+# data directory once every function it needs is defined.
+Set-DATApplicationPath -ProgramDirectory (Resolve-DATProgramDirectory) | Out-Null
+
+#endregion Program and data directories
 
 #endregion Variables
 
@@ -342,6 +605,7 @@ function Test-DATProxyConnection {
 # Patterns are matched case-insensitively with the PowerShell -like operator (so wildcards are honoured).
 # Used by Test-DATFileSignature when no published hash is available for a downloaded payload.
 $script:DATTrustedPublisherCNs = @(
+    'Dell Technologies Inc*',   # newer Dell signer (Flash64W 3.3.28 and later)
     'Dell Inc*',
     'Dell Computer Corporation',
     'HP Inc*',
@@ -507,6 +771,262 @@ function Test-DATFileSignature {
     return $false
 }
 
+# Signers accepted on the external tools this module runs. Each list is used only for its tool.
+# Flash64W 3.3.28 is signed by 'Dell Technologies Inc.'; older builds by 'Dell Inc.'
+$script:DATDellFlashPublishers      = @('Dell Technologies Inc*', 'Dell Inc*', 'Dell Computer Corporation')
+$script:DAT7ZipPublishers           = @('Igor Pavlov*')
+$script:DATConfigMgrPublishers      = @('Microsoft Corporation', 'Microsoft Windows*')
+$script:DATPowerShellGetPublishers  = @('Microsoft Corporation', 'Microsoft Windows*', '.NET')
+
+# SHA-256 of the wimlib files shipped in Tools\Wimlib. wimlib is published unsigned, so its files
+# are pinned by hash instead. A release that ships a different wimlib must add its hashes here, or
+# the tool falls back to DISM. Administrators can accept other builds by listing their SHA-256 in
+# the REG_MULTI_SZ value 'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool.
+$script:DATWimlibSHA256Pins = @(
+    '34C0C4165591AD1F592837ED99D08273C58D6ED3FE0ED6360CF34E7B0739B353'   # wimlib-imagex.exe 1.14.5
+    'BA853EE1E3FC5F5798581F02E8E066BA07A0A2375F0BF444FE981431FD508495'   # libwim-15.dll 1.14.5
+)
+
+# Verdicts already reached this session, keyed by path, size and last write time, so a build
+# that runs a tool hundreds of times checks it once. A replaced file gets a new key.
+$script:DATTrustedToolCache = @{}
+
+function Get-DATTrustedToolHashes {
+    <#
+    .SYNOPSIS
+        SHA-256 values an administrator has accepted for unsigned external tools: the REG_MULTI_SZ
+        'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool. Empty when unset.
+    .DESCRIPTION
+        HKLM only: setting it needs the same rights as replacing the tool in a protected folder,
+        so the accounts the tool checks are guarding against cannot use it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param ()
+
+    $values = @()
+    try {
+        $raw = (Get-ItemProperty -Path $global:RegPath -Name 'TrustedToolSHA256' -ErrorAction Stop).TrustedToolSHA256
+        foreach ($entry in @($raw)) {
+            foreach ($part in ("$entry" -split '[,;\r\n]')) {
+                $clean = ($part -replace '[\s:]', '').ToUpperInvariant()
+                if ($clean -match '^[0-9A-F]{64}$') { $values += $clean }
+            }
+        }
+    } catch { }
+    return [string[]]$values
+}
+
+function Test-DATExternalToolTrusted {
+    <#
+    .SYNOPSIS
+        Decides whether an external program or module file may be run or loaded. Returns $true
+        only for a file that passes one of the checks below.
+    .DESCRIPTION
+        In order:
+          1. A tampered signature (HashMismatch) is refused outright.
+          2. A valid Authenticode signature from a publisher in -AllowedPublishers is accepted.
+          3. A SHA-256 in -PinnedSHA256, or in the administrator list 'TrustedToolSHA256'
+             (Get-DATTrustedToolHashes), is accepted.
+          4. With -AllowAdminProtectedLocation, an unsigned file is accepted when only SYSTEM,
+             administrators and TrustedInstaller can change it or the folder holding it -- the
+             case of 7-Zip installed under Program Files, which upstream does not sign.
+        Anything else is refused and logged at Severity 3. Callers treat $false as "do not run".
+
+        A valid signature from a publisher outside the list is not accepted by rule 4: a signed
+        file that should not be signed by that publisher is a stronger signal than its folder.
+    .PARAMETER FilePath
+        The file to check.
+    .PARAMETER AllowedPublishers
+        Signer CN patterns (the -like operator) accepted for this tool.
+    .PARAMETER PinnedSHA256
+        SHA-256 values accepted for this tool when it is unsigned.
+    .PARAMETER AllowAdminProtectedLocation
+        Accept an unsigned file that only administrators can change.
+    .PARAMETER Context
+        Label used in log entries.
+    .OUTPUTS
+        [bool]
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$FilePath,
+
+        [string[]]$AllowedPublishers = @(),
+
+        [string[]]$PinnedSHA256 = @(),
+
+        [switch]$AllowAdminProtectedLocation,
+
+        [string]$Context = 'External tool'
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] File not found: $FilePath" -Severity 3
+        return $false
+    }
+
+    $item = Get-Item -LiteralPath $FilePath -ErrorAction SilentlyContinue
+    $cacheKey = if ($item) { "$($item.FullName)|$($item.Length)|$($item.LastWriteTimeUtc.Ticks)|$Context" } else { $null }
+    if ($cacheKey -and $script:DATTrustedToolCache.ContainsKey($cacheKey)) {
+        return [bool]$script:DATTrustedToolCache[$cacheKey]
+    }
+
+    $verdict = $false
+    $reason  = ''
+
+    $sig = $null
+    try { $sig = Get-AuthenticodeSignature -FilePath $FilePath -ErrorAction Stop } catch { $sig = $null }
+    $sigStatus = if ($sig) { "$($sig.Status)" } else { 'Unknown' }
+
+    if ($sigStatus -eq 'HashMismatch') {
+        $reason = 'the file has been changed since it was signed (HashMismatch)'
+    } elseif ($sigStatus -eq 'Valid') {
+        if (@($AllowedPublishers).Count -gt 0 -and
+            (Test-DATFileSignature -FilePath $FilePath -AllowedPublishers $AllowedPublishers -Context $Context)) {
+            $verdict = $true
+        } else {
+            $reason = 'it is signed, but not by a publisher trusted for this tool'
+        }
+    } else {
+        $pins = @(@($PinnedSHA256) + @(Get-DATTrustedToolHashes) | ForEach-Object { ("$_" -replace '[\s:]', '').ToUpperInvariant() } | Where-Object { $_ })
+        $hash = $null
+        if ($pins.Count -gt 0) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath -ErrorAction SilentlyContinue).Hash
+        }
+        if ($hash -and ($pins -contains $hash.ToUpperInvariant())) {
+            Write-DATLogEntry -Value "[Integrity] [$Context] Unsigned, but SHA-256 matches a trusted pin -- file: $FilePath" -Severity 1
+            $verdict = $true
+        } elseif ($AllowAdminProtectedLocation) {
+            $exposure = @()
+            $folder = Split-Path -Path $FilePath -Parent
+            foreach ($path in @($FilePath, $folder)) {
+                if ([string]::IsNullOrEmpty($path)) { continue }
+                try {
+                    # An inherit-only entry grants nothing on the item itself; where it reaches the
+                    # file, the file's own check reports it.
+                    foreach ($rule in @(Get-DATNonAdminWriteAccess -Path $path | Where-Object { -not $_.InheritOnly })) {
+                        $exposure += "$($rule.Identity) ($($rule.Rights)) on $path"
+                    }
+                } catch {
+                    $exposure += "permissions of $path could not be read: $($_.Exception.Message)"
+                }
+            }
+            if ($exposure.Count -eq 0) {
+                Write-DATLogEntry -Value "[Integrity] [$Context] Unsigned (status: $sigStatus), accepted because only administrators can change it -- file: $FilePath" -Severity 2
+                $verdict = $true
+            } else {
+                $reason = "it is unsigned (status: $sigStatus) and can be changed by non-administrators: $($exposure -join '; ')"
+            }
+        } else {
+            $reason = "it is unsigned (status: $sigStatus) and its SHA-256 ($hash) is not a trusted pin"
+        }
+    }
+
+    if (-not $verdict) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] Refusing to run $FilePath -- $reason. To accept this file, list its SHA-256 in the REG_MULTI_SZ value 'TrustedToolSHA256' under HKLM:\SOFTWARE\DriverAutomationTool." -Severity 3
+    }
+    if ($cacheKey) { $script:DATTrustedToolCache[$cacheKey] = $verdict }
+    return $verdict
+}
+
+function Assert-DATModuleFolderSignature {
+    <#
+    .SYNOPSIS
+        Throws unless every signable file in a module folder carries a valid signature from one
+        of -Publishers. Returns the number of files checked.
+    .DESCRIPTION
+        Used before importing a module this tool installed or found on the machine, the same
+        rule Assert-DATHPCMSLFolderSignature applies to HPCMSL.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param (
+        [Parameter(Mandatory)][string]$ModuleBase,
+        [Parameter(Mandatory)][string[]]$Publishers,
+        [string]$Context = 'Module'
+    )
+
+    $files = @(Get-ChildItem -LiteralPath $ModuleBase -Recurse -File -ErrorAction Stop |
+        Where-Object { @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe') -contains $_.Extension.ToLowerInvariant() })
+    $failed = @()
+    foreach ($file in $files) {
+        if (-not (Test-DATFileSignature -FilePath $file.FullName -AllowedPublishers $Publishers -Context $Context -Quiet)) {
+            $failed += $file.Name
+        }
+    }
+    if ($failed.Count -gt 0) {
+        $named = ($failed | Select-Object -First 5) -join ', '
+        $more = if ($failed.Count -gt 5) { " and $($failed.Count - 5) more" } else { '' }
+        throw "$Context failed signature validation -- $($failed.Count) file(s) in $ModuleBase are not signed by a trusted publisher: $named$more"
+    }
+    return $files.Count
+}
+
+function Test-DATWimlibTrusted {
+    <#
+    .SYNOPSIS
+        $true when wimlib-imagex.exe, and the libwim DLL it loads from the same folder, pass
+        Test-DATExternalToolTrusted against the shipped wimlib pins.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$WimlibExe
+    )
+
+    $folder = Split-Path -Path $WimlibExe -Parent
+    $files = @($WimlibExe) + @(Get-ChildItem -LiteralPath $folder -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($file in $files) {
+        if (-not (Test-DATExternalToolTrusted -FilePath $file -PinnedSHA256 $script:DATWimlibSHA256Pins -Context 'wimlib')) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-DATConfigMgrModuleTrusted {
+    <#
+    .SYNOPSIS
+        $true when the ConfigMgr console module manifest, and the module and assembly files it
+        names, are signed by Microsoft (or, unsigned, sit where only administrators can change them).
+    .DESCRIPTION
+        The path comes from SMS_ADMIN_UI_PATH, which any process that can set environment
+        variables for this tool could point elsewhere. The console's bin folder holds hundreds of
+        assemblies, so the check covers what the manifest loads rather than every file.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$ManifestPath
+    )
+
+    $check = @{ AllowedPublishers = $script:DATConfigMgrPublishers; AllowAdminProtectedLocation = $true; Context = 'ConfigMgr module' }
+    if (-not (Test-DATExternalToolTrusted -FilePath $ManifestPath @check)) { return $false }
+
+    $folder = Split-Path -Path $ManifestPath -Parent
+    $named = @()
+    try {
+        $data = Import-PowerShellDataFile -LiteralPath $ManifestPath -ErrorAction Stop
+        $named += @($data.RootModule) + @($data.ModuleToProcess) + @($data.NestedModules) + @($data.RequiredAssemblies)
+    } catch {
+        Write-DATLogEntry -Value "[Integrity] [ConfigMgr module] Could not read $ManifestPath -- $($_.Exception.Message)" -Severity 3
+        return $false
+    }
+    foreach ($entry in $named) {
+        $name = if ($entry -is [hashtable]) { [string]$entry.ModuleName } else { [string]$entry }
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $path = Join-Path $folder $name
+        # Only files beside the manifest; names that resolve elsewhere (GAC, other modules) are loaded by PowerShell's own rules
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        if (-not (Test-DATExternalToolTrusted -FilePath $path @check)) { return $false }
+    }
+    return $true
+}
+
 #endregion File Integrity
 
 #region Bootstrap
@@ -540,17 +1060,17 @@ function New-DATRegistryKey {
     }
 }
 
-# Create Registry Key
-if ([boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $false) {
+# Create Registry Key. Windows only: there is no HKLM elsewhere, and skipping it lets the module
+# load on a non-Windows host (CI, the Gallery package check), where only the platform-neutral
+# functions can be exercised.
+if (([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) -and
+    [boolean](Test-Path -Path $global:RegPath -ErrorAction SilentlyContinue) -eq $false) {
     New-DATRegistryKey -Path $global:RegPath
 }
 
-# Create required directories
-foreach ($dir in @($global:TempDirectory, $global:LogDirectory)) {
-    if ([boolean](Test-Path -Path $dir -ErrorAction SilentlyContinue) -eq $false) {
-        New-Item -Path $dir -ItemType dir -Force | Out-Null
-    }
-}
+# The data directory and its Logs and Temp folders are created by Initialize-DATDataDirectory,
+# called at the end of this file: it needs New-DATProtectedDirectory and the logging functions,
+# which are defined further down.
 
 #endregion Bootstrap
 
@@ -599,7 +1119,8 @@ function global:Write-DATLogEntry {
     if ($tzBiasString -match "^-") { $tzBiasString = $tzBiasString.Replace("-", "+") } else { $tzBiasString = "-" + $tzBiasString }
     $Time = -join @((Get-Date -Format "HH:mm:ss.fff"), $tzBiasString)
     $Date = (Get-Date -Format "MM-dd-yyyy")
-    $Context = $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    # WindowsIdentity is Windows-only; elsewhere (a non-Windows CI host) log the user name instead
+    $Context = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { [Environment]::UserName }
     $LogText = "<![LOG[$($Value)]LOG]!><time=""$($Time)"" date=""$($Date)"" component=""$global:ProductName"" context=""$($Context)"" type=""$($Severity)"" thread=""$($PID)"" file="""">"
 
     try {
@@ -786,6 +1307,235 @@ function Test-DATCatalogOSMatch {
     if ([string]::IsNullOrEmpty($entryMajor)) { return $false }   # undeterminable -> exclude (as before)
     return ($entryMajor -eq $targetMajor)
 }
+
+#region Surface driver packs
+
+# Microsoft names a Surface MSI after the lowest Windows build it installs on and does not rename it
+# for later releases, so the 26100 (24H2) pack is also the right one for 25H2 and 26H2. The DAT API
+# catalog says so on each Microsoft row, in fields that are all optional:
+#   MinimumWindowsBuild : the lowest OS build the pack installs on, such as '26100'
+#   PackStatus          : Current or Archived
+#   SupportedReleases   : the feature updates the pack is the right pick for, such as '24H2,25H2,26H2'.
+#                         The API has already allowed for the pack's status and the device's servicing.
+# Windows 11 26H1 (build 28000) is a branch of its own for Snapdragon X2 devices. Its packs apply to
+# nothing else and no other pack applies to it, so build numbers are never compared across it.
+$script:DATSurfaceBranchBuild = 28000
+$script:DATSurfaceBranchRelease = '26H1'
+
+function ConvertTo-DATWindowsBuildNumber {
+    # A Windows build number as an integer, or 0 when the value is not one
+    param ([AllowNull()][AllowEmptyString()][string]$Value)
+    if ("$Value".Trim() -match '^\d{5}$') { return [int]"$Value".Trim() }
+    return 0
+}
+
+function Select-DATSurfaceDriverPack {
+    <#
+    .SYNOPSIS
+        Picks the driver pack for one Surface model and Windows release from its catalog rows.
+    .DESCRIPTION
+        With SupportedReleases on any of the rows, only a row that lists the release is used: the one
+        with the highest MinimumWindowsBuild, then the newest. When none lists it Entry is $null and
+        HasReleaseData is $true, which means Microsoft has no pack for that release. The newest pack
+        is not a substitute.
+
+        With no SupportedReleases on any row (an older API or a cached catalog), the newest row whose
+        SupportedOS names the release is used, or the newest of all when none does or no release was
+        asked for.
+    .PARAMETER Entry
+        The model's catalog rows, already filtered to one Windows version and architecture.
+    .PARAMETER WindowsBuild
+        The feature update, such as 25H2.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowNull()][AllowEmptyCollection()][object[]]$Entry,
+        [AllowNull()][AllowEmptyString()][string]$WindowsBuild
+    )
+
+    $rows = @($Entry | Where-Object { $null -ne $_ })
+    $release = "$WindowsBuild".Trim().ToUpper()
+    $hasReleaseData = ($release -ne '') -and (@($rows | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.SupportedReleases)") }).Count -gt 0)
+
+    if ($hasReleaseData) {
+        $picked = $rows | Where-Object {
+            $minimum = ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)"
+            (@("$($_.SupportedReleases)" -split '[,;\s]+' | ForEach-Object { $_.ToUpper() }) -contains $release) -and
+            ($minimum -eq 0 -or (($minimum -ge $script:DATSurfaceBranchBuild) -eq ($release -eq $script:DATSurfaceBranchRelease)))
+        } | Sort-Object -Descending -Property @(
+            { ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)" }
+            { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } }
+        ) | Select-Object -First 1
+    } else {
+        $picked = $rows | Sort-Object -Descending -Property @(
+            { $release -ne '' -and "$($_.SupportedOS)" -match "\b$([regex]::Escape($release))\b" }
+            { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } }
+        ) | Select-Object -First 1
+    }
+    return [pscustomobject]@{ Entry = $picked; HasReleaseData = $hasReleaseData }
+}
+
+function Get-DATSurfacePackSelection {
+    <#
+    .SYNOPSIS
+        Picks the pack for every Surface model in the driver catalog, for each selected OS.
+    .DESCRIPTION
+        Returns one object per model, architecture and OS: Model, Architecture (x64 or Arm64), OS,
+        WindowsVersion, WindowsBuild and Entry, the catalog row to use. Entry is $null when Microsoft
+        has no pack for that model on that release.
+
+        A model whose rows carry no SupportedReleases is left out, and so is an OS with no feature
+        update in it. The caller then lists the model as it did before the catalog had that field.
+    .PARAMETER Catalog
+        The driver catalog (from Get-DATDriverCatalog).
+    .PARAMETER OS
+        The selected operating systems, such as 'Windows 11 25H2'.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowNull()][AllowEmptyCollection()][object[]]$Catalog,
+        [AllowNull()][AllowEmptyCollection()][string[]]$OS
+    )
+
+    $surfaceRows = @($Catalog | Where-Object { $_.Manufacturer -eq 'Microsoft' -and -not [string]::IsNullOrWhiteSpace("$($_.DisplayName)") })
+    if ($surfaceRows.Count -eq 0) { return }
+    foreach ($name in @($OS)) {
+        if ("$name" -notmatch '^\s*(Windows\s+\d+)\s+(\d{2}H\d)\s*$') { continue }
+        $windowsVersion = $Matches[1]
+        $windowsBuild = $Matches[2].ToUpper()
+        $groups = $surfaceRows | Where-Object { Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $windowsVersion } |
+            Group-Object { "$($_.DisplayName)".Trim() + '|' + $(if ("$($_.SupportedArchitecture)" -match 'arm') { 'Arm64' } else { 'x64' }) }
+        foreach ($group in $groups) {
+            $selection = Select-DATSurfaceDriverPack -Entry $group.Group -WindowsBuild $windowsBuild
+            if (-not $selection.HasReleaseData) { continue }
+            $separator = $group.Name.LastIndexOf('|')
+            [pscustomobject]@{
+                Model          = $group.Name.Substring(0, $separator)
+                Architecture   = $group.Name.Substring($separator + 1)
+                OS             = $name
+                WindowsVersion = $windowsVersion
+                WindowsBuild   = $windowsBuild
+                Entry          = $selection.Entry
+            }
+        }
+    }
+}
+
+function Get-DATSurfacePackNote {
+    <#
+    .SYNOPSIS
+        Says which release a Surface pack was made for, when that is not the release being built.
+    .DESCRIPTION
+        For example 'Using 24H2 pack (minimum build 26100) for Windows 11 25H2'. Returns an empty
+        string when the two are the same, or when either is not known.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$MinimumWindowsBuild,
+        [AllowNull()][AllowEmptyString()][string]$OS
+    )
+
+    $minimum = ConvertTo-DATWindowsBuildNumber -Value $MinimumWindowsBuild
+    if ($minimum -eq 0 -or "$OS" -notmatch '(\d{2}H\d)') { return '' }
+    $target = $Matches[1]
+    $packRelease = $script:DATCatalogBuildLabels["$minimum"]
+    if ([string]::IsNullOrEmpty($packRelease)) { $packRelease = "build $minimum" }
+    if ($packRelease -eq $target) { return '' }
+    return "Using $packRelease pack (minimum build $minimum) for $("$OS".Trim())"
+}
+
+function Get-DATSurfacePackMinimumBuild {
+    # The lowest Windows build the Surface pack at this address installs on, or '' when it is not
+    # known. The catalog row of that exact file says so. A build saved with the model stands in when
+    # the catalog has no such row, unless the file is named for another build: the pack then changed
+    # after the value was saved, and the wrong minimum would offer it to devices it does not fit.
+    param (
+        [AllowNull()][AllowEmptyString()][string]$DownloadURL,
+        [AllowNull()][AllowEmptyString()][string]$SavedMinimumBuild
+    )
+
+    try {
+        $row = @(Get-DATDriverCatalog) | Where-Object {
+            $_.Manufacturer -eq 'Microsoft' -and $_.DownloadURL -eq $DownloadURL -and
+            (ConvertTo-DATWindowsBuildNumber -Value "$($_.MinimumWindowsBuild)") -gt 0
+        } | Select-Object -First 1
+        if ($row) { return "$($row.MinimumWindowsBuild)".Trim() }
+    } catch {
+        Write-DATLogEntry -Value "[Microsoft] Minimum Windows build lookup skipped: $($_.Exception.Message)" -Severity 2
+    }
+
+    $saved = ConvertTo-DATWindowsBuildNumber -Value $SavedMinimumBuild
+    if ($saved -eq 0) { return '' }
+    if ("$DownloadURL" -match '(?i)_Win1[01]_(\d{5})_' -and [int]$Matches[1] -ne $saved) { return '' }
+    return "$saved"
+}
+
+function Get-DATMinimumBuildCheck {
+    <#
+    .SYNOPSIS
+        The Windows build check of a Surface driver package, for its requirement and detection scripts.
+    .DESCRIPTION
+        A Surface pack installs on the build it is named for and on every later one, so the exact
+        feature update the other manufacturers' packs need does not apply. Windows 11 26H1 (build
+        28000) is a separate branch: only packs made for it install there, and they install nowhere
+        else.
+
+        Returns a hashtable: Block, the script text, and Header, the line both scripts carry so that
+        a regenerated script (Update-DATIntuneAppRuleScript) keeps the check. Both are empty when the
+        package is not a Surface driver package or its minimum build is not known.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$OEM,
+        [Parameter(Mandatory)][string]$UpdateType,
+        [AllowNull()][AllowEmptyString()][string]$MinimumWindowsBuild,
+        [Parameter(Mandatory)][ValidateSet('Requirement', 'Detection')][string]$ScriptType
+    )
+
+    $minimum = ConvertTo-DATWindowsBuildNumber -Value $MinimumWindowsBuild
+    if ($OEM -ne 'Microsoft' -or $UpdateType -eq 'BIOS' -or $minimum -eq 0) { return @{ Block = ''; Header = '' } }
+
+    $block = @'
+
+    # Check 3.5: Surface driver packs install on the build they are named for and every later one (minimum %%MINIMUM%%)
+    $cvKey = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    $deviceBuild = [int]$cvKey.CurrentBuildNumber
+    if ($deviceBuild -lt %%MINIMUM%%) {
+%%TOO_OLD%%
+        exit 0
+    }
+'@
+    # A 26H1 pack needs 28000 as it is. Every other pack has to be kept off that branch.
+    if ($minimum -lt $script:DATSurfaceBranchBuild) {
+        $block += @'
+
+    # Windows 11 %%BRANCH%% (build %%BRANCH_BUILD%%) is a separate branch with driver packs of its own
+    if ($deviceBuild -ge %%BRANCH_BUILD%%) {
+%%OTHER_BRANCH%%
+        exit 0
+    }
+'@
+    }
+    # Any output from a detection script means "installed", so only the requirement script says why
+    $tooOld = '        # Not applicable, so not detected'
+    $otherBranch = $tooOld
+    if ($ScriptType -eq 'Requirement') {
+        $tooOld = @'
+        Write-Output "Windows build too low: got '$deviceBuild', this pack needs %%MINIMUM%% or later"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Windows build too low: got '$deviceBuild', this pack needs %%MINIMUM%% or later"
+'@
+        $otherBranch = @'
+        Write-Output "Windows branch mismatch: got build '$deviceBuild', this pack is not for Windows 11 %%BRANCH%%"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Windows branch mismatch: got build '$deviceBuild', this pack is not for Windows 11 %%BRANCH%%"
+'@
+    }
+    $block = $block.Replace('%%TOO_OLD%%', $tooOld).Replace('%%OTHER_BRANCH%%', $otherBranch)
+    $block = $block.Replace('%%MINIMUM%%', "$minimum").Replace('%%BRANCH_BUILD%%', "$($script:DATSurfaceBranchBuild)").Replace('%%BRANCH%%', $script:DATSurfaceBranchRelease)
+    return @{ Block = $block; Header = "`r`n    MinimumWindowsBuild: $minimum" }
+}
+
+#endregion Surface driver packs
 
 function Get-DATOEMModelInfo {
     [CmdletBinding()]
@@ -1002,9 +1752,13 @@ function Get-DATOEMModelInfo {
                             (Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $WindowsVersion) -and
                             $_.SupportedArchitecture -eq $MSArchFilter
                         }
-                        $DATMicrosoftModels = $DATMSFiltered | Group-Object -Property DisplayName
+                        $DATMicrosoftModels = @($DATMSFiltered | Group-Object -Property DisplayName)
+                        $msNoPackCount = 0
                         foreach ($MSModelGroup in $DATMicrosoftModels) {
-                            $latestEntry = $MSModelGroup.Group | Sort-Object { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } } -Descending | Select-Object -First 1
+                            # Known to the API even when not listed below, so the OSD catalog must not add it
+                            $DATModelNames += $MSModelGroup.Name
+                            $latestEntry = (Select-DATSurfaceDriverPack -Entry $MSModelGroup.Group -WindowsBuild $WindowsBuild).Entry
+                            if ($null -eq $latestEntry) { $msNoPackCount++; continue }
                             $msVersion = if ($latestEntry.ReleaseDate) { $latestEntry.ReleaseDate } else { '' }
                             $OEMSupportedModels += [PSCustomObject]@{
                                 OEM        = "Microsoft"
@@ -1013,10 +1767,13 @@ function Get-DATOEMModelInfo {
                                 OS         = $WindowsVersion
                                 'OS Build' = $WindowsBuild
                                 Version    = $msVersion
+                                MinimumWindowsBuild = "$($latestEntry.MinimumWindowsBuild)"
                             }
-                            $DATModelNames += $MSModelGroup.Name
                         }
-                        Write-DATLogEntry -Value "[Microsoft] DAT catalog: $($DATMicrosoftModels.Count) model(s) found" -Severity 1
+                        Write-DATLogEntry -Value "[Microsoft] DAT catalog: $($DATMicrosoftModels.Count - $msNoPackCount) model(s) found" -Severity 1
+                        if ($msNoPackCount -gt 0) {
+                            Write-DATLogEntry -Value "[Microsoft] $msNoPackCount model(s) not listed: Microsoft publishes no driver pack for them on $WindowsVersion $WindowsBuild" -Severity 1
+                        }
                     }
                 } catch {
                     Write-DATLogEntry -Value "[Microsoft] DAT catalog unavailable: $($_.Exception.Message) -- falling back to OSD catalog" -Severity 2
@@ -1277,6 +2034,103 @@ function Test-DATBuildAbortRequested {
     return ($State -eq 'Aborted')
 }
 
+function Test-DATHttpClientEngineSelected {
+    <#
+    .SYNOPSIS
+        $true when Download Engine is set to .NET HttpClient, so nothing should start curl (#876).
+    .DESCRIPTION
+        One place for every download path to ask. The concurrent Latest Drivers downloads and the
+        Flash64W download never read the setting and went on using curl (#1026).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ()
+    $engine = (Get-ItemProperty -Path $global:RegPath -Name 'DownloadEngine' -ErrorAction SilentlyContinue).DownloadEngine
+    return ($engine -eq '.NET HttpClient')
+}
+
+function Resolve-DATCurlExecutable {
+    <#
+    .SYNOPSIS
+        Returns the curl.exe to download with, or $null when there is none.
+    .DESCRIPTION
+        The bundled copy from the Tools folder, unless CURL Source is Built-in (System), and
+        otherwise the system curl. A bundled copy is used only when its Authenticode signature is
+        valid or its SHA-256 matches the pinned hash, and only when it starts.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $curlSource = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSource' -ErrorAction SilentlyContinue).CurlSource
+    if ($curlSource -eq 'Built-in (System)') {
+        Write-DATLogEntry -Value "- CURL source set to Built-in (System) -- skipping bundled curl" -Severity 1
+    } elseif (-not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
+        $bundledCurl = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter "Curl.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+        if (-not [string]::IsNullOrEmpty($bundledCurl) -and (Test-Path -Path "$bundledCurl")) {
+            Write-DATLogEntry -Value "- CURL detected at $bundledCurl" -Severity 1
+
+            # Validate Authenticode signature before execution
+            $trusted = $false
+            $curlSig = Get-AuthenticodeSignature -FilePath $bundledCurl -ErrorAction SilentlyContinue
+            if ($curlSig -and $curlSig.Status -eq 'Valid') {
+                $signerName = $curlSig.SignerCertificate.Subject -replace '^CN=|,.*$', ''
+                Write-DATLogEntry -Value "- CURL signature valid -- Signed by $signerName" -Severity 1
+                $trusted = $true
+            } elseif ($curlSig -and $curlSig.Status -eq 'HashMismatch') {
+                Write-DATLogEntry -Value "[Warning] - CURL binary signature hash mismatch (possibly tampered). Trying system curl." -Severity 2
+            } else {
+                # Binary is not Authenticode-signed. Official curl.se builds ship unsigned (#809),
+                # so accept the binary only when the operator has pinned a trusted SHA-256 hash
+                # (set in Settings > External Utilities > Third Party curl, or the 'CurlSHA256Pin'
+                # registry value). Otherwise fall back to system curl (security fix #23).
+                $sigStatus = if ($curlSig) { $curlSig.Status } else { 'Unknown' }
+                $sigDetail = if ($curlSig -and -not [string]::IsNullOrWhiteSpace($curlSig.StatusMessage)) { $curlSig.StatusMessage } else { 'no additional detail available' }
+                $configuredPin = $script:DATCurlSHA256Pin
+                $regPin = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSHA256Pin' -ErrorAction SilentlyContinue).CurlSHA256Pin
+                if (-not [string]::IsNullOrWhiteSpace($regPin)) { $configuredPin = $regPin }
+                # Normalise: strip spaces/colons admins may paste from hashing tools.
+                $configuredPin = ($configuredPin -replace '[\s:]', '')
+                if (-not [string]::IsNullOrEmpty($configuredPin)) {
+                    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundledCurl -ErrorAction SilentlyContinue).Hash
+                    if ($actualHash -and $actualHash -eq $configuredPin) {
+                        Write-DATLogEntry -Value "- Bundled CURL is unsigned (status: $sigStatus) but SHA-256 pin matches -- accepted" -Severity 1
+                        $trusted = $true
+                    } else {
+                        $pinPrefix    = $configuredPin.Substring(0, [Math]::Min(8, $configuredPin.Length))
+                        $actualPrefix = if ($actualHash) { $actualHash.Substring(0, [Math]::Min(8, $actualHash.Length)) } else { 'n/a' }
+                        Write-DATLogEntry -Value "[Warning] - Bundled CURL SHA-256 mismatch (pin: $pinPrefix... actual: $actualPrefix...) -- falling back to system curl" -Severity 2
+                    }
+                } else {
+                    Write-DATLogEntry -Value "[Warning] - Bundled CURL signature not valid (status: $sigStatus -- $sigDetail). Official curl.se builds are not Authenticode signed; configure a trusted SHA-256 pin (Settings > External Utilities > Third Party curl) to use it. Falling back to system curl." -Severity 2
+                }
+            }
+
+            # Quick launch test -- if the bundled binary is blocked by SmartScreen/WDAC, fall back to system curl
+            if ($trusted) {
+                try {
+                    Unblock-File -Path "$bundledCurl" -ErrorAction SilentlyContinue
+                    $testProc = Start-Process -FilePath $bundledCurl -ArgumentList "--version" -WindowStyle Hidden -PassThru -Wait
+                    if ($null -eq $testProc) { throw "Start-Process returned null" }
+                    Write-DATLogEntry -Value "- CURL launch test passed (bundled binary)" -Severity 1
+                    return $bundledCurl
+                } catch {
+                    Write-DATLogEntry -Value "[Warning] - Bundled CURL blocked: $($_.Exception.Message). Checking system curl." -Severity 2
+                }
+            }
+        }
+    }
+
+    # Fall back to system curl.exe (built-in on Windows 10 1803+)
+    $systemCurl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (Test-Path -Path $systemCurl) {
+        Write-DATLogEntry -Value "- Using system CURL at $systemCurl" -Severity 1
+        return $systemCurl
+    }
+    return $null
+}
+
 function Invoke-DATContentDownload {
     [CmdletBinding()]
     param (
@@ -1375,95 +2229,16 @@ function Invoke-DATContentDownload {
     Set-DATRegistryValue -Name "BytesTransferred" -Value "0" -Type String
     Set-DATRegistryValue -Name "DownloadSpeed"    -Value "---" -Type String
 
-    # Detect CURL -- read user preference from registry
-    $CurlProcess = $null
-    $curlSource = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSource' -ErrorAction SilentlyContinue).CurlSource
-    $useBuiltInOnly = ($curlSource -eq 'Built-in (System)')
-
     # Download engine preference (#876): allow skipping curl entirely and downloading via
     # the native .NET HttpClient. When set, curl detection/execution is bypassed and the
     # HttpClient path below runs as the primary engine (with Invoke-WebRequest/BITS fallback).
-    $downloadEngine = (Get-ItemProperty -Path $global:RegPath -Name 'DownloadEngine' -ErrorAction SilentlyContinue).DownloadEngine
-    $forceHttpClient = ($downloadEngine -eq '.NET HttpClient')
-    if ($forceHttpClient) {
+    $CurlProcess = $null
+    if (Test-DATHttpClientEngineSelected) {
         Write-DATLogEntry -Value "- Download engine set to .NET HttpClient -- skipping curl" -Severity 1
+    } else {
+        $CurlProcess = Resolve-DATCurlExecutable
     }
-
-    if (-not $forceHttpClient -and -not $useBuiltInOnly -and -not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
-        $CurlProcess = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter "Curl.exe" -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    $useCurl = (-not $forceHttpClient) -and (-not $useBuiltInOnly) -and (-not [string]::IsNullOrEmpty($CurlProcess)) -and (Test-Path -Path "$CurlProcess")
-
-    if ($useCurl) {
-        Write-DATLogEntry -Value "- CURL detected at $CurlProcess" -Severity 1
-
-        # Validate Authenticode signature before execution
-        $curlSig = Get-AuthenticodeSignature -FilePath $CurlProcess -ErrorAction SilentlyContinue
-        if ($curlSig -and $curlSig.Status -eq 'Valid') {
-            $signerName = $curlSig.SignerCertificate.Subject -replace '^CN=|,.*$', ''
-            Write-DATLogEntry -Value "- CURL signature valid -- Signed by $signerName" -Severity 1
-        } elseif ($curlSig -and $curlSig.Status -eq 'HashMismatch') {
-            Write-DATLogEntry -Value "[Warning] - CURL binary signature hash mismatch (possibly tampered). Trying system curl." -Severity 2
-            $CurlProcess = $null
-            $useCurl = $false
-        } else {
-            # Binary is not Authenticode-signed. Official curl.se builds ship unsigned (#809),
-            # so accept the binary only when the operator has pinned a trusted SHA-256 hash
-            # (set in Settings > External Utilities > Third Party curl, or the 'CurlSHA256Pin'
-            # registry value). Otherwise fall back to system curl (security fix #23).
-            $sigStatus = if ($curlSig) { $curlSig.Status } else { 'Unknown' }
-            $sigDetail = if ($curlSig -and -not [string]::IsNullOrWhiteSpace($curlSig.StatusMessage)) { $curlSig.StatusMessage } else { 'no additional detail available' }
-            $configuredPin = $script:DATCurlSHA256Pin
-            $regPin = (Get-ItemProperty -Path $global:RegPath -Name 'CurlSHA256Pin' -ErrorAction SilentlyContinue).CurlSHA256Pin
-            if (-not [string]::IsNullOrWhiteSpace($regPin)) { $configuredPin = $regPin }
-            # Normalise: strip spaces/colons admins may paste from hashing tools.
-            $configuredPin = ($configuredPin -replace '[\s:]', '')
-            if (-not [string]::IsNullOrEmpty($configuredPin)) {
-                $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $CurlProcess -ErrorAction SilentlyContinue).Hash
-                if ($actualHash -and $actualHash -eq $configuredPin) {
-                    Write-DATLogEntry -Value "- Bundled CURL is unsigned (status: $sigStatus) but SHA-256 pin matches -- accepted" -Severity 1
-                } else {
-                    $pinPrefix    = $configuredPin.Substring(0, [Math]::Min(8, $configuredPin.Length))
-                    $actualPrefix = if ($actualHash) { $actualHash.Substring(0, [Math]::Min(8, $actualHash.Length)) } else { 'n/a' }
-                    Write-DATLogEntry -Value "[Warning] - Bundled CURL SHA-256 mismatch (pin: $pinPrefix`u{2026} actual: $actualPrefix`u{2026}) -- falling back to system curl" -Severity 2
-                    $CurlProcess = $null
-                    $useCurl = $false
-                }
-            } else {
-                Write-DATLogEntry -Value "[Warning] - Bundled CURL signature not valid (status: $sigStatus -- $sigDetail). Official curl.se builds are not Authenticode signed; configure a trusted SHA-256 pin (Settings > External Utilities > Third Party curl) to use it. Falling back to system curl." -Severity 2
-                $CurlProcess = $null
-                $useCurl = $false
-            }
-        }
-
-        # Quick launch test -- if the bundled binary is blocked by SmartScreen/WDAC, fall back to system curl
-        if ($useCurl) {
-            try {
-                Unblock-File -Path "$CurlProcess" -ErrorAction SilentlyContinue
-                $testProc = Start-Process -FilePath $CurlProcess -ArgumentList "--version" -WindowStyle Hidden -PassThru -Wait
-                if ($null -eq $testProc) { throw "Start-Process returned null" }
-                Write-DATLogEntry -Value "- CURL launch test passed (bundled binary)" -Severity 1
-            } catch {
-                Write-DATLogEntry -Value "[Warning] - Bundled CURL blocked: $($_.Exception.Message). Checking system curl." -Severity 2
-                $CurlProcess = $null
-                $useCurl = $false
-            }
-        }
-    }
-
-    # Fall back to system curl.exe (built-in on Windows 10 1803+)
-    if (-not $useCurl -and -not $forceHttpClient) {
-        if ($useBuiltInOnly) {
-            Write-DATLogEntry -Value "- CURL source set to Built-in (System) -- skipping bundled curl" -Severity 1
-        }
-        $systemCurl = Join-Path $env:SystemRoot "System32\curl.exe"
-        if (Test-Path -Path $systemCurl) {
-            $CurlProcess = $systemCurl
-            $useCurl = $true
-            Write-DATLogEntry -Value "- Using system CURL at $systemCurl" -Severity 1
-        }
-    }
+    $useCurl = -not [string]::IsNullOrEmpty($CurlProcess)
 
     if ($useCurl) {
         Write-DATLogEntry -Value "- Using CURL for download: $CurlProcess" -Severity 1
@@ -1940,6 +2715,135 @@ function Test-DATLongPathsEnabled {
     }
 }
 
+# Set when this build has logged the long path advisory; Start-DATModelProcessing clears it
+$script:DATLongPathAdvisoryLogged = $false
+
+function Get-DATFileCountExtended {
+    <#
+    .SYNOPSIS
+        Counts the files under a folder through the \\?\ extended-length API, so files nested past
+        260 characters are counted too. Returns $null when the folder cannot be read.
+    .PARAMETER Extension
+        Count only files with this extension, such as .inf.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Path,
+        [AllowEmptyString()][string]$Extension = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    try {
+        $root = if ($Path.StartsWith('\\?\')) { $Path } elseif ($Path.StartsWith('\\')) { '\\?\UNC\' + $Path.Substring(2) } else { '\\?\' + $Path }
+        $count = 0
+        # Compared by name rather than passed as a search pattern: *.inf also matches .inf_loc on 5.1
+        foreach ($file in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) {
+            if ([string]::IsNullOrEmpty($Extension) -or $file.EndsWith($Extension, [System.StringComparison]::OrdinalIgnoreCase)) { $count++ }
+        }
+        return $count
+    } catch {
+        return $null
+    }
+}
+
+function Expand-DATDriverPackWith7Zip {
+    <#
+    .SYNOPSIS
+        Extracts a driver pack with 7-Zip, for a pack its own extractor could not unpack.
+    .DESCRIPTION
+        Returns an empty string when 7-Zip finished, otherwise the reason it did not, worded to
+        follow "7-Zip". Exit code 1 is a warning (a file it could not read, for example), so the
+        result is usable; 2 and above mean the archive is damaged or could not be opened. 7-Zip can
+        leave files behind in that case, and it unpacks the internals of any .exe it does not
+        recognise and reports success, so the caller still has to check what came out
+        (Get-DATDriverPackProblem).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM
+    )
+
+    # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+    $sevenZip = Get-DAT7ZipPath
+    if ([string]::IsNullOrEmpty($sevenZip) -or -not (Test-Path $sevenZip)) {
+        Write-DATLogEntry -Value "[Warning] - 7-Zip not available for fallback extraction of $FilePath" -Severity 2
+        return 'is not available to try instead'
+    }
+    Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback: $sevenZip" -Severity 1
+    $process = Start-Process -FilePath $sevenZip -ArgumentList "x `"$FilePath`" -o`"$Destination`" -y" -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode -eq 0) {
+        Write-DATLogEntry -Value "[$OEM] 7-Zip fallback extraction finished" -Severity 1
+        return ''
+    }
+    if ($process.ExitCode -eq 1) {
+        Write-DATLogEntry -Value "[Warning] - 7-Zip fallback extraction finished with warnings (exit code 1) for $FilePath" -Severity 2
+        return ''
+    }
+    Write-DATLogEntry -Value "[Warning] - 7-Zip fallback also failed with exit code $($process.ExitCode) for $FilePath" -Severity 2
+    return "failed as well (exit code $($process.ExitCode))"
+}
+
+function Get-DATDriverPackProblem {
+    <#
+    .SYNOPSIS
+        Says what is wrong with an extracted driver pack, or returns an empty string when it holds
+        drivers (#1018).
+    .DESCRIPTION
+        The build used to stop only when extraction left no files at all. A corrupt Lenovo pack left
+        one, so a package with no drivers in it was built and reported as a success. Exit codes
+        cannot decide this: expand.exe "extracts" a file that is not a cabinet by copying it and
+        returns 0, and 7-Zip unpacks the internals of any .exe and returns 0. A driver needs its
+        .inf, so a pack without one installs nothing.
+
+        Acer is the exception. Some of its packs are a ZIP of cabinets that are packaged unopened
+        (#888), so that is logged as a warning rather than failing packs that build today.
+    .PARAMETER ExtractionFailure
+        Why the extraction itself failed, when it did.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][string]$DriverFolder,
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$ExtractionFailure = ''
+    )
+
+    $source = "The vendor's file may be corrupt, so nothing was packaged. Source: $FilePath"
+    if (-not [string]::IsNullOrEmpty($ExtractionFailure)) {
+        return "The driver pack for $OEM $Model could not be extracted: $ExtractionFailure. $source"
+    }
+
+    $fileCount = 0
+    $infCount = 0
+    if (Test-Path -LiteralPath $DriverFolder) {
+        $fileCount = Get-DATFileCountExtended -Path $DriverFolder
+        $infCount = Get-DATFileCountExtended -Path $DriverFolder -Extension '.inf'
+        if ($null -eq $fileCount -or $null -eq $infCount) {
+            # Some self-extractors leave folders this account cannot list until ownership is taken,
+            # later in packaging. What cannot be read cannot be judged, so it is not failed here.
+            Write-DATLogEntry -Value "[$OEM] [Warning] - Could not list every extracted file for $Model, so the driver pack was not checked for .inf files" -Severity 2
+            return ''
+        }
+    }
+    if ($infCount -gt 0) { return '' }
+    if ($fileCount -eq 0) {
+        return "Extraction produced 0 files for $OEM $Model. The driver pack may be corrupt or the extraction failed silently. Source: $FilePath"
+    }
+
+    if ($OEM -eq 'Acer' -and $FilePath -notlike '*.cab') {
+        $cabCount = Get-DATFileCountExtended -Path $DriverFolder -Extension '.cab'
+        if ($cabCount -gt 0) {
+            Write-DATLogEntry -Value "[$OEM] [Warning] - The driver pack for $Model holds $cabCount cabinet file(s) and no loose .inf files. They are packaged as they are, so devices may not install any drivers from it (#888)." -Severity 2 -UpdateUI
+            return ''
+        }
+    }
+    return "No driver (.inf) files were found in the driver pack for $OEM $Model, only $fileCount other file(s). Its extractor may also have been blocked by security software on this machine. $source"
+}
+
 function Get-DATEffectiveWimEngine {
     <#
     .SYNOPSIS
@@ -1960,14 +2864,9 @@ function Get-DATEffectiveWimEngine {
         $engine = if (Test-Path $bundledWimlib) { 'wimlib' } else { 'dism' }
     }
     if ($engine -eq 'wimlib' -and -not (Test-Path $bundledWimlib)) { $engine = 'dism' }
-    if ($engine -eq '7zip') {
-        $sevenZip = $null
-        foreach ($candidate in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
-            if (Test-Path $candidate) { $sevenZip = $candidate; break }
-        }
-        if (-not $sevenZip) { try { $sevenZip = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { } }
-        if (-not $sevenZip) { $engine = 'dism' }
-    }
+    # An untrusted wimlib or 7-Zip is not run: the build uses DISM instead (logged by the check)
+    if ($engine -eq 'wimlib' -and -not (Test-DATWimlibTrusted -WimlibExe $bundledWimlib)) { $engine = 'dism' }
+    if ($engine -eq '7zip' -and [string]::IsNullOrEmpty((Get-DAT7ZipPath))) { $engine = 'dism' }
     return $engine
 }
 
@@ -2333,6 +3232,24 @@ function Invoke-DATDriverFilePackaging {
     # space -- a low-disk pause set during the download takes effect here, not after the model
     if (Wait-DATBuildPause -Checkpoint "extracting $OEM $Model") { throw "Build aborted while paused before extracting $OEM $Model" }
 
+    # Defender scan of the downloads before they are extracted: a driver pack or supplemental
+    # package is run to unpack it, so it is scanned first, with any custom drivers added to the
+    # package. A Latest Drivers build hands over a folder it has already extracted; its downloads
+    # were scanned before that, and this adds the custom drivers to that scan. A threat deletes
+    # the downloads and throws, stopping this item. A Driver Pack Explorer read builds nothing.
+    if (-not $global:DATDriverPackExplorerRun) {
+        $preScanPaths = @()
+        if (-not [string]::IsNullOrEmpty($FilePath) -and (Test-Path -LiteralPath $FilePath -PathType Leaf)) { $preScanPaths += $FilePath }
+        $preScanPaths += @($SupplementalFilePaths | Where-Object { -not [string]::IsNullOrEmpty($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+        # Custom drivers are the admin's own files: scanned, never deleted
+        $preScanKeep = @()
+        if (-not [string]::IsNullOrEmpty($CustomDriverPath) -and (Test-Path -LiteralPath $CustomDriverPath -PathType Container)) { $preScanKeep += $CustomDriverPath }
+        if ($preScanPaths.Count -gt 0 -or $preScanKeep.Count -gt 0) {
+            $null = Invoke-DATDownloadDefenderScan -Paths $preScanPaths -ScanOnlyPaths $preScanKeep -OEM $OEM -Model $Model -OS $OS -Kind 'Driver' `
+                -CleanupPaths @((Join-Path $global:TempDirectory "Build\$OEMPath\$ModelPath")) -Append
+        }
+    }
+
     # Always use the temp directory for extraction and WIM creation, then copy the
     # final WIM to the package destination.  This keeps the Package path clean and
     # ensures temp files are cleaned up automatically.  Also handles UNC destinations
@@ -2366,14 +3283,26 @@ function Invoke-DATDriverFilePackaging {
     # root is itself already long.
     $extractPathLen = $DriverFolder.Length
     if (-not (Test-DATLongPathsEnabled)) {
-        $lenNote = if ($extractPathLen -gt 120) { " The extraction root is already $extractPathLen characters ('$DriverFolder'), which further increases the risk." } else { '' }
-        Write-DATLogEntry -Value "[$OEM] [Warning] - Windows long path support (LongPathsEnabled) is not enabled. Deeply nested driver files may exceed the 260-character MAX_PATH limit -- being omitted from the package and leaving temporary files that cleanup cannot remove.$lenNote Enable LongPathsEnabled or use a shorter Temporary Storage Path." -Severity 2 -UpdateUI
+        # Once per build: it is a property of the machine, and logging it for every model turned each
+        # model's Extract step amber whether or not anything was affected. Files actually lost are
+        # reported below, from the copy and the long-path scan after extraction.
+        if (-not $script:DATLongPathAdvisoryLogged) {
+            $script:DATLongPathAdvisoryLogged = $true
+            $lenNote = if ($extractPathLen -gt 120) { " The extraction root is already $extractPathLen characters ('$DriverFolder'), which further increases the risk." } else { '' }
+            Write-DATLogEntry -Value "[$OEM] [Warning] - Windows long path support (LongPathsEnabled) is not enabled. Deeply nested driver files may exceed the 260-character MAX_PATH limit -- being omitted from the package and leaving temporary files that cleanup cannot remove.$lenNote Turn it on with Enable Long Path Support in Common Settings (under Temporary Storage Path), or use a shorter Temporary Storage Path. This is logged once per build." -Severity 2 -UpdateUI
+        }
     }
 
+    # Files in a pre-extracted staging folder, counted before the copy so a copy that leaves files
+    # behind (Copy-Item's errors are silenced below) is reported rather than packaged short
+    $stagedFileCount = $null
+    # Why the pack could not be extracted, once every way of extracting it has failed
+    $packFailure = ''
     if (Test-Path -Path $DriverFolder) {
         if (Test-Path -Path $FilePath -PathType Container) {
             # HP pre-extracted staging directory -- copy contents directly
             Write-DATLogEntry -Value "[$OEM] Copying pre-extracted drivers from staging directory..." -Severity 1
+            $stagedFileCount = Get-DATFileCountExtended -Path $FilePath
             Copy-Item -Path "$FilePath\*" -Destination $DriverFolder -Recurse -Force -ErrorAction SilentlyContinue
         } else {
             switch -Wildcard ($FilePath) {
@@ -2432,39 +3361,34 @@ function Invoke-DATDriverFilePackaging {
                     $extractedFiles = @(Get-ChildItem -Path $DriverFolder -Recurse -File -ErrorAction SilentlyContinue)
                     if ($extractedFiles.Count -eq 0) {
                         Write-DATLogEntry -Value "[Warning] - EXE extraction produced no files for $FilePath (exit code $exitCode) -- attempting 7-Zip fallback" -Severity 2
-                        # Attempt 7-Zip fallback for Dell self-extracting archives
-                        $7zFallback = $null
-                        foreach ($candidate in @(
-                            (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                            (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                        )) {
-                            if (Test-Path $candidate) { $7zFallback = $candidate; break }
-                        }
-                        if (-not $7zFallback) {
-                            try { $7zFallback = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                        }
-                        if ($7zFallback -and (Test-Path $7zFallback)) {
-                            Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback: $7zFallback" -Severity 1
-                            $7zProc = Start-Process -FilePath $7zFallback -ArgumentList "x `"$FilePath`" -o`"$DriverFolder`" -y" -WindowStyle Hidden -PassThru -Wait
-                            if ($7zProc.ExitCode -eq 0) {
-                                Write-DATLogEntry -Value "[$OEM] 7-Zip fallback extraction succeeded" -Severity 1
-                            } else {
-                                Write-DATLogEntry -Value "[Warning] - 7-Zip fallback also failed with exit code $($7zProc.ExitCode) for $FilePath" -Severity 2
-                            }
-                        } else {
-                            Write-DATLogEntry -Value "[Warning] - 7-Zip not available for fallback extraction of $FilePath" -Severity 2
+                        # Attempt 7-Zip fallback for self-extracting archives
+                        $sevenZipProblem = Expand-DATDriverPackWith7Zip -FilePath $FilePath -Destination $DriverFolder -OEM $OEM
+                        # Folders this account cannot list until it owns them look empty here, so they are
+                        # no proof that nothing came out (Get-DATDriverPackProblem logs them)
+                        $unlistable = (Test-Path -LiteralPath $DriverFolder) -and ($null -eq (Get-DATFileCountExtended -Path $DriverFolder))
+                        if (-not [string]::IsNullOrEmpty($sevenZipProblem) -and -not $unlistable) {
+                            $packFailure = "its own extractor produced no files (exit code $exitCode) and 7-Zip $sevenZipProblem"
                         }
                     }
                 }
                 "*.zip" { Expand-DATArchiveSafely -Path $FilePath -DestinationPath $DriverFolder | Out-Null }
                 "*.cab" {
+                    $expandProblem = ''
                     try {
                         $ExtractProcess = Start-Process -FilePath "C:\Windows\System32\expand.exe" -ArgumentList "`"$FilePath`" -F:* `"$DriverFolder`"" -WindowStyle Hidden -PassThru -Wait
-                        if ($ExtractProcess.ExitCode -ne 0) {
-                            Write-DATLogEntry -Value "[Error] - Cabinet extraction failed with exit code $($ExtractProcess.ExitCode)" -Severity 3
-                        }
+                        if ($ExtractProcess.ExitCode -ne 0) { $expandProblem = "exit code $($ExtractProcess.ExitCode)" }
                     } catch {
-                        Write-DATLogEntry -Value "[Error] - Cabinet extraction error: $($_.Exception.Message)" -Severity 3
+                        $expandProblem = $_.Exception.Message
+                    }
+                    if (-not [string]::IsNullOrEmpty($expandProblem)) {
+                        # expand.exe stops at the first file it cannot write, and it cannot write one
+                        # nested past 260 characters, so the rest of a sound cabinet went missing from
+                        # the package. 7-Zip has no such limit and checks every file it unpacks.
+                        Write-DATLogEntry -Value "[Warning] - Cabinet extraction with expand.exe failed ($expandProblem) for $FilePath -- attempting 7-Zip fallback" -Severity 2
+                        $sevenZipProblem = Expand-DATDriverPackWith7Zip -FilePath $FilePath -Destination $DriverFolder -OEM $OEM
+                        if (-not [string]::IsNullOrEmpty($sevenZipProblem)) {
+                            $packFailure = "expand.exe failed ($expandProblem) and 7-Zip $sevenZipProblem. A path in the cabinet may also be too long; a shorter Temporary Storage Path helps with that"
+                        }
                     }
                 }
                 "*.msi" {
@@ -2473,8 +3397,11 @@ function Invoke-DATDriverFilePackaging {
                         Write-DATLogEntry -Value "[$OEM] Extracting MSI via administrative install: $FilePath" -Severity 1
                         $msiArgs = "/a `"$FilePath`" /qn TARGETDIR=`"$DriverFolder`""
                         $ExtractProcess = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -WindowStyle Hidden -PassThru -Wait
-                        if ($ExtractProcess.ExitCode -ne 0) {
+                        # 1641 and 3010 are success with a restart wanted, which an administrative
+                        # install of a driver pack does not need
+                        if ($ExtractProcess.ExitCode -notin @(0, 1641, 3010)) {
                             Write-DATLogEntry -Value "[Error] - MSI extraction failed with exit code $($ExtractProcess.ExitCode)" -Severity 3
+                            $packFailure = "msiexec failed (exit code $($ExtractProcess.ExitCode))"
                         } else {
                             # Remove the duplicate MSI left by administrative install
                             $dupMsi = Get-ChildItem -Path $DriverFolder -Filter "*.msi" -File -ErrorAction SilentlyContinue
@@ -2484,9 +3411,21 @@ function Invoke-DATDriverFilePackaging {
                         }
                     } catch {
                         Write-DATLogEntry -Value "[Error] - MSI extraction error: $($_.Exception.Message)" -Severity 3
+                        $packFailure = "msiexec could not run ($($_.Exception.Message))"
                     }
                 }
             }
+        }
+    }
+
+    # Judge the vendor's pack on its own, before supplemental packages and custom drivers add .inf
+    # files that would hide an empty one (#1018). A folder handed over by a Latest Drivers build has
+    # its own check for components that staged no drivers.
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Container)) {
+        $packProblem = Get-DATDriverPackProblem -DriverFolder $DriverFolder -FilePath $FilePath -OEM $OEM -Model $Model -ExtractionFailure $packFailure
+        if (-not [string]::IsNullOrEmpty($packProblem)) {
+            Write-DATLogEntry -Value "[Error] - $packProblem" -Severity 3 -UpdateUI
+            throw $packProblem
         }
     }
 
@@ -2543,16 +3482,8 @@ function Invoke-DATDriverFilePackaging {
                 # code even on a successful silent extract), not by the exit code alone.
                 if ($postCount -le $preCount) {
                     Write-DATLogEntry -Value "[Warning] - Supplemental EXE extraction returned exit code $exitCode for $suppFile (new files: $($postCount - $preCount)) -- attempting 7-Zip fallback" -Severity 2
-                    $7zFallback = $null
-                    foreach ($candidate in @(
-                        (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                        (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                    )) {
-                        if (Test-Path $candidate) { $7zFallback = $candidate; break }
-                    }
-                    if (-not $7zFallback) {
-                        try { $7zFallback = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                    }
+                    # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+                    $7zFallback = Get-DAT7ZipPath
                     if ($7zFallback -and (Test-Path $7zFallback)) {
                         Write-DATLogEntry -Value "[$OEM] Using 7-Zip fallback for supplemental: $7zFallback" -Severity 1
                         $7zProc = Start-Process -FilePath $7zFallback -ArgumentList "x `"$suppFile`" -o`"$DriverFolder`" -y" -WindowStyle Hidden -PassThru -Wait
@@ -2661,6 +3592,13 @@ function Invoke-DATDriverFilePackaging {
     Write-DATLogEntry -Value "[$OEM] Extraction complete: $extractedFiles files extracted to $DriverFolder" -Severity 1
     Set-DATRegistryValue -Name "RunningMessage" -Value "Extraction complete ($extractedFiles files) - $OEM $Model" -Type String
 
+    # A staged copy that came up short: measured, unlike the advisory above
+    if ($null -ne $stagedFileCount -and $extractedFiles -lt $stagedFileCount) {
+        $missingCount = $stagedFileCount - $extractedFiles
+        $longPathHint = if (-not (Test-DATLongPathsEnabled)) { ' Windows long path support is off, and files nested past 260 characters cannot be copied without it: turn it on with Enable Long Path Support in Common Settings, then rebuild.' } else { '' }
+        Write-DATLogEntry -Value "[$OEM] [Warning] - $missingCount of $stagedFileCount staged driver file(s) for $Model were not copied into the package folder, so the package is missing them.$longPathHint" -Severity 2 -UpdateUI
+    }
+
     if ($extractedFiles -eq 0) {
         $errorMsg = "Extraction produced 0 files for $OEM $Model. The driver pack may be corrupt or the extraction failed silently. Source: $FilePath"
         Write-DATLogEntry -Value "[Error] - $errorMsg" -Severity 3 -UpdateUI
@@ -2710,10 +3648,12 @@ function Invoke-DATDriverFilePackaging {
         Write-DATLogEntry -Value "[$OEM] Custom drivers injected: $customFileCount files ($customInfCount .inf files)" -Severity 1
     }
 
-    # Security checks before anything is packaged: a Defender scan of everything extracted (a threat
-    # deletes the download and throws, stopping this item) and a CVE check of the drivers, whose
-    # outcome Start-DATModelProcessing reads to hold the package from distribution. Every OEM, the UI
-    # and headless builds all extract through here. A Driver Pack Explorer read builds nothing.
+    # Security checks before anything is packaged: the CVE check of the extracted drivers, whose
+    # outcome Start-DATModelProcessing reads to hold the package from distribution. The downloads
+    # were scanned with Defender before extraction (above, or in the Latest Drivers build); extracted
+    # content that reached here without that scan is scanned now (a threat deletes the download and
+    # throws, stopping this item). Every OEM, the UI and headless builds all extract through here.
+    # A Driver Pack Explorer read builds nothing.
     if (-not $global:DATDriverPackExplorerRun) {
         if (Wait-DATBuildPause -Checkpoint "security checks for $OEM $Model") { throw "Build aborted while paused before the security checks for $OEM $Model" }
         $securityDownloads = @(@($FilePath) + @($SupplementalFilePaths) | Where-Object { -not [string]::IsNullOrEmpty($_) })
@@ -2760,6 +3700,8 @@ function Invoke-DATDriverFilePackaging {
                 try {
                     Copy-Item -Path (Join-Path $DriverFolder '*') -Destination $extractStageDir -Recurse -Force -ErrorAction Stop
                 } catch {
+                    # Read by Start-DATModelProcessing (see Test-DATDownloadOnlyResult)
+                    $global:DATDownloadOnlyStageError = "$($_.Exception.Message)"
                     Write-DATLogEntry -Value "[Warning] - Failed to stage extracted Download Only content: $($_.Exception.Message)" -Severity 2
                 }
             }
@@ -2895,23 +3837,20 @@ function Invoke-DATDriverFilePackaging {
                     Write-DATLogEntry -Value "[$OEM] wimlib-imagex.exe not found in $wimlibDir -- falling back to DISM" -Severity 2 -UpdateUI
                     $wimEngine = 'dism'
                     $wimlibExe = $null
+                } elseif (-not (Test-DATWimlibTrusted -WimlibExe $wimlibExe)) {
+                    Write-DATLogEntry -Value "[$OEM] wimlib in $wimlibDir failed its integrity check -- falling back to DISM" -Severity 2 -UpdateUI
+                    $wimEngine = 'dism'
+                    $wimlibExe = $null
                 }
             }
 
             # Validate 7-Zip availability -- fall back to DISM if not found
             $7zipExe = $null
             if ($wimEngine -eq '7zip') {
-                foreach ($candidate in @(
-                    (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-                    (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
-                )) {
-                    if (Test-Path $candidate) { $7zipExe = $candidate; break }
-                }
-                if (-not $7zipExe) {
-                    try { $7zipExe = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { }
-                }
+                # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+                $7zipExe = Get-DAT7ZipPath
                 if ([string]::IsNullOrEmpty($7zipExe) -or -not (Test-Path $7zipExe)) {
-                    Write-DATLogEntry -Value "[$OEM] 7z.exe not found -- falling back to DISM" -Severity 2 -UpdateUI
+                    Write-DATLogEntry -Value "[$OEM] No trusted 7z.exe found -- falling back to DISM" -Severity 2 -UpdateUI
                     $wimEngine = 'dism'
                     $7zipExe = $null
                 }
@@ -3542,6 +4481,9 @@ function Connect-DATConfigMgr {
             Set-DATRegistryValue -Name "SiteServer" -Value $global:SiteServer -Type String
             if ($null -ne $env:SMS_ADMIN_UI_PATH) {
                 $ModuleName = (Get-Item $env:SMS_ADMIN_UI_PATH | Split-Path -Parent) + "\ConfigurationManager.psd1"
+                if (-not (Test-DATConfigMgrModuleTrusted -ManifestPath $ModuleName)) {
+                    throw "The ConfigMgr console module at $ModuleName failed its integrity check and was not loaded"
+                }
                 Import-Module $ModuleName
                 $global:ConfigMgrValidation = $true
             }
@@ -4122,7 +5064,10 @@ function ConvertTo-DATSafeBaseboardList {
         # model name (issue #956), parens and all. A quote, backtick, dollar, semicolon or line
         # break is never part of one, and each of those is what a breakout needs; parens are as
         # inert here as the brackets already on this allow-list -- see ConvertTo-DATSafePathSegment.
-        if ($token -match '^[A-Za-z0-9][A-Za-z0-9 ._/\[\]\(\)\-]*$') {
+        # So are the colon and plus sign in Microsoft's own System SKUs, such as
+        # Surface_Laptop_4_1950:1951 and Surface_Pro_7+_1960; the generated scripts escape each
+        # value before matching, so the plus is not read as a pattern either.
+        if ($token -match '^[A-Za-z0-9][A-Za-z0-9 ._/:+\[\]\(\)\-]*$') {
             # Redundant while the allow-list rejects quotes, and deliberately kept so the emitted
             # value stays inert if that expression is ever widened.
             $safe += $token.Replace("'", "''")
@@ -4962,7 +5907,10 @@ function Get-DATNonAdminWriteAccess {
         -bor [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes
 
     $offenders = @()
-    foreach ($ace in $acl.Access) {
+    # GetAccessRules, not the .Access property: .Access is an extended type member that PowerShell 7
+    # does not add in a runspace made by [runspacefactory]::CreateRunspace(), where builds run. There
+    # it is $null, and this check found no one and passed every folder.
+    foreach ($ace in @($acl.GetAccessRules($true, $true, [System.Security.Principal.NTAccount]))) {
         if ($ace.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
         $effectiveRights = Get-DATEffectiveFileSystemRights -Rights ([int]$ace.FileSystemRights)
         if (($effectiveRights -band [int]$writeRights) -eq 0) { continue }
@@ -5016,6 +5964,48 @@ function Get-DATNonAdminWriteAccess {
     return @($offenders)
 }
 
+function Test-DATNetworkPath {
+    <#
+    .SYNOPSIS
+        $true when a path is on another machine: a UNC path, or a drive letter mapped to one.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $plain = $Path
+    if ($plain.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($plain.StartsWith('\\?\') -or $plain.StartsWith('\\.\')) { $plain = $plain.Substring(4) }
+    try {
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($plain))
+        if ($root.StartsWith('\\')) { return $true }
+        return ((New-Object System.IO.DriveInfo($root)).DriveType -eq [System.IO.DriveType]::Network)
+    } catch {
+        return $false
+    }
+}
+
+function Test-DATDirectoryWritable {
+    <#
+    .SYNOPSIS
+        $true when this process can create, read back and delete a file in a folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ([Parameter(Mandatory)][string]$Path)
+
+    $probe = Join-Path $Path "dat_$([System.IO.Path]::GetRandomFileName()).tmp"
+    try {
+        [System.IO.File]::WriteAllText($probe, 'DAT')
+        $readBack = [System.IO.File]::ReadAllText($probe)
+        [System.IO.File]::Delete($probe)
+        return ($readBack -eq 'DAT')
+    } catch {
+        return $false
+    }
+}
+
 function New-DATProtectedDirectory {
     <#
     .SYNOPSIS
@@ -5034,15 +6024,33 @@ function New-DATProtectedDirectory {
         tool. The last is required, or an unelevated run locks itself out of its own staging
         folder.
 
-        Returns $true when the ACL was applied. A filesystem that cannot carry one (a UNC share or
-        non-NTFS volume, both legitimate package destinations) logs and returns $false rather than
-        throwing, leaving the caller to decide what that means.
+        On a network path the account is named even when elevated (#1025). SYSTEM and
+        Administrators there are the file server's, not this machine's, so an operator who is not
+        an administrator of that server was shut out of the folder they had just made. The folder's
+        owner is named too: the server records whoever connected, which is this computer's account
+        for a scheduled build and the other account when the share was opened with different
+        credentials. That gives nothing away, because an owner can always change the permissions.
+        The folder is then written to, and if that fails its permissions are put back.
+
+        Returns $true when the ACL was applied. A filesystem that cannot carry one (some shares and
+        any non-NTFS volume, both legitimate package destinations) logs and returns $false rather
+        than throwing, leaving the caller to decide what that means.
+
+        -GrantUsersRead adds Read & Execute for the local Users group, as Program Files has. The
+        data directory uses it so the logs stay readable from an unelevated CMTrace or Explorer
+        (an administrator's unelevated token holds the Administrators group as deny-only) and the
+        desktop shortcut icon kept there renders. Read gives no way to replace a file.
+
+        -Quiet writes nothing to the log. Initialize-DATDataDirectory uses it while the Logs
+        folder it would write to may not exist yet, and logs the outcome itself.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param (
         [Parameter(Mandatory)][string]$Path,
-        [string]$Context = 'Staging'
+        [string]$Context = 'Staging',
+        [switch]$GrantUsersRead,
+        [switch]$Quiet
     )
 
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -5050,9 +6058,16 @@ function New-DATProtectedDirectory {
     }
 
     try {
+        $onNetwork = Test-DATNetworkPath -Path $Path
         $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $accessSection = [System.Security.AccessControl.AccessControlSections]::Access
+        $previousAccess = $acl.GetSecurityDescriptorSddlForm($accessSection)
         $acl.SetAccessRuleProtection($true, $false)
-        foreach ($existing in @($acl.Access)) { [void]$acl.RemoveAccessRule($existing) }
+        # GetAccessRules, not .Access, which is $null in a PowerShell 7 build runspace (see
+        # Get-DATNonAdminWriteAccess). @($null) then handed RemoveAccessRule a null rule.
+        foreach ($existing in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            [void]$acl.RemoveAccessRule($existing)
+        }
 
         $full      = [System.Security.AccessControl.FileSystemRights]::FullControl
         $inherit   = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
@@ -5064,34 +6079,88 @@ function New-DATProtectedDirectory {
             (New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null))
         )
         # Only name the caller when the Administrators ACE above does not already cover them.
-        # Under an elevated run it does, and adding the individual account would widen the ACL for
-        # nothing -- and make the directory fail the same Get-DATNonAdminWriteAccess check the rest
-        # of the tool uses. Unelevated, the token has the group disabled, so without this the tool
+        # Under an elevated run on this machine it does, and adding the individual account would
+        # widen the ACL for nothing -- and make the directory fail the same
+        # Get-DATNonAdminWriteAccess check the rest of the tool uses. Unelevated, the token has the
+        # group disabled, and on a network path the group is the server's, so without this the tool
         # locks itself out of the folder it just created.
-        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-        $isElevated = $false
-        try {
-            $isElevated = ([System.Security.Principal.WindowsPrincipal]$identity).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-        } catch { }
-        if (-not $isElevated) {
-            $me = $identity.User
-            if ($null -ne $me -and @($principals | ForEach-Object { $_.Value }) -notcontains $me.Value) {
-                $principals += $me
-            }
+        $named = @()
+        if ($onNetwork -or -not (Test-DATProcessElevated)) {
+            $caller = Get-DATCallerIdentity
+            if ($null -ne $caller) { $named += $caller }
+        }
+        if ($onNetwork) {
+            $owner = $null
+            try { $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]) } catch { }
+            if ($null -ne $owner) { $named += [PSCustomObject]@{ Sid = $owner.Value; Name = "the folder's owner ($($owner.Value))" } }
+        }
+        $namedNames = @()
+        foreach ($account in $named) {
+            if (@($principals | ForEach-Object { $_.Value }) -contains $account.Sid) { continue }
+            $principals += New-Object System.Security.Principal.SecurityIdentifier($account.Sid)
+            $namedNames += $account.Name
         }
 
         foreach ($p in $principals) {
             $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($p, $full, $inherit, $propagate, $allow)))
         }
+        if ($GrantUsersRead) {
+            $usersSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinUsersSid, $null)
+            $readExecute = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($usersSid, $readExecute, $inherit, $propagate, $allow)))
+        }
 
-        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
-        $grantedTo = if ($isElevated) { 'SYSTEM and Administrators' } else { "SYSTEM, Administrators and $($identity.Name)" }
-        Write-DATLogEntry -Value "[Integrity] [$Context] Restricted '$Path' to $grantedTo" -Severity 1
+        # Not Set-Acl, which writes the owner as well. An account shut out of its own folder may
+        # still change the permissions but not that, so Set-Acl could not let it back in (#1025).
+        Set-DATDirectoryAccessControl -Path $Path -Security $acl
+
+        # Which accounts the server maps this connection to cannot be known from here, so try it. A
+        # folder that cannot be used is worse than one that is not restricted: put it back and say so.
+        if ($onNetwork -and -not (Test-DATDirectoryWritable -Path $Path)) {
+            $restored = Get-DATDirectoryAccessControl -Path $Path
+            $restored.SetSecurityDescriptorSddlForm($previousAccess, $accessSection)
+            Set-DATDirectoryAccessControl -Path $Path -Security $restored
+            throw 'this account could not write to the folder once it was restricted, so its original permissions were put back'
+        }
+
+        $grantedTo = if ($namedNames.Count -eq 0) { 'SYSTEM and Administrators' } else { "SYSTEM, Administrators and $($namedNames -join ', ')" }
+        if ($GrantUsersRead) { $grantedTo += ' (Users: read)' }
+        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Restricted '$Path' to $grantedTo" -Severity 1 }
         return $true
     }
     catch {
-        Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on a UNC share or non-NTFS volume -- content staged there can be replaced by anyone who can write to it." -Severity 2
+        if (-not $Quiet) { Write-DATLogEntry -Value "[Integrity] [$Context] Could not restrict permissions on '$Path': $($_.Exception.Message). Expected on some network shares and on non-NTFS volumes -- content staged there can be replaced by anyone who can write to it." -Severity 2 }
         return $false
+    }
+}
+
+function Remove-DATProtectedDirectory {
+    <#
+    .SYNOPSIS
+        Removes a folder a previous build restricted, including one that build locked itself out of.
+    .DESCRIPTION
+        Before 10.5.8 an elevated build shut its own account out of the folders it made on a network
+        path (#1025). Rebuilding the same model has to clear those folders first, and could not. The
+        account still owns them, so it can restrict them again, which now names it, and then remove
+        them. A folder that stays behind for another reason, such as an open file, is logged and the
+        build carries on, as before.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Context = 'Staging'
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+
+    if ((Test-DATNetworkPath -Path $Path) -and (New-DATProtectedDirectory -Path $Path -Context $Context -Quiet)) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] Regained access to '$Path', which an earlier build left closed to this account (#1025)" -Severity 1
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $Path) {
+        Write-DATLogEntry -Value "[Integrity] [$Context] [Warning] - Could not remove everything left in '$Path' by an earlier build" -Severity 2
     }
 }
 
@@ -6112,6 +7181,9 @@ function Enter-DATConfigMgrSiteDrive {
     if (-not (Get-Command New-CMApplication -ErrorAction SilentlyContinue)) {
         if (-not [string]::IsNullOrEmpty($env:SMS_ADMIN_UI_PATH)) {
             $cmModule = (Get-Item $env:SMS_ADMIN_UI_PATH | Split-Path -Parent) + "\ConfigurationManager.psd1"
+            if (-not (Test-DATConfigMgrModuleTrusted -ManifestPath $cmModule)) {
+                throw "The ConfigMgr console module at $cmModule failed its integrity check and was not loaded -- see the log for why."
+            }
             Import-Module $cmModule -Global -ErrorAction Stop
         }
     }
@@ -6159,7 +7231,11 @@ function New-DATConfigMgrApplication {
         [string[]]$DistributionPointGroups,
         [string[]]$DistributionPoints,
         [ValidateSet('High','Normal','Low')][string]$Priority = 'Normal',
-        [switch]$ForceUpdate
+        [switch]$ForceUpdate,
+        # Build stamp of the install script in the source folder (see Get-DATPackageStamp)
+        [AllowEmptyString()][string]$PackageStamp = '',
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     $appName = Get-DATConfigMgrApplicationName -OEM $OEM -Model $Model -OS $OS -Architecture $Architecture `
@@ -6188,9 +7264,11 @@ function New-DATConfigMgrApplication {
     $detectionPath   = Join-Path $workDir "Detect-$PackageType.ps1"
     $requirementPath = Join-Path $workDir "Require-$PackageType.ps1"
     New-DATIntuneDetectionScript -OutputPath $detectionPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
-        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate | Out-Null
+        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -MinimumWindowsBuild $MinimumWindowsBuild | Out-Null
     New-DATIntuneRequirementScript -OutputPath $requirementPath -OEM $OEM -Model $Model -Baseboards $Baseboards `
-        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -TargetPlatform ConfigMgr | Out-Null
+        -OS $OS -Version $Version -UpdateType $PackageType -ReleaseDate $ReleaseDate -TargetPlatform ConfigMgr `
+        -MinimumWindowsBuild $MinimumWindowsBuild `
+        -PackageStamp $PackageStamp | Out-Null
 
     $releaseDateStamp = ConvertTo-DATReleaseDateStamp -ReleaseDate $ReleaseDate
     $description = "$PackageType package for $OEM $Model. Baseboards/SKU: $(Format-DATBaseboardDescription -Baseboards $Baseboards). Version: $Version"
@@ -6347,7 +7425,9 @@ function Invoke-DATConfigMgrApplicationPipeline {
         [string[]]$DistributionPoints,
         [ValidateSet('High','Normal','Low')][string]$Priority = 'Normal',
         [switch]$ForceUpdate,
-        [hashtable]$ScriptSetParams = @{}
+        [hashtable]$ScriptSetParams = @{},
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     try {
@@ -6376,9 +7456,13 @@ function Invoke-DATConfigMgrApplicationPipeline {
         $setParams['ConfigMgrApplicationName'] = Get-DATConfigMgrApplicationName -OEM $OEM -Model $Model -OS $OS `
             -Architecture $Architecture -PackageType $PackageType -NamePrefix $NamePrefix
         if (-not [string]::IsNullOrEmpty($ReleaseDate)) { $setParams['ReleaseDate'] = $ReleaseDate }
+        # One build stamp for the install script and the requirement rule (install-loop guard)
+        $packageStamp = Get-DATPackageStamp
+        $setParams['PackageStamp'] = $packageStamp
         New-DATPackageScriptSet @setParams | Out-Null
 
         $appParams = @{
+            PackageStamp = $packageStamp
             SourcePath   = $sourcePath
             OEM          = $OEM
             Model        = $Model
@@ -6396,6 +7480,7 @@ function Invoke-DATConfigMgrApplicationPipeline {
         if ($DistributionPointGroups -and $DistributionPointGroups.Count -gt 0) { $appParams['DistributionPointGroups'] = $DistributionPointGroups }
         if ($DistributionPoints -and $DistributionPoints.Count -gt 0) { $appParams['DistributionPoints'] = $DistributionPoints }
         if ($ForceUpdate) { $appParams['ForceUpdate'] = $true }
+        if (-not [string]::IsNullOrEmpty($MinimumWindowsBuild)) { $appParams['MinimumWindowsBuild'] = $MinimumWindowsBuild }
         return (New-DATConfigMgrApplication @appParams)
     } catch {
         Write-DATLogEntry -Value "[Warning] - [ConfigMgr App] Application for $OEM $Model was not created: $($_.Exception.Message)" -Severity 2
@@ -7268,6 +8353,40 @@ function Get-DATIncompleteBuildAction {
     return 'PublishPartial'
 }
 
+function Test-DATDownloadOnlyResult {
+    <#
+    .SYNOPSIS
+        Returns $true when a Download Only build left drivers for a model on disk.
+    .DESCRIPTION
+        An OEM driver pack is one file, saved directly in the model's folder. A Latest Drivers build
+        (Dell, Lenovo) and an HP SoftPaq build download many files into other folders and extract
+        them to an Extracted subfolder, so looking for a file in the model's folder reported every
+        one of them as failed.
+
+        Those builds record where they put their content in $global:DATDownloadOnlyContentPath. Only
+        that folder is searched, because the model's folder can also hold a BIOS download or the
+        drivers from an earlier build. -StageError is the error that stopped the extracted drivers
+        being copied there: what was copied before it is incomplete, so the build did not succeed.
+        An OEM driver pack that could not be copied still has its downloaded file.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModelDirectory,
+        [AllowEmptyString()][string]$ContentPath = '',
+        [AllowEmptyString()][string]$StageError = ''
+    )
+
+    if ([string]::IsNullOrEmpty($ContentPath)) {
+        $files = Get-ChildItem -LiteralPath $ModelDirectory -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    } elseif ([string]::IsNullOrEmpty($StageError)) {
+        $files = Get-ChildItem -LiteralPath $ContentPath -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    } else {
+        $files = $null
+    }
+    return ($null -ne $files)
+}
+
 function Start-DATModelProcessing {
     [CmdletBinding()]
     param (
@@ -7295,6 +8414,9 @@ function Start-DATModelProcessing {
         [ValidateSet('RemindMeLater','InstallNow')][string]$ToastTimeoutAction = 'RemindMeLater',
         [int]$MaxDeferrals = 0,
         [int]$RestartDelaySeconds = 600,
+        # BIOS packages: hours a staged update may wait for a restart before the device is
+        # restarted, inside a maintenance window when one applies (0 = no deadline)
+        [ValidateRange(0, 168)][int]$RestartDeadlineHours = 24,
         [string]$DebugBuildPath,
         [string]$CustomBrandingPath,
         # Banner for toasts that use a dark palette (issue #1000)
@@ -7332,9 +8454,10 @@ function Start-DATModelProcessing {
         [hashtable]$SecurityOverride
     )
     $global:ScriptDirectory = $ScriptDirectory
-    $global:LogDirectory = Join-Path $ScriptDirectory "Logs"
-    $global:TempDirectory = if ([string]::IsNullOrEmpty($StoragePath)) { Join-Path $ScriptDirectory "Temp" } else { $StoragePath }
-    $global:ToolsDirectory = Join-Path $ScriptDirectory "Tools"
+    # Logs, Temp and Tools are in the data directory, not beside the program files
+    # (Get-DATApplicationPath); a configured storage path still replaces the default Temp.
+    $runPaths = Set-DATApplicationPath -ProgramDirectory $ScriptDirectory -DataDirectory $global:DataDirectory
+    if (-not [string]::IsNullOrEmpty($StoragePath)) { $global:TempDirectory = $StoragePath }
 
     # Parse per-notification-type custom toast texts from JSON
     $customToastTexts = @{}
@@ -7374,6 +8497,8 @@ function Start-DATModelProcessing {
     $CustomBIOSACPowerTitle = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].Title } else { '' }
     $CustomBIOSACPowerBody  = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].Body } else { '' }
     $CustomBIOSACPowerActionButton = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].ActionButton } else { '' }
+    # The connect-power notice's Continue button
+    $CustomBIOSACPowerDismissButton = if ($customToastTexts.ContainsKey('Toast_BIOSACPower')) { $customToastTexts['Toast_BIOSACPower'].DismissButton } else { '' }
     $CustomBIOSFinalNoticeTitle = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].Title } else { '' }
     $CustomBIOSFinalNoticeBody  = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].Body } else { '' }
     $CustomBIOSFinalNoticeActionButton = if ($customToastTexts.ContainsKey('Toast_BIOSFinalNotice')) { $customToastTexts['Toast_BIOSFinalNotice'].ActionButton } else { '' }
@@ -7387,7 +8512,7 @@ function Start-DATModelProcessing {
     # Toast colours for every toast script this run generates (New-DATIntuneToastScript reads it),
     # so the setting does not have to be threaded through each packaging function.
     Set-DATBuildToastOptions -ToastThemeJson $ToastThemeJson -ShowInstallProgress ([bool]$ShowInstallProgress -and -not $DisableToast) `
-        -SilentDuringAutopilot $SilentDuringAutopilot
+        -SilentDuringAutopilot $SilentDuringAutopilot -RestartDeadlineHours $RestartDeadlineHours -MaintenanceWindowsJson ([string]$MaintenanceWindowsJson)
     $cmAppScriptParams = @{ Drivers = @{}; BIOS = @{} }
     $cmAppOutcomes = [System.Collections.Generic.List[object]]::new()
     if ($CreateConfigMgrApplication) {
@@ -7440,6 +8565,7 @@ function Start-DATModelProcessing {
             CustomBIOSACPowerTitle            = $CustomBIOSACPowerTitle
             CustomBIOSACPowerBody             = $CustomBIOSACPowerBody
             CustomBIOSACPowerActionButton     = $CustomBIOSACPowerActionButton
+            CustomBIOSACPowerDismissButton    = $CustomBIOSACPowerDismissButton
             CustomBIOSFinalNoticeTitle        = $CustomBIOSFinalNoticeTitle
             CustomBIOSFinalNoticeBody         = $CustomBIOSFinalNoticeBody
             CustomBIOSFinalNoticeActionButton = $CustomBIOSFinalNoticeActionButton
@@ -7470,9 +8596,9 @@ function Start-DATModelProcessing {
         }
     }
 
-    # Use user-configured paths if provided, otherwise default to ScriptDirectory sub-folders
-    if ([string]::IsNullOrEmpty($StoragePath)) { $StoragePath = Join-Path $ScriptDirectory "Downloads" }
-    if ([string]::IsNullOrEmpty($PackagePath)) { $PackagePath = Join-Path $ScriptDirectory "Packages" }
+    # Use user-configured paths if provided, otherwise default to data directory sub-folders
+    if ([string]::IsNullOrEmpty($StoragePath)) { $StoragePath = $runPaths.DownloadsDirectory }
+    if ([string]::IsNullOrEmpty($PackagePath)) { $PackagePath = $runPaths.PackagesDirectory }
 
     foreach ($dir in @($global:LogDirectory, $global:TempDirectory, $global:ToolsDirectory)) {
         if (-not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
@@ -7523,8 +8649,10 @@ function Start-DATModelProcessing {
     Write-DATLogEntry -Value "--- Starting model processing: $totalModels models, mode=$RunningMode, packageType=$PackageType$(if ($isPilotBuild) { ' (PILOT)' }) ---" -Severity 1
 
     $completedCount = 0
-    # Models that completed but with something the operator must act on -- today, a Latest Drivers
-    # build in which components staged no drivers. Counted within $completedCount.
+    # Models that completed but with something the operator must act on: a Latest Drivers build in
+    # which components staged no drivers, a CVE warning or hold, or an Intune app waiting for
+    # Multiple Admin Approval. Counted within $completedCount. Each model's reason travels in its
+    # results row (Warning), so the summary dialog can say which of these it was.
     $warningCount = 0
     $biosNoMatchCount = 0
     $driverPackageSuccessCount = 0
@@ -7565,13 +8693,34 @@ function Start-DATModelProcessing {
     # no UI, so reset it here too or the tiles inherit the previous run's count.
     Set-DATRegistryValue -Name "PackagesCreated" -Value "0" -Type String
 
+    # Finish the content commits earlier runs submitted for Multiple Admin Approval, before the app
+    # list below is read: an approved app then counts as built, and one whose request was rejected
+    # has been deleted (or is ignored) so its model builds again.
+    if ($RunningMode -eq 'Intune' -and -not $CreateIntuneWinOnly) {
+        try {
+            [void](Complete-DATIntunePendingApproval)
+        } catch {
+            Write-DATLogEntry -Value "[Intune Approval] Checking the pending approvals failed: $($_.Exception.Message)" -Severity 2
+        }
+    }
+
     # Pre-fetch existing Intune Win32 apps once (avoids per-model Graph queries)
     $cachedIntuneApps = @()
+    # Apps uploaded by earlier runs whose content commit still waits for Multiple Admin Approval,
+    # by app id. They have no content yet, so a build reports them as waiting, not as current.
+    $awaitingApprovalByAppId = @{}
     if ($RunningMode -eq 'Intune') {
         try {
             Write-DATLogEntry -Value "[Intune] Pre-fetching existing Win32 apps for skip-if-exists checks..." -Severity 1
             $cachedIntuneApps = @(Get-DATIntuneWin32Apps)
             Write-DATLogEntry -Value "[Intune] Cached $($cachedIntuneApps.Count) Win32 apps" -Severity 1
+            # Apps whose content commit was rejected or blocked have no content: not existing packages.
+            $abandonedAppIds = @(Get-DATIntuneAbandonedAppId)
+            if ($abandonedAppIds.Count -gt 0) {
+                $cachedIntuneApps = @($cachedIntuneApps | Where-Object { $abandonedAppIds -notcontains "$($_.id)" })
+                Write-DATLogEntry -Value "[Intune] Ignoring $($abandonedAppIds.Count) app(s) with no content left by a rejected or blocked approval" -Severity 1
+            }
+            foreach ($awaiting in @(Get-DATIntuneAwaitingApproval)) { $awaitingApprovalByAppId["$($awaiting.appId)"] = $awaiting }
         } catch {
             Write-DATLogEntry -Value "[Intune] Failed to pre-fetch Win32 apps: $($_.Exception.Message) -- skip checks will be bypassed" -Severity 2
         }
@@ -7611,6 +8760,9 @@ function Start-DATModelProcessing {
     # (BIOS packages are OS-independent, so same model selected for multiple OS versions
     # would otherwise create duplicate packages)
     $processedBiosModels = @{}
+
+    # The long path advisory is logged once per build (Invoke-DATDriverFilePackaging)
+    $script:DATLongPathAdvisoryLogged = $false
 
     # Collect per-model / per-package-type failures for the post-build "View Failures" report.
     # Cleared at the start of every run so stale failures from a previous build are not shown.
@@ -7678,10 +8830,10 @@ function Start-DATModelProcessing {
         # the model's result -- see Get-DATIncompleteBuildAction.
         $modelIncompleteAction = ''
         $modelWarning = ''
-        # Set when the CVE check holds this model's driver package or BIOS from distribution
-        $modelSecurityHold = $false
+        # 'Cadence' or 'Unchanged' when the existing Latest Drivers package was kept and nothing built
+        $modelDriverRetained = ''
+        # Why a Defender threat skipped this model's BIOS
         $thisBiosSecurityReason = ''
-        $thisBiosSecurityHold = $false
 
         # Proactively refresh Intune token before each model to prevent expiry during long builds
         if ($RunningMode -eq 'Intune' -and -not [string]::IsNullOrEmpty($script:IntuneAuthToken)) {
@@ -7703,6 +8855,9 @@ function Start-DATModelProcessing {
         # pack, which the download module builds in Latest Drivers mode. UI rows and BuildConfig both
         # carry it; empty for every other model.
         $modelCatalogSource   = if ($model.Source) { [string]$model.Source } else { '' }
+        # Surface: the lowest Windows build the model's pack installs on. The download replaces it with
+        # the value of the pack it actually used.
+        $modelMinimumBuild    = if ($model.MinimumWindowsBuild) { [string]$model.MinimumWindowsBuild } else { '' }
 
         # Per-model package-type narrowing. The UI passes a PackageType per model derived from the
         # deployed-version scan, so a model that only needs a BIOS update (driver already current)
@@ -7881,6 +9036,22 @@ function Start-DATModelProcessing {
                         }
                         if (-not $existingIntuneApp) {
                             Write-DATLogEntry -Value "[$currentIndex/$totalModels] No existing Intune app found matching: $expectedDisplayName -- will download" -Severity 1
+                        } elseif ($existingIntuneApp.displayVersion -eq $catalogDriverVersion -and $awaitingApprovalByAppId.ContainsKey("$($existingIntuneApp.id)")) {
+                            # Uploaded by an earlier run, its content commit still waits for Multiple Admin
+                            # Approval: not current (no content yet), and not rebuilt, since a new app would
+                            # only queue another request and Force update cannot delete one held for approval.
+                            $awaitingEntry = $awaitingApprovalByAppId["$($existingIntuneApp.id)"]
+                            $forceNote = if ($modelForceUpdate) { ' Force update cannot replace it while the request is open.' } else { '' }
+                            Write-DATLogEntry -Value "[$currentIndex/$totalModels] SKIPPED -- the Intune driver app (v$($existingIntuneApp.displayVersion)) is waiting for Multiple Admin Approval of its content commit (request $($awaitingEntry.approvalCode)): $($existingIntuneApp.displayName) (ID: $($existingIntuneApp.id)).$forceNote" -Severity 2 -UpdateUI
+                            Set-DATRegistryValue -Name "RunningMessage" -Value "Waiting for admin approval: $oem $modelName" -Type String
+                            $skipDriverDownload = $true
+                            $script:driverPipelineSuccess = $true
+                            $driverPackageSuccessCount++
+                            $buildSkipped.Add([pscustomobject]@{ OEM = $oem; Model = $modelName; PackageType = 'Drivers'; OS = "$os"; Reason = "Waiting for admin approval (v$($existingIntuneApp.displayVersion))" })
+                            Set-DATRegistryValue -Name "BuildSkippedCurrent" -Value ($buildSkipped | ConvertTo-Json -Compress -Depth 3) -Type String
+                            Set-DATRegistryValue -Name "SkippedPackages" -Value "$($buildSkipped.Count)" -Type String
+                            $approvalWarning = 'Intune driver app waiting for Multiple Admin Approval -- run an Intune build within 3 days of the approval to finish it, then assign it'
+                            $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $approvalWarning } else { "$modelWarning; $approvalWarning" }
                         } elseif ($existingIntuneApp.displayVersion -eq $catalogDriverVersion -and -not $modelForceUpdate) {
                             Write-DATLogEntry -Value "[$currentIndex/$totalModels] SKIPPED -- Intune driver package version is current (v$($existingIntuneApp.displayVersion)): $($existingIntuneApp.displayName) (ID: $($existingIntuneApp.id))" -Severity 1
                             Set-DATRegistryValue -Name "RunningMessage" -Value "Skipped (current v$($existingIntuneApp.displayVersion)): $oem $modelName" -Type String
@@ -7949,7 +9120,11 @@ function Start-DATModelProcessing {
                 $global:DATSoftPaqBuildSkipped = $false
                 $global:DATSoftPaqSkipReason = ''
                 $global:DATLatestBuildIncomplete = 0
+                $global:DATSoftPaqSkipDetail = ''
                 $global:DATLatestBuildComponentTotal = 0
+                $global:DATDownloadOnlyContentPath = ''
+                $global:DATDownloadOnlyStageError = ''
+                $global:DATDriverPackMinimumBuild = ''
 
                 # Build the list of remote package identifiers so the HP SoftPaq short-circuit
                 # can confirm a previously built package still exists before skipping a rebuild.
@@ -7963,8 +9138,8 @@ function Start-DATModelProcessing {
                     $verifyRemote = $true
                 }
 
-                # Security results recorded from here on belong to this model's driver package
-                $securityResultStart = @(Get-DATSecurityScanResults).Count
+                # A download scan from an item that stopped before its CVE check belongs to that item
+                $script:DATPendingSecurityResult = $null
                 $catalogVersion = Invoke-DATOEMDownloadModule -OEM $oem `
                     -Model $modelName `
                     -SystemSKU "$baseboards" `
@@ -7984,7 +9159,9 @@ function Start-DATModelProcessing {
                     -ExistingPackageIds $existingRemoteIds `
                     -VerifyRemoteExistence:$verifyRemote `
                     -ExtractDownloadOnlyContent $ExtractDownloadOnlyContent `
-                    -CatalogSource $modelCatalogSource
+                    -CatalogSource $modelCatalogSource `
+                    -CatalogMinimumBuild $modelMinimumBuild
+                $modelMinimumBuild = "$global:DATDriverPackMinimumBuild"
 
                 if ($global:DATSoftPaqBuildSkipped) {
                     # Say which gate retained the package. The cadence gate returns before the
@@ -7997,7 +9174,24 @@ function Start-DATModelProcessing {
                         "$oem $modelName -- driver package unchanged (driver list identical); existing package retained"
                     }
                     Write-DATLogEntry -Value "[$currentIndex/$totalModels] $skipMessage" -Severity 1
-                    $script:driverPipelineSuccess = $true
+                    # A retained package built nothing, so it is recorded as a skip, as a package
+                    # already at the catalog version is. It used to set the pipeline-success flag,
+                    # which counted it as a package created: the summary table showed the driver pack
+                    # as updated, telemetry reported a driver package created, and the build looked
+                    # as if the package had been rebuilt when the cadence had kept the old one.
+                    $driverPackageSuccessCount++
+                    $modelDriverRetained = if ($global:DATSoftPaqSkipReason -eq 'Cadence') { 'Cadence' } else { 'Unchanged' }
+                    $retainedVersion = if (-not [string]::IsNullOrEmpty($catalogVersion)) { "v$catalogVersion" } else { 'package' }
+                    $retainedReason = if ($modelDriverRetained -eq 'Cadence') {
+                        $cadenceDetail = if (-not [string]::IsNullOrEmpty($global:DATSoftPaqSkipDetail)) { " ($($global:DATSoftPaqSkipDetail))" } else { '' }
+                        "Existing $retainedVersion kept -- within the update cadence$cadenceDetail. Force Rebuild of Current Version builds it now."
+                    } else {
+                        "Current ($retainedVersion, driver list unchanged)"
+                    }
+                    $buildSkipped.Add([pscustomobject]@{ OEM = $oem; Model = $modelName; PackageType = 'Drivers'; OS = "$os"; Reason = $retainedReason })
+                    # The Build Progress window reads these to show the item as skipped, with the reason
+                    Set-DATRegistryValue -Name "BuildSkippedCurrent" -Value ($buildSkipped | ConvertTo-Json -Compress -Depth 3) -Type String
+                    Set-DATRegistryValue -Name "SkippedPackages" -Value "$($buildSkipped.Count)" -Type String
                 }
 
                 # Resolve the authoritative package version once for telemetry reporting across
@@ -8017,6 +9211,23 @@ function Start-DATModelProcessing {
                 }
                 $incompleteAction = Get-DATIncompleteBuildAction -IncompleteCount $incompleteCount -ExistingPackage $hasExistingDriverPackage
                 $publishDriverPackage = ($incompleteAction -ne 'KeepExisting')
+
+                # A retained package (update cadence, or an unchanged driver list) built nothing, so
+                # there is nothing to publish. A WIM still staged for this model is left over from an
+                # earlier run, typically one whose cleanup failed while a timed-out telemetry hash held
+                # it open. Publishing it would re-hash it, time out and fail cleanup again, every night
+                # (#914), so it is discarded instead.
+                if ($global:DATSoftPaqBuildSkipped) {
+                    $publishDriverPackage = $false
+                    $retainedStagingDir = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel"
+                    if (Test-Path -LiteralPath $retainedStagingDir) {
+                        Write-DATLogEntry -Value "[$currentIndex/$totalModels] Removing staged content left from an earlier run, as the existing package was retained: $retainedStagingDir" -Severity 1
+                        Remove-Item -LiteralPath $retainedStagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                        if (Test-Path -LiteralPath $retainedStagingDir) {
+                            Write-DATLogEntry -Value "[$currentIndex/$totalModels] [Warning] - Could not remove $retainedStagingDir; it is not published, and the next run tries again" -Severity 2
+                        }
+                    }
+                }
                 if ($incompleteAction -ne 'Publish') {
                     $modelIncompleteAction = $incompleteAction
                     $incompleteSummary = "$incompleteCount of $([int]$global:DATLatestBuildComponentTotal) driver component(s) staged no drivers"
@@ -8048,52 +9259,9 @@ function Start-DATModelProcessing {
                     }
                 }
 
-                # CVE hold: a package with a finding at or above the hold level (or KEV-listed) is
-                # built but not distributed. The staged package is moved to <Package path>\Held with its
-                # findings, so it can be reviewed and released, and nothing below publishes it. The
-                # deployed package stays current. Download Only builds nothing to hold.
-                $driverSecurity = @(Get-DATSecurityScanResults -Kind 'Driver' -Skip $securityResultStart)
-                $warnSecurity = @($driverSecurity | Where-Object { $_.Outcome -eq 'Warn' })
-                if ($publishDriverPackage -and $RunningMode -ne 'Download Only' -and @($driverSecurity | Where-Object { $_.Outcome -eq 'Hold' }).Count -gt 0) {
-                    $publishDriverPackage = $false
-                    $modelSecurityHold = $true
-                    $securitySettings = Get-DATSecuritySettings
-                    $holdSummary = Get-DATSecurityHoldSummary -Results $driverSecurity
-                    $holdDetail = Get-DATSecurityHoldSummary -Results $driverSecurity -Detailed
-                    $stagedDir = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel"
-                    $heldDir = Join-Path $PackagePath "Held\$oemPath\$modelPath\$osPkgLabel"
-                    try {
-                        if (Test-Path -LiteralPath $heldDir) { Remove-Item -LiteralPath $heldDir -Recurse -Force -ErrorAction Stop }
-                        New-Item -Path $heldDir -ItemType Directory -Force | Out-Null
-                        if (Test-Path -LiteralPath $stagedDir) {
-                            Get-ChildItem -LiteralPath $stagedDir -Force | Move-Item -Destination $heldDir -Force -ErrorAction Stop
-                            Remove-Item -LiteralPath $stagedDir -Recurse -Force -ErrorAction SilentlyContinue
-                        }
-                        [ordered]@{
-                            oem            = $oem
-                            model          = $modelName
-                            os             = $osPkgLabel
-                            architecture   = $arch
-                            packageVersion = $resolvedPkgVersion
-                            platform       = $RunningMode
-                            heldUtc        = (Get-Date).ToUniversalTime().ToString('o')
-                            results        = $driverSecurity
-                        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $heldDir 'SecurityHold.json') -Encoding UTF8 -Force
-                    } catch {
-                        Write-DATLogEntry -Value "[Security] Could not move the held package to ${heldDir}: $($_.Exception.Message)" -Severity 2
-                    }
-                    $modelFailReason = "Held for security review: $holdDetail. The package was built but not distributed; it is in $heldDir."
-                    Write-DATLogEntry -Value "[$currentIndex/$totalModels] $oem $modelName driver package v$resolvedPkgVersion held from distribution: $holdDetail. Package kept in $heldDir." -Severity 3
-                    Set-DATRegistryValue -Name "RunningMessage" -Value "Held for security review: $oem $modelName" -Type String
-                    $modelWarning = if ($securitySettings.TeamsFindings) { "driver package held for security review -- $holdDetail" } else { "driver package held for security review -- $holdSummary" }
-                } elseif ($warnSecurity.Count -gt 0) {
-                    $warnFindings = @($warnSecurity | ForEach-Object { @($_.Cve.Findings) } | Where-Object { $_.Outcome -eq 'Warn' })
-                    $warnText = "$(@($warnFindings | ForEach-Object { $_.Id } | Sort-Object -Unique).Count) known vulnerability finding(s) below the hold level"
-                    if ((Get-DATSecuritySettings).TeamsFindings) {
-                        $warnText += ': ' + ((@($warnFindings | ForEach-Object { "$($_.Id) ($($_.Severity))" } | Sort-Object -Unique)) -join ', ')
-                    }
-                    $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $warnText } else { "$modelWarning; $warnText" }
-                }
+                # The CVE check reports the CVEs this package addresses and nothing else: it never holds
+                # a package or marks the model with a warning. The Defender scan is the gate, and stops
+                # an item when it finds a threat.
 
                 # Intune: Create and upload Win32 app after packaging
                 if ($RunningMode -eq 'Intune' -and $publishDriverPackage) {
@@ -8112,6 +9280,7 @@ function Start-DATModelProcessing {
                             PackageDestination = $PackagePath
                         }
                         if ($isPilotBuild) { $intuneParams['NamePrefix'] = $driverNamePrefix }
+                        if (-not [string]::IsNullOrEmpty($modelMinimumBuild)) { $intuneParams['MinimumWindowsBuild'] = $modelMinimumBuild }
                         $resolvedVersion = if (-not [string]::IsNullOrEmpty($catalogVersion)) { "$catalogVersion" } elseif (-not [string]::IsNullOrEmpty($catalogDriverVersion)) { "$catalogDriverVersion" } else { '' }
                         if (-not [string]::IsNullOrEmpty($resolvedVersion)) { $intuneParams['Version'] = $resolvedVersion }
                         if ($DisableToast) { $intuneParams['DisableToast'] = $true }
@@ -8174,8 +9343,15 @@ function Start-DATModelProcessing {
                             [void](Update-DATLenovoLatestManifestReference -Key $lnvRefKey -Field 'intuneAppId' -Value "$($intuneResult.AppId)")
                         }
 
+                        # An app whose content commit waits for Multiple Admin Approval cannot be
+                        # assigned: the policy holds further changes to it until the request is done.
+                        if ($null -ne $intuneResult -and $intuneResult.PendingApproval) {
+                            $approvalWarning = 'Intune driver app waiting for Multiple Admin Approval -- run an Intune build within 3 days of the approval to finish it, then assign it'
+                            $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $approvalWarning } else { "$modelWarning; $approvalWarning" }
+                        }
+
                         # Auto-deploy and auto-assignment-filter for driver packages
-                        if ($null -ne $intuneResult -and -not [string]::IsNullOrEmpty($intuneResult.AppId)) {
+                        if ($null -ne $intuneResult -and -not [string]::IsNullOrEmpty($intuneResult.AppId) -and -not $intuneResult.PendingApproval) {
                             $deployReg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
 
                             # IME toast notification behaviour applied to the assignment (showAll | showReboot | hideAll)
@@ -8220,6 +9396,19 @@ function Start-DATModelProcessing {
                                     Write-DATLogEntry -Value "[Intune] Auto-assignment filter applied for driver package: $oem $modelName ($filterMode)" -Severity 1
                                 } catch {
                                     Write-DATLogEntry -Value "[Intune] Auto-assignment filter failed: $($_.Exception.Message)" -Severity 2
+                                }
+                            }
+
+                            # Older versions of this package still assigned to the same audience make
+                            # devices install the two versions in turn, for ever -- unassign them now
+                            if ($null -ne $deployReg.DeployAllDevices -and $deployReg.DeployAllDevices -eq 1) {
+                                try {
+                                    $unassigned = @(Remove-DATSupersededIntuneAssignments -AppId $intuneResult.AppId -IntuneApps $cachedIntuneApps)
+                                    if ($unassigned.Count -gt 0) {
+                                        Write-DATLogEntry -Value "[Intune] Unassigned $($unassigned.Count) older version(s) of the $oem $modelName driver package from the new version's target(s)" -Severity 1 -UpdateUI
+                                    }
+                                } catch {
+                                    Write-DATLogEntry -Value "[Intune] Could not unassign older driver package versions for $oem ${modelName}: $($_.Exception.Message)" -Severity 2
                                 }
                             }
                         }
@@ -8355,6 +9544,7 @@ function Start-DATModelProcessing {
                                         Priority        = $DistributionPriority
                                         ScriptSetParams = $cmAppScriptParams['Drivers']
                                     }
+                                    if (-not [string]::IsNullOrEmpty($modelMinimumBuild)) { $cmAppParams['MinimumWindowsBuild'] = $modelMinimumBuild }
                                     if ($DistributionPointGroups -and $DistributionPointGroups.Count -gt 0) { $cmAppParams['DistributionPointGroups'] = $DistributionPointGroups }
                                     if ($DistributionPoints -and $DistributionPoints.Count -gt 0) { $cmAppParams['DistributionPoints'] = $DistributionPoints }
                                     if ($modelForceUpdate) { $cmAppParams['ForceUpdate'] = $true }
@@ -8424,8 +9614,9 @@ function Start-DATModelProcessing {
                 }
 
                 # Configuration Manager (Offline): export the staged WIM/expanded content to the
-                # offline folder and record a manifest entry for later import (no live site).
-                if ($isOfflineCM) {
+                # offline folder and record a manifest entry for later import (no live site). Not for
+                # a retained, held or kept-back build: nothing new was staged to export (#914).
+                if ($isOfflineCM -and $publishDriverPackage) {
                     $offlineWim = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel\DriverPackage.wim"
                     $offlineDir = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel"
                     $offlineDriverSrc = if (Test-Path $offlineWim) {
@@ -8511,15 +9702,17 @@ function Start-DATModelProcessing {
 
                 # Count driver package success -- check if the WIM was produced
                 # or if it was successfully consumed by the Intune/ConfigMgr pipeline
-                # For Download Only, the raw download exists (no WIM) -- check the download folder
+                # For Download Only there is no WIM -- check for the downloaded or extracted files
                 $drvWimCheck = Join-Path $global:TempDirectory "Packaged\$oemPath\$modelPath\$osPkgLabel\DriverPackage.wim"
                 if ($RunningMode -eq 'Download Only') {
-                    # Download Only skips WIM packaging -- success = downloaded file exists in destination
-                    $dlDestDir = Join-Path $StoragePath "$oemPath\$modelPath"
-                    $dlFileExists = (Test-Path $dlDestDir) -and @(Get-ChildItem -Path $dlDestDir -File -ErrorAction SilentlyContinue).Count -gt 0
-                    if ($dlFileExists) { $driverPackageSuccessCount++; $packagesCreated++ }
-                } elseif ($modelSecurityHold) {
-                    # Held for security review: built but not distributed, so not a created package
+                    # A retained package was counted as a skip above, so it is not counted again here
+                    if ($publishDriverPackage -and (Test-DATDownloadOnlyResult -ModelDirectory (Join-Path $StoragePath "$oemPath\$modelPath") `
+                                -ContentPath $global:DATDownloadOnlyContentPath -StageError $global:DATDownloadOnlyStageError)) {
+                        $driverPackageSuccessCount++; $packagesCreated++
+                    }
+                } elseif ($global:DATSoftPaqBuildSkipped) {
+                    # Retained (update cadence or unchanged driver list): counted as a skip above. A
+                    # staged WIM left over from an earlier run is not this build's package.
                 } elseif ((Test-Path $drvWimCheck) -or $script:driverPipelineSuccess) { $driverPackageSuccessCount++; $packagesCreated++ }
                 $script:driverPipelineSuccess = $false
                 # Flush the counter immediately rather than waiting for the end of the model
@@ -8625,6 +9818,19 @@ function Start-DATModelProcessing {
                             }
                             if (-not $existingBiosApp) {
                                 Write-DATLogEntry -Value "[$currentIndex/$totalModels] No existing Intune BIOS app found matching: $expectedBiosName -- will download" -Severity 1
+                            } elseif ($existingBiosApp.displayVersion -eq $catalogBIOSVersion -and $awaitingApprovalByAppId.ContainsKey("$($existingBiosApp.id)")) {
+                                # Waiting for Multiple Admin Approval: reported as such, not as current (see drivers)
+                                $awaitingEntry = $awaitingApprovalByAppId["$($existingBiosApp.id)"]
+                                $forceNote = if ($modelForceUpdate) { ' Force update cannot replace it while the request is open.' } else { '' }
+                                Write-DATLogEntry -Value "[$currentIndex/$totalModels] SKIPPED -- the Intune BIOS app (v$($existingBiosApp.displayVersion)) is waiting for Multiple Admin Approval of its content commit (request $($awaitingEntry.approvalCode)): $expectedBiosName (ID: $($existingBiosApp.id)).$forceNote" -Severity 2 -UpdateUI
+                                Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS waiting for admin approval: $oem $modelName" -Type String
+                                $skipBios = $true
+                                $biosPackageSuccessCount++
+                                $buildSkipped.Add([pscustomobject]@{ OEM = $oem; Model = $modelName; PackageType = 'BIOS'; OS = "$os"; Reason = "Waiting for admin approval (v$($existingBiosApp.displayVersion))" })
+                                Set-DATRegistryValue -Name "BuildSkippedCurrent" -Value ($buildSkipped | ConvertTo-Json -Compress -Depth 3) -Type String
+                                Set-DATRegistryValue -Name "SkippedPackages" -Value "$($buildSkipped.Count)" -Type String
+                                $biosApprovalWarning = 'Intune BIOS app waiting for Multiple Admin Approval -- run an Intune build within 3 days of the approval to finish it, then assign it'
+                                $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $biosApprovalWarning } else { "$modelWarning; $biosApprovalWarning" }
                             } elseif ($existingBiosApp.displayVersion -eq $catalogBIOSVersion -and -not $modelForceUpdate) {
                                 Write-DATLogEntry -Value "[$currentIndex/$totalModels] SKIPPED -- Intune BIOS version is current (v$($existingBiosApp.displayVersion)): $expectedBiosName (ID: $($existingBiosApp.id))" -Severity 1
                                 Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS skipped (current v$($existingBiosApp.displayVersion)): $oem $modelName" -Type String
@@ -8700,19 +9906,12 @@ function Start-DATModelProcessing {
                     }
 
                     # Security checks on the BIOS download: a Defender threat deletes it and skips the BIOS
-                    # (Invoke-DATSecurityScanStep throws); a CVE hold skips packaging it and keeps the
-                    # download for review. Only when nothing else already rules the BIOS out.
+                    # (Invoke-DATSecurityScanStep throws). The CVE check only reports the CVEs this BIOS
+                    # addresses; it never stops or warns on a build -- Defender is the gate.
                     if (-not [string]::IsNullOrEmpty($biosFilePath) -and -not $fujitsuNotFlashable -and -not $thisBiosLogoUnsupported) {
                         try {
-                            $biosSecurity = Invoke-DATSecurityScanStep -Path $biosFilePath -OEM $oem -Model $modelName -OS 'BIOS' `
+                            $null = Invoke-DATSecurityScanStep -Path $biosFilePath -OEM $oem -Model $modelName -OS 'BIOS' `
                                 -Kind 'BIOS' -BiosVersion "$($biosEntry.Version)" -DownloadPaths @($biosFilePath)
-                            if ($biosSecurity.Outcome -eq 'Hold' -and $RunningMode -ne 'Download Only') {
-                                $thisBiosSecurityHold = $true
-                                $thisBiosSecurityReason = "Held for security review: $(Get-DATSecurityHoldSummary -Results @($biosSecurity) -Detailed). The BIOS was not packaged; the download is kept in $biosDownloadDir."
-                            } elseif ($biosSecurity.Outcome -eq 'Warn') {
-                                $biosWarnText = 'BIOS has known vulnerability finding(s) below the hold level -- see the log'
-                                $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $biosWarnText } else { "$modelWarning; $biosWarnText" }
-                            }
                         } catch {
                             $thisBiosSecurityReason = $_.Exception.Message
                         }
@@ -8723,9 +9922,6 @@ function Start-DATModelProcessing {
                     } elseif ($thisBiosSecurityReason) {
                         Write-DATLogEntry -Value "[Warning] - $oem $modelName BIOS v$($biosEntry.Version) skipped -- $thisBiosSecurityReason" -Severity 2
                         Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS skipped (security): $oem $modelName" -Type String
-                        if ($thisBiosSecurityHold) {
-                            $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { 'BIOS held for security review' } else { "$modelWarning; BIOS held for security review" }
-                        }
                     } elseif ($fujitsuNotFlashable) {
                         Write-DATLogEntry -Value "[Warning] - $oem $modelName BIOS v$($biosEntry.Version) cannot be deployed silently from Windows -- $fujitsuNotFlashable. Skipping BIOS; update this model's BIOS with Fujitsu's own tools." -Severity 2
                         Set-DATRegistryValue -Name "RunningMessage" -Value "BIOS skipped (no silent Windows update from Fujitsu): $oem $modelName" -Type String
@@ -8790,6 +9986,7 @@ function Start-DATModelProcessing {
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $intuneParams['CustomBIOSACPowerTitle'] = $CustomBIOSACPowerTitle }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $intuneParams['CustomBIOSACPowerBody'] = $CustomBIOSACPowerBody }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerActionButton)) { $intuneParams['CustomBIOSACPowerActionButton'] = $CustomBIOSACPowerActionButton }
+                                if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerDismissButton)) { $intuneParams['CustomBIOSACPowerDismissButton'] = $CustomBIOSACPowerDismissButton }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeTitle)) { $intuneParams['CustomBIOSFinalNoticeTitle'] = $CustomBIOSFinalNoticeTitle }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeBody)) { $intuneParams['CustomBIOSFinalNoticeBody'] = $CustomBIOSFinalNoticeBody }
                                 if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeActionButton)) { $intuneParams['CustomBIOSFinalNoticeActionButton'] = $CustomBIOSFinalNoticeActionButton }
@@ -8816,8 +10013,15 @@ function Start-DATModelProcessing {
                                     }
                                 }
 
+                                # An app whose content commit waits for Multiple Admin Approval cannot be
+                                # assigned until the request is done.
+                                if ($null -ne $biosIntuneResult -and $biosIntuneResult.PendingApproval) {
+                                    $biosApprovalWarning = 'Intune BIOS app waiting for Multiple Admin Approval -- run an Intune build within 3 days of the approval to finish it, then assign it'
+                                    $modelWarning = if ([string]::IsNullOrEmpty($modelWarning)) { $biosApprovalWarning } else { "$modelWarning; $biosApprovalWarning" }
+                                }
+
                                 # Auto-deploy and auto-assignment-filter for BIOS packages
-                                if ($null -ne $biosIntuneResult -and -not [string]::IsNullOrEmpty($biosIntuneResult.AppId)) {
+                                if ($null -ne $biosIntuneResult -and -not [string]::IsNullOrEmpty($biosIntuneResult.AppId) -and -not $biosIntuneResult.PendingApproval) {
                                     $deployReg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
 
                                     # IME toast notification behaviour applied to the assignment (showAll | showReboot | hideAll)
@@ -8862,6 +10066,18 @@ function Start-DATModelProcessing {
                                             Write-DATLogEntry -Value "[Intune] Auto-assignment filter applied for BIOS package: $oem $modelName ($filterMode)" -Severity 1
                                         } catch {
                                             Write-DATLogEntry -Value "[Intune] Auto-assignment filter for BIOS failed: $($_.Exception.Message)" -Severity 2
+                                        }
+                                    }
+
+                                    # Unassign older versions of this BIOS package from the same audience
+                                    if ($null -ne $deployReg.DeployAllDevices -and $deployReg.DeployAllDevices -eq 1) {
+                                        try {
+                                            $unassigned = @(Remove-DATSupersededIntuneAssignments -AppId $biosIntuneResult.AppId -IntuneApps $cachedIntuneApps)
+                                            if ($unassigned.Count -gt 0) {
+                                                Write-DATLogEntry -Value "[Intune] Unassigned $($unassigned.Count) older version(s) of the $oem $modelName BIOS package from the new version's target(s)" -Severity 1 -UpdateUI
+                                            }
+                                        } catch {
+                                            Write-DATLogEntry -Value "[Intune] Could not unassign older BIOS package versions for $oem ${modelName}: $($_.Exception.Message)" -Severity 2
                                         }
                                     }
                                 }
@@ -9084,11 +10300,12 @@ function Start-DATModelProcessing {
         $biosWasSkipped = @($newSkips | Where-Object { $_.PackageType -eq 'BIOS' }).Count -gt 0
         $drvStatus = if ($modelPackageType -notin @('Drivers', 'All')) { '' }
                      elseif ($modelIsBIOSOnly) { 'N/A' }
+                     # Kept by the update cadence: not checked against the catalog, so not 'Current'
+                     elseif ($modelDriverRetained -eq 'Cadence') { 'Retained' }
                      elseif ($drvWasSkipped) { 'Current' }
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore -and $modelIncompleteAction -eq 'KeepExisting') { 'Incomplete' }
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore -and $modelIncompleteAction -eq 'PublishPartial') { 'Partial' }
                      elseif ($driverPackageSuccessCount -gt $drvSuccessBefore) { 'Updated' }
-                     elseif ($modelSecurityHold) { 'Held' }
                      else { 'Failed' }
         # Surface BIOS ships inside the driver package -- reported as not applicable, not failed.
         $biosStatus = if ($modelPackageType -notin @('BIOS', 'All')) { '' }
@@ -9096,7 +10313,6 @@ function Start-DATModelProcessing {
                       elseif ($biosWasSkipped) { 'Current' }
                       elseif ($thisBiosNoMatch) { 'No update' }
                       elseif ($biosPackageSuccessCount -gt $biosSuccessBefore) { 'Updated' }
-                      elseif ($thisBiosSecurityHold) { 'Held' }
                       else { 'Failed' }
         $rowDriverVersion = if (-not [string]::IsNullOrEmpty($modelDriverVersion)) { "$modelDriverVersion" }
                             elseif (-not [string]::IsNullOrEmpty($catalogDriverVersion)) { "$catalogDriverVersion" }
@@ -9110,6 +10326,9 @@ function Start-DATModelProcessing {
             DriverStatus  = $drvStatus
             BIOSVersion   = if (-not [string]::IsNullOrEmpty($catalogBIOSVersion)) { "$catalogBIOSVersion" } else { '' }
             BIOSStatus    = $biosStatus
+            # Why the model completed with warnings, or empty. The summary dialog shows it, so a CVE
+            # warning or an approval wait is not reported as an incomplete driver package.
+            Warning       = "$modelWarning"
         })
 
         Set-DATRegistryValue -Name "CompletedJobs" -Value "$completedCount" -Type String
@@ -9180,9 +10399,9 @@ function Start-DATModelProcessing {
             Set-DATRegistryValue -Name "RunningMessage" -Value "Completed: $matchedCount of $totalModels models processed, $biosNoMatchCount with no BIOS match" -Type String
             Set-DATRegistryValue -Name "RunningState" -Value "Completed" -Type String
         } elseif ($warningCount -gt 0) {
-            # Every model finished, but at least one driver package is incomplete. The UI reads
+            # Every model finished, but at least one needs attention (see $warningCount). The UI reads
             # "failed|error|aborted" in this message as a failed build, so it avoids those words.
-            Set-DATRegistryValue -Name "RunningMessage" -Value "Completed with warnings: $completedCount of $totalModels models processed, $warningCount with an incomplete driver package -- see View Failures" -Type String
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Completed with warnings: $completedCount of $totalModels models processed, $warningCount with warnings -- the build summary lists them" -Type String
             Set-DATRegistryValue -Name "RunningState" -Value "CompletedWithWarnings" -Type String
         } else {
             Set-DATRegistryValue -Name "RunningMessage" -Value "Completed: $completedCount of $totalModels models processed successfully" -Type String
@@ -9244,8 +10463,9 @@ function Start-DATModelProcessing {
     } else {
         Write-DATLogEntry -Value "--- Model processing complete: $completedCount/$totalModels succeeded ---" -Severity 1
     }
-    # 'Auto' derives success or errors from the failed count; a run whose only problem is an
-    # incomplete driver package says so instead of reporting success.
+    # 'Auto' derives success or errors from the failed count; a run whose only problems are
+    # warnings (an incomplete driver package, a CVE warning, an approval wait) says so instead of
+    # reporting success.
     $buildOutcome = if ($warningCount -gt 0 -and $completedCount -eq $totalModels) { 'CompletedWithWarnings' } else { 'Auto' }
     } catch {
         # A stopped pipeline is the operator aborting, not a crash -- it keeps 'Aborted'.
@@ -9325,11 +10545,12 @@ function ConvertTo-DATBuildStatusLabel {
     switch ("$Status") {
         'Updated'    { 'Yes' }
         'Current'    { 'No (current)' }
+        # Latest Drivers update cadence: the deployed package was kept without a check
+        'Retained'   { 'No (update cadence, existing kept)' }
         # An incomplete Latest Drivers build: the deployed package was kept, or -- with nothing
         # deployed yet -- the partial package was published.
         'Incomplete' { 'No (incomplete build, existing kept)' }
         'Partial'    { 'Yes (incomplete)' }
-        'Held'       { 'No (held for security review)' }
         'Failed'     { 'Failed' }
         'No update'  { 'No update found' }
         'N/A'        { 'N/A' }
@@ -9430,7 +10651,7 @@ function Save-DATBuildResultData {
             New-Item -Path $global:LogDirectory -ItemType Directory -Force | Out-Null
         }
 
-        $payload = @($rows | Select-Object OEM, Model, OS, Architecture, DriverVersion, DriverStatus, BIOSVersion, BIOSStatus)
+        $payload = @($rows | Select-Object OEM, Model, OS, Architecture, DriverVersion, DriverStatus, BIOSVersion, BIOSStatus, Warning)
         # -InputObject keeps a single row an array; without it ConvertTo-Json unwraps a one-element
         # array into a bare object and the reader would see a row per property.
         ConvertTo-Json -InputObject $payload -Depth 4 |
@@ -9536,7 +10757,7 @@ function Send-DATTeamsNotification {
             $timestampLabel = 'Aborted at'
         }
         'CompletedWithWarnings' {
-            # Every model finished, but a driver package is incomplete (see the results table).
+            # Every model finished, but at least one completed with warnings (see the results table).
             $statusColor    = 'Warning'
             $statusIcon     = [char]0x26A0
             $statusText     = 'completed with warnings'
@@ -9646,9 +10867,9 @@ function Send-DATTeamsNotification {
         switch ($Status) {
             'Updated'    { if ($ver) { $ver } else { 'Updated' } }
             'Current'    { if ($ver) { "$ver (current)" } else { 'Current' } }
+            'Retained'   { if ($ver) { "$ver kept (update cadence)" } else { 'Kept (update cadence)' } }
             'Incomplete' { if ($ver) { "$ver kept (incomplete build)" } else { 'Incomplete build' } }
             'Partial'    { if ($ver) { "$ver (incomplete)" } else { 'Updated (incomplete)' } }
-            'Held'       { if ($ver) { "$ver held (security review)" } else { 'Held (security review)' } }
             'Failed'     { 'Failed' }
             'No update'  { 'No update found' }
             'N/A'        { 'N/A' }
@@ -9951,6 +11172,8 @@ function Export-DATBuildConfig {
         [string]$ToastTimeoutAction = 'RemindMeLater',
         [int]$MaxDeferrals = 0,
         [int]$BIOSRestartDelayMinutes = 10,
+        # Hours a staged BIOS update may wait for a restart (0 = no deadline)
+        [ValidateRange(0, 168)][int]$BIOSRestartDeadlineHours = 24,
         [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
         [string]$TeamsWebhookUrl,
         [bool]$TeamsNotificationsEnabled = $false,
@@ -10005,6 +11228,9 @@ function Export-DATBuildConfig {
         # run needs the Source to know that. Only those two are written, so a pack model's entry is
         # unchanged.
         if (Test-DATReferenceCatalogSource -OEM "$($m.OEM)" -Source "$($m.Source)") { $entry['Source'] = [string]$m.Source }
+        # Surface only: the lowest Windows build the chosen pack installs on, for the scripts of a run
+        # that cannot read it from the driver catalog
+        if ("$($m.OEM)" -eq 'Microsoft' -and -not [string]::IsNullOrWhiteSpace("$($m.MinimumWindowsBuild)")) { $entry['MinimumWindowsBuild'] = [string]$m.MinimumWindowsBuild }
         $entry
     }
 
@@ -10022,6 +11248,7 @@ function Export-DATBuildConfig {
         ToastTimeoutAction         = $ToastTimeoutAction
         MaxDeferrals               = $MaxDeferrals
         BIOSRestartDelayMinutes    = $BIOSRestartDelayMinutes
+        BIOSRestartDeadlineHours   = $BIOSRestartDeadlineHours
         DellBIOSLogoAction         = $DellBIOSLogoAction
         CreateIntuneWinOnly        = $CreateIntuneWinOnly
         ShowBrandingBannerAllToasts = $ShowBrandingBannerAllToasts
@@ -10121,6 +11348,8 @@ function Import-DATBuildConfig {
                 BIOSVersion      = $null
                 # Written by Export-DATBuildConfig for a reference model only (see there)
                 Source           = if ($m.Source) { [string]$m.Source } else { '' }
+                # Written by Export-DATBuildConfig for a Surface model only
+                MinimumWindowsBuild = if ($m.MinimumWindowsBuild) { [string]$m.MinimumWindowsBuild } else { '' }
             }
         }
     }
@@ -10141,10 +11370,18 @@ function Import-DATBuildConfig {
         PackagePath               = if (-not [string]::IsNullOrEmpty($config.PackagePath)) { $config.PackagePath } else { $null }
         CleanTempOnExit           = if ($null -ne $config.CleanTempOnExit) { [bool]$config.CleanTempOnExit } else { $true }
         DisableToast              = [bool]$config.DisableToast
+        # Export-DATBuildConfig has always written this, but it was never carried here, so headless
+        # and scheduled builds restarted devices after a BIOS update even with it set.
+        DisableRestart            = [bool]$config.DisableRestart
         ToastTimeoutAction        = if ($config.ToastTimeoutAction) { $config.ToastTimeoutAction } else { 'RemindMeLater' }
         MaxDeferrals              = if ($config.MaxDeferrals) { [int]$config.MaxDeferrals } else { 0 }
         # A missing or 0 value falls back to 10, the same countdown the module and the UI default to
         BIOSRestartDelayMinutes   = if ($config.BIOSRestartDelayMinutes) { [int]$config.BIOSRestartDelayMinutes } else { 10 }
+        # Missing (a config written before the option existed) is the default, 24 hours; 0 is off.
+        # A value outside 0-168 is clamped rather than stopping the build.
+        BIOSRestartDeadlineHours  = if ($null -ne $config.BIOSRestartDeadlineHours -and "$($config.BIOSRestartDeadlineHours)" -match '^\d+$') {
+            [math]::Min(168, [int]$config.BIOSRestartDeadlineHours)
+        } else { 24 }
         DellBIOSLogoAction        = $dellBiosLogoAction
         CreateIntuneWinOnly       = [bool]$config.CreateIntuneWinOnly
         ShowBrandingBannerAllToasts = [bool]$config.ShowBrandingBannerAllToasts
@@ -10231,11 +11468,23 @@ function Register-DATScheduledBuild {
         throw "Build config not found: $ConfigPath"
     }
 
+    # A PowerShell Gallery install lives in a versioned module folder that Update-Module replaces,
+    # so the task imports the module from its unversioned root (the newest version installed)
+    # instead of naming a script inside one version. A standalone install runs the script.
+    $installInfo = Get-DATInstallInfo -ProgramDirectory $ScriptDirectory
+    $dataPaths = Get-DATApplicationPath -ProgramDirectory $ScriptDirectory -DataDirectory $global:DataDirectory
+
     # The task runs as SYSTEM and executes the script below from the install directory, so that
     # directory has to be one only administrators can write to. Otherwise any local user can swap
     # the script (or the module next to it) and have it run with full privilege at the next
     # scheduled build. Checked at registration because that is the point the privilege is granted.
-    foreach ($guardedPath in @($ScriptDirectory, (Join-Path $ScriptDirectory 'Modules'))) {
+    # The data directory is checked too: the task reads its Settings and runs the Tools kept there.
+    $guardedPaths = @($ScriptDirectory, (Join-Path $ScriptDirectory 'Modules'))
+    if ($installInfo.IsModuleInstall -and -not [string]::IsNullOrEmpty($installInfo.ModuleRoot) -and $installInfo.ModuleRoot -ne $ScriptDirectory) {
+        $guardedPaths += $installInfo.ModuleRoot
+    }
+    $guardedPaths += @($dataPaths.DataDirectory, $dataPaths.SettingsDirectory, $dataPaths.ToolsDirectory)
+    foreach ($guardedPath in $guardedPaths) {
         if (-not (Test-Path $guardedPath)) { continue }
         # @() is load-bearing: a single offending ACE unrolls to a scalar on PS 5.1, whose .Count
         # is empty, and the refusal below would silently not fire -- on the engine the scheduled
@@ -10260,9 +11509,19 @@ function Register-DATScheduledBuild {
     }
 
     $ps64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    if ($installInfo.IsModuleInstall) {
+        $launch = Get-DATModuleLaunchCommand -ModuleRoot $installInfo.ModuleRoot -Command 'Start-DATHeadlessBuild' `
+            -Arguments "-ConfigPath '$($ConfigPath.Replace("'", "''"))'"
+        $taskArguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`""
+        $taskWorkingDirectory = $dataPaths.DataDirectory
+        Write-DATLogEntry -Value "[Schedule] Module install ($($installInfo.InstallType)): the task imports the module from '$($installInfo.ModuleRoot)', so it runs the newest version installed" -Severity 1
+    } else {
+        $taskArguments = "-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`""
+        $taskWorkingDirectory = $ScriptDirectory
+    }
     $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`"" `
-        -WorkingDirectory $ScriptDirectory
+        -Argument $taskArguments `
+        -WorkingDirectory $taskWorkingDirectory
 
     $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit $executionLimit -MultipleInstances IgnoreNew
@@ -10276,8 +11535,8 @@ function Register-DATScheduledBuild {
         $safeDayOfMonth = [Math]::Min([Math]::Max($DayOfMonth, 1), 28)
         $startBoundary  = ([datetime]::Today).Add([timespan]::Parse($Time)).ToString('yyyy-MM-ddTHH:mm:ss')
         $cmdEsc = [System.Security.SecurityElement]::Escape($ps64)
-        $argEsc = [System.Security.SecurityElement]::Escape("-NoProfile -ExecutionPolicy Bypass -File `"$headlessScript`" -ConfigPath `"$ConfigPath`"")
-        $wdEsc  = [System.Security.SecurityElement]::Escape($ScriptDirectory)
+        $argEsc = [System.Security.SecurityElement]::Escape($taskArguments)
+        $wdEsc  = [System.Security.SecurityElement]::Escape($taskWorkingDirectory)
         $allMonths = '<January/><February/><March/><April/><May/><June/><July/><August/><September/><October/><November/><December/>'
         $taskXml = @"
 <?xml version="1.0" encoding="UTF-16"?>
@@ -10553,23 +11812,893 @@ function Get-DATInterruptedRunReport {
     }
 }
 
+#region Windows PowerShell child processes
+
+# PowerShell 7 puts its own module folders first on PSModulePath, and a child process inherits
+# that. Windows PowerShell started from it then finds PowerShell 7's copies of
+# Microsoft.PowerShell.Security, PackageManagement and PowerShellGet first and cannot load them:
+# Get-AuthenticodeSignature, Get-PackageProvider and Install-Module all fail (#1014). These give a
+# Windows PowerShell child the module path it would have had if started on its own.
+
+function Get-DATWindowsPowerShellModulePath {
+    <#
+    .SYNOPSIS
+        Returns the module path a Windows PowerShell process should have, whatever started it.
+    .DESCRIPTION
+        The same folders Windows PowerShell uses when it starts on its own: the user's
+        Documents\WindowsPowerShell\Modules, the machine and user PSModulePath environment
+        values, and System32\WindowsPowerShell\v1.0\Modules. Never PowerShell 7's folders, which
+        PowerShell 7 adds only inside its own process. Built without $PSHOME, so a PowerShell 7
+        parent gets the Windows PowerShell answer.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    $systemRoot = if ([string]::IsNullOrEmpty($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot }
+    $parts = New-Object System.Collections.Generic.List[string]
+
+    $documents = ''
+    try { $documents = [Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments) } catch { $documents = '' }
+    if (-not [string]::IsNullOrEmpty($documents)) { $parts.Add("$($documents.TrimEnd('\'))\WindowsPowerShell\Modules") }
+
+    foreach ($scope in @([EnvironmentVariableTarget]::Machine, [EnvironmentVariableTarget]::User)) {
+        $value = ''
+        try { $value = [Environment]::GetEnvironmentVariable('PSModulePath', $scope) } catch { $value = '' }
+        if ([string]::IsNullOrEmpty($value)) { continue }
+        foreach ($entry in ([Environment]::ExpandEnvironmentVariables($value) -split ';')) { $parts.Add($entry) }
+    }
+    $parts.Add("$systemRoot\System32\WindowsPowerShell\v1.0\Modules")
+
+    # Windows paths are not case-sensitive, and the machine value names System32 in its own case
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $unique = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $parts) {
+        $trimmed = ([string]$entry).Trim().TrimEnd('\')
+        if (-not [string]::IsNullOrEmpty($trimmed) -and $seen.Add($trimmed)) { $unique.Add($trimmed) }
+    }
+    return ($unique -join ';')
+}
+
+function Get-DATWindowsPowerShellModulePathScript {
+    <#
+    .SYNOPSIS
+        A script line that gives a Windows PowerShell child process its own module path.
+    .DESCRIPTION
+        For a script passed to powershell.exe with -EncodedCommand: put it first, before anything
+        loads a module. It works whichever way the child is started, -Verb RunAs included, which
+        an environment block passed by the parent does not.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param ()
+
+    return "`$env:PSModulePath = '$((Get-DATWindowsPowerShellModulePath).Replace("'", "''"))'"
+}
+
+function Start-DATWindowsPowerShell {
+    <#
+    .SYNOPSIS
+        Starts Windows PowerShell with its own module path, from Windows PowerShell or PowerShell 7.
+    .DESCRIPTION
+        Start-Process with the same window behaviour as before (a new console window, or a hidden
+        one with -Hidden), but the child gets Get-DATWindowsPowerShellModulePath instead of the
+        caller's PSModulePath. The caller's value is put back as soon as the process has started:
+        a child inherits the environment at the moment it is created.
+
+        Used for the restart after an update, which runs the launcher with -File, so nothing can
+        be put in front of the script it runs.
+    #>
+    [CmdletBinding()]
+    [OutputType([System.Diagnostics.Process])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ArgumentList,
+        [switch]$Hidden
+    )
+
+    $systemRoot = if ([string]::IsNullOrEmpty($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot }
+    $engine = "$systemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $startArgs = @{ FilePath = $engine; PassThru = $true; ErrorAction = 'Stop' }
+    if (-not [string]::IsNullOrWhiteSpace($ArgumentList)) { $startArgs.ArgumentList = $ArgumentList }
+    if ($Hidden) { $startArgs.WindowStyle = 'Hidden' }
+
+    $savedModulePath = $env:PSModulePath
+    try {
+        $env:PSModulePath = Get-DATWindowsPowerShellModulePath
+        return (Start-Process @startArgs)
+    } finally {
+        $env:PSModulePath = $savedModulePath
+    }
+}
+
+#endregion Windows PowerShell child processes
+
+#region PowerShell Gallery install and update
+
+# A standalone (downloaded) copy can move itself to the PowerShell Gallery module, and a Gallery
+# install updates itself from the Gallery. Both run Install-Module (or Save-Module) in a child
+# PowerShell: PowerShellGet and PackageManagement misbehave in the tool's own runspaces, and Windows
+# PowerShell is what fills Program Files\WindowsPowerShell\Modules, the one module folder both
+# Windows PowerShell and PowerShell 7 load from. A new version is installed beside the running
+# one, so no file the running tool has loaded is replaced.
+
+function ConvertTo-DATFourPartVersion {
+    <#
+    .SYNOPSIS
+        Returns a version with all four parts set, so 10.5.4 and 10.5.4.0 compare as equal.
+    .DESCRIPTION
+        The PowerShell Gallery publishes the tool as X.Y.Z while the tool itself is X.Y.Z.0, and
+        [version]'10.5.4' is less than [version]'10.5.4.0'. Returns $null for text that is not a
+        version.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$Version
+    )
+
+    $parsed = $null
+    if ([string]::IsNullOrWhiteSpace($Version) -or -not [version]::TryParse($Version.Trim(), [ref]$parsed)) { return $null }
+    return (New-Object -TypeName System.Version -ArgumentList $parsed.Major, $parsed.Minor, ([Math]::Max($parsed.Build, 0)), ([Math]::Max($parsed.Revision, 0)))
+}
+
+function ConvertFrom-DATGalleryFeed {
+    <#
+    .SYNOPSIS
+        Returns the highest stable version in a PowerShell Gallery package feed, or $null.
+    .DESCRIPTION
+        The feed is the Atom document FindPackagesById() returns. More than one entry can come
+        back for one ID, so the highest is taken; prerelease versions are skipped.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param (
+        [AllowNull()][AllowEmptyString()][string]$Content
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Content)) { return $null }
+    $feed = [xml]$Content
+    $latest = $null
+    if ($null -eq $feed.feed) { return $null }
+    foreach ($entry in @($feed.feed.entry)) {
+        if ($null -eq $entry -or $null -eq $entry.properties) { continue }
+        $node = $entry.properties.Version
+        $text = if ($node -is [System.Xml.XmlElement]) { $node.InnerText } else { [string]$node }
+        if ([string]::IsNullOrWhiteSpace($text) -or $text.Contains('-')) { continue }
+        $version = ConvertTo-DATFourPartVersion -Version $text
+        if ($null -ne $version -and ($null -eq $latest -or $version -gt $latest)) { $latest = $version }
+    }
+    return $latest
+}
+
+function Get-DATGalleryModuleVersion {
+    <#
+    .SYNOPSIS
+        Returns the newest version of the tool published on the PowerShell Gallery.
+    .DESCRIPTION
+        One HTTPS request to the Gallery's package feed, through the tool's proxy settings.
+        Find-Module is not used: it needs the NuGet provider and is slow to load in a runspace.
+        Throws when the Gallery cannot be reached or returns no version.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param (
+        [AllowEmptyString()][string]$ModuleName = $script:DATGalleryModuleName,
+        [int]$TimeoutSec = 15
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ModuleName)) { $ModuleName = $script:DATGalleryModuleName }
+    if ($ModuleName -notmatch '^[A-Za-z0-9._-]+$') { throw "'$ModuleName' is not a PowerShell Gallery package name." }
+
+    $uri = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='$ModuleName'&`$filter=IsLatestVersion"
+    $proxyParams = Get-DATWebRequestProxy
+    if ($proxyParams -isnot [hashtable]) { $proxyParams = @{} }
+    $content = (Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop @proxyParams).Content
+    if ($content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($content) }
+    $latest = ConvertFrom-DATGalleryFeed -Content ([string]$content)
+    if ($null -eq $latest) { throw "The PowerShell Gallery did not return a version for $ModuleName." }
+    return $latest
+}
+
+function Get-DATGalleryModuleFolder {
+    <#
+    .SYNOPSIS
+        Finds the newest version of the tool's module in a module folder, or returns $null.
+    .DESCRIPTION
+        Looks in <ModulesPath>\<ModuleName> for version folders that hold the module manifest and
+        the launcher, which is what a complete install has. ModuleRoot is the unversioned folder
+        shortcuts and the scheduled build import.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModulesPath,
+        [AllowEmptyString()][string]$ModuleName = $script:DATGalleryModuleName
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ModulesPath) -or [string]::IsNullOrWhiteSpace($ModuleName)) { return $null }
+    $moduleRoot = Join-Path -Path $ModulesPath -ChildPath $ModuleName
+    if (-not (Test-Path -LiteralPath $moduleRoot -PathType Container)) { return $null }
+
+    $newest = $null
+    foreach ($folder in @(Get-ChildItem -LiteralPath $moduleRoot -Directory -ErrorAction SilentlyContinue)) {
+        $version = ConvertTo-DATFourPartVersion -Version $folder.Name
+        if ($null -eq $version) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path -Path $folder.FullName -ChildPath "$ModuleName.psd1"))) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path -Path $folder.FullName -ChildPath 'Start-DriverAutomationTool.ps1'))) { continue }
+        if ($null -eq $newest -or $version -gt $newest.Version) {
+            $newest = [pscustomobject]@{ Version = $version; ModuleBase = $folder.FullName; ModuleRoot = $moduleRoot; ModuleName = $ModuleName }
+        }
+    }
+    return $newest
+}
+
+function Get-DATGalleryInstallTarget {
+    <#
+    .SYNOPSIS
+        Works out where, and with which PowerShell, the Gallery module is installed or updated.
+    .DESCRIPTION
+        A standalone copy that is moving to the Gallery, and a Gallery install under
+        Program Files\WindowsPowerShell\Modules, use Install-Module -Scope AllUsers in Windows
+        PowerShell: that folder is loaded by Windows PowerShell and PowerShell 7 alike, and only
+        administrators can write to it.
+
+        A Gallery install anywhere else is updated where it is, so the shortcut and the scheduled
+        build (which import that folder) pick the new version up:
+          Program Files\PowerShell\Modules -- Install-Module -Scope AllUsers in PowerShell 7.
+          Any other folder                 -- Save-Module into the same folder (a per-user install
+                                              or a Save-Module copy). The same when PowerShell 7
+                                              cannot be found.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        $InstallInfo = (Get-DATInstallInfo)
+    )
+
+    $programFiles = if (-not [string]::IsNullOrEmpty($env:ProgramW6432)) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    $systemRoot = if ([string]::IsNullOrEmpty($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot }
+    $allUsersWindowsPowerShell = "$programFiles\WindowsPowerShell\Modules"
+    $allUsersPowerShell7 = "$programFiles\PowerShell\Modules"
+
+    $moduleName = [string]$InstallInfo.ModuleName
+    if ([string]::IsNullOrWhiteSpace($moduleName)) { $moduleName = $script:DATGalleryModuleName }
+
+    $target = [pscustomobject]@{
+        ModuleName  = $moduleName
+        Method      = 'Install'
+        Engine      = 'WindowsPowerShell'
+        EnginePath  = "$systemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        ModulesPath = $allUsersWindowsPowerShell
+    }
+
+    if ($InstallInfo.InstallType -eq 'Gallery' -and -not [string]::IsNullOrEmpty($InstallInfo.ModuleRoot)) {
+        $parent = [string](Split-Path -Path ([string]$InstallInfo.ModuleRoot).TrimEnd('\', '/') -Parent)
+        $parent = $parent.TrimEnd('\', '/')
+        if (-not [string]::IsNullOrEmpty($parent) -and $parent -ine $allUsersWindowsPowerShell) {
+            $target.ModulesPath = $parent
+            $target.Method = 'Save'
+            if ($parent -ieq $allUsersPowerShell7) {
+                $pwsh = ''
+                if ($PSVersionTable.PSEdition -eq 'Core') {
+                    try { $pwsh = [string](Get-Process -Id $PID).Path } catch { $pwsh = '' }
+                }
+                if ([string]::IsNullOrEmpty($pwsh)) {
+                    $defaultPwsh = "$programFiles\PowerShell\7\pwsh.exe"
+                    if (Test-Path -LiteralPath $defaultPwsh) { $pwsh = $defaultPwsh }
+                }
+                if (-not [string]::IsNullOrEmpty($pwsh)) {
+                    $target.Method = 'Install'
+                    $target.Engine = 'PowerShell7'
+                    $target.EnginePath = $pwsh
+                }
+            }
+        }
+    }
+    return $target
+}
+
+# What the child PowerShell runs. Every value reaches it in an environment variable, so nothing is
+# built into the script text and a proxy password never appears on a command line. The result goes
+# to a JSON file; the caller checks the module folder itself and does not rely on it for that.
+[string]$script:DATGalleryInstallScript = @'
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$notes = New-Object System.Collections.Generic.List[string]
+$outcome = @{ Success = $false; Error = ''; Notes = @() }
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    $name = $env:DAT_GALLERY_MODULE
+    $method = $env:DAT_GALLERY_METHOD
+    $modulesPath = $env:DAT_GALLERY_PATH
+    $requiredVersion = $env:DAT_GALLERY_VERSION
+    if ([string]::IsNullOrEmpty($name)) { throw 'No module name was given.' }
+
+    $proxy = @{}
+    if (-not [string]::IsNullOrEmpty($env:DAT_GALLERY_PROXY)) {
+        $proxy.Proxy = $env:DAT_GALLERY_PROXY
+        if (-not [string]::IsNullOrEmpty($env:DAT_GALLERY_PROXY_USER)) {
+            $proxy.ProxyCredential = New-Object System.Management.Automation.PSCredential($env:DAT_GALLERY_PROXY_USER, (ConvertTo-SecureString $env:DAT_GALLERY_PROXY_PASS -AsPlainText -Force))
+        }
+    }
+
+    Import-Module PackageManagement -ErrorAction SilentlyContinue
+    $nuget = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
+    if (-not $nuget -or $nuget.Version -lt [version]'2.8.5.201') {
+        Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers @proxy | Out-Null
+        $notes.Add('The NuGet package provider was installed')
+    }
+    if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
+        Register-PSRepository -Default -ErrorAction Stop
+        $notes.Add('The PSGallery repository was registered')
+    }
+
+    # -Force answers the untrusted repository prompt for this install only; PSGallery keeps its
+    # own installation policy.
+    $arguments = @{ Name = $name; Repository = 'PSGallery'; Force = $true; ErrorAction = 'Stop' }
+    if (-not [string]::IsNullOrEmpty($requiredVersion)) { $arguments.RequiredVersion = $requiredVersion }
+    if ($method -eq 'Save') {
+        if (-not (Test-Path -LiteralPath $modulesPath)) { throw "The module folder '$modulesPath' was not found." }
+        Save-Module @arguments @proxy -Path $modulesPath
+        $notes.Add("Save-Module saved $name to $modulesPath")
+    } else {
+        $installModule = Get-Command -Name Install-Module -ErrorAction Stop
+        if ($installModule.Parameters.ContainsKey('AcceptLicense')) { $arguments.AcceptLicense = $true }
+        # The package exports the core module's commands, which a separately installed
+        # DriverAutomationToolCore or the package's other name also exports
+        Install-Module @arguments @proxy -Scope AllUsers -AllowClobber
+        $notes.Add("Install-Module installed $name for all users")
+    }
+    $outcome.Success = $true
+} catch {
+    $outcome.Error = $_.Exception.Message
+}
+$outcome.Notes = @($notes)
+try {
+    $outcome | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $env:DAT_GALLERY_RESULT -Encoding UTF8
+} catch { }
+if ($outcome.Success) { exit 0 } else { exit 1 }
+'@
+
+function Start-DATGalleryModuleInstall {
+    <#
+    .SYNOPSIS
+        Starts installing the tool's module from the PowerShell Gallery and returns at once.
+    .DESCRIPTION
+        Starts the child PowerShell that Get-DATGalleryInstallTarget chose, hidden, and returns a
+        job object: poll Job.Process.HasExited (the UI does, from a DispatcherTimer), then pass the
+        job to Complete-DATGalleryModuleInstall. Install-DATGalleryModule does both and waits.
+
+        A manual proxy from the tool's settings is handed to Install-Module. Its password travels
+        in the child's environment block, never in the command line, a file or the log.
+
+        -RequiredVersion installs exactly that version. -MinimumVersion installs the latest and
+        only has Complete-DATGalleryModuleInstall check that at least that version arrived, which
+        is what an update wants.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        $Target = (Get-DATGalleryInstallTarget),
+        [AllowEmptyString()][string]$RequiredVersion = '',
+        [AllowEmptyString()][string]$MinimumVersion = ''
+    )
+
+    if ([string]$Target.ModuleName -notmatch '^[A-Za-z0-9._-]+$') { throw "'$($Target.ModuleName)' is not a PowerShell Gallery package name." }
+    if (-not (Test-Path -LiteralPath ([string]$Target.EnginePath) -PathType Leaf)) { throw "PowerShell was not found at '$($Target.EnginePath)'." }
+    if (-not [string]::IsNullOrEmpty($RequiredVersion) -and $null -eq (ConvertTo-DATFourPartVersion -Version $RequiredVersion)) {
+        throw "'$RequiredVersion' is not a version."
+    }
+
+    $resultPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("DATGalleryInstall_{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script:DATGalleryInstallScript))
+
+    $startInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = [string]$Target.EnginePath
+    $startInfo.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.EnvironmentVariables['DAT_GALLERY_MODULE'] = [string]$Target.ModuleName
+    $startInfo.EnvironmentVariables['DAT_GALLERY_METHOD'] = [string]$Target.Method
+    $startInfo.EnvironmentVariables['DAT_GALLERY_PATH'] = [string]$Target.ModulesPath
+    $startInfo.EnvironmentVariables['DAT_GALLERY_VERSION'] = $RequiredVersion
+    $startInfo.EnvironmentVariables['DAT_GALLERY_RESULT'] = $resultPath
+
+    # Windows PowerShell started from PowerShell 7 would inherit PowerShell 7's module folders and
+    # fail to load its PackageManagement (#1014)
+    if ($Target.Engine -eq 'WindowsPowerShell') {
+        $startInfo.EnvironmentVariables['PSModulePath'] = Get-DATWindowsPowerShellModulePath
+    }
+
+    $proxyNote = ''
+    try {
+        $proxySettings = Get-DATProxySettings
+        if ($proxySettings.Mode -eq 'Manual' -and -not [string]::IsNullOrWhiteSpace($proxySettings.Server)) {
+            $startInfo.EnvironmentVariables['DAT_GALLERY_PROXY'] = [string]$proxySettings.Server
+            if (-not [string]::IsNullOrWhiteSpace($proxySettings.Username)) {
+                $startInfo.EnvironmentVariables['DAT_GALLERY_PROXY_USER'] = [string]$proxySettings.Username
+                $startInfo.EnvironmentVariables['DAT_GALLERY_PROXY_PASS'] = [string]$proxySettings.Password
+            }
+            $proxyNote = ' through the configured proxy'
+        }
+    } catch { }
+
+    $versionNote = if ([string]::IsNullOrEmpty($RequiredVersion)) { 'the latest version' } else { "version $RequiredVersion" }
+    Write-DATLogEntry -Value "[Gallery] Installing $versionNote of $($Target.ModuleName) from the PowerShell Gallery$proxyNote ($($Target.Method)-Module in $($Target.Engine), module folder '$($Target.ModulesPath)')" -Severity 1
+
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    # Reading Handle now keeps ExitCode available once the process has ended
+    $null = $process.Handle
+
+    [pscustomobject]@{
+        Process         = $process
+        ResultPath      = $resultPath
+        Target          = $Target
+        RequiredVersion = $RequiredVersion
+        MinimumVersion  = $MinimumVersion
+        Started         = Get-Date
+    }
+}
+
+function Complete-DATGalleryModuleInstall {
+    <#
+    .SYNOPSIS
+        Reads the outcome of Start-DATGalleryModuleInstall once its process has ended.
+    .DESCRIPTION
+        Success means the child reported no error and the module folder now holds a complete
+        version, at least RequiredVersion when one was asked for. ModuleRoot is the folder to
+        import (Get-DATModuleLaunchCommand); ManualCommand is what to run by hand after a failure.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)]$Job
+    )
+
+    $target = $Job.Target
+    $result = [pscustomobject]@{
+        Success       = $false
+        Version       = $null
+        ModuleBase    = ''
+        ModuleRoot    = ''
+        ModuleName    = [string]$target.ModuleName
+        Error         = ''
+        Notes         = @()
+        ManualCommand = "Install-Module $($target.ModuleName) -Scope AllUsers -Force"
+    }
+    if (-not $Job.Process.HasExited) {
+        $result.Error = 'The install is still running.'
+        return $result
+    }
+
+    $childError = ''
+    $childSuccess = $false
+    if (Test-Path -LiteralPath $Job.ResultPath) {
+        try {
+            $child = Get-Content -LiteralPath $Job.ResultPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $childSuccess = [bool]$child.Success
+            $childError = [string]$child.Error
+            $result.Notes = @($child.Notes | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        } catch {
+            $childError = "The install result could not be read: $($_.Exception.Message)"
+        }
+        Remove-Item -LiteralPath $Job.ResultPath -Force -ErrorAction SilentlyContinue
+    } else {
+        $childError = "PowerShell ended with exit code $($Job.Process.ExitCode) before it reported a result."
+    }
+
+    $found = Get-DATGalleryModuleFolder -ModulesPath ([string]$target.ModulesPath) -ModuleName ([string]$target.ModuleName)
+    $required = ConvertTo-DATFourPartVersion -Version ([string]$Job.RequiredVersion)
+    if ($null -eq $required) { $required = ConvertTo-DATFourPartVersion -Version ([string]$Job.MinimumVersion) }
+    if (-not $childSuccess) {
+        $result.Error = if ([string]::IsNullOrEmpty($childError)) { 'The install failed without reporting an error.' } else { $childError }
+    } elseif ($null -eq $found) {
+        $result.Error = "The install reported success, but no complete copy of $($target.ModuleName) was found in '$($target.ModulesPath)'."
+    } elseif ($null -ne $required -and $found.Version -lt $required) {
+        $result.Error = "The install reported success, but the newest version in '$($found.ModuleRoot)' is $($found.Version), not $required."
+    } else {
+        $result.Success = $true
+    }
+    if ($null -ne $found) {
+        $result.Version = $found.Version
+        $result.ModuleBase = $found.ModuleBase
+        $result.ModuleRoot = $found.ModuleRoot
+    }
+
+    foreach ($note in $result.Notes) { Write-DATLogEntry -Value "[Gallery] $note" -Severity 1 }
+    if ($result.Success) {
+        Write-DATLogEntry -Value "[Gallery] $($target.ModuleName) $($result.Version) is installed at '$($result.ModuleBase)'" -Severity 1
+    } else {
+        Write-DATLogEntry -Value "[Gallery] Install of $($target.ModuleName) failed: $($result.Error)" -Severity 3
+    }
+    return $result
+}
+
+function Install-DATGalleryModule {
+    <#
+    .SYNOPSIS
+        Installs or updates the tool's module from the PowerShell Gallery and waits for it.
+    .DESCRIPTION
+        Start-DATGalleryModuleInstall and Complete-DATGalleryModuleInstall in one call, for a
+        console. The UI uses the two halves so its window keeps responding. Run it elevated.
+    .EXAMPLE
+        Install-DATGalleryModule
+
+        From a standalone copy: installs the Gallery module for all users. From a Gallery
+        install: installs the newest version where the running one is.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        $Target = (Get-DATGalleryInstallTarget),
+        [AllowEmptyString()][string]$RequiredVersion = '',
+        [AllowEmptyString()][string]$MinimumVersion = '',
+        [ValidateRange(1, 120)][int]$TimeoutMinutes = 15
+    )
+
+    $job = Start-DATGalleryModuleInstall -Target $Target -RequiredVersion $RequiredVersion -MinimumVersion $MinimumVersion
+    if (-not $job.Process.WaitForExit($TimeoutMinutes * 60000)) {
+        try { $job.Process.Kill() } catch { }
+        try { [void]$job.Process.WaitForExit(5000) } catch { }
+        Write-DATLogEntry -Value "[Gallery] The install of $($Target.ModuleName) was stopped after $TimeoutMinutes minute(s)" -Severity 3
+    }
+    return (Complete-DATGalleryModuleInstall -Job $job)
+}
+
+function Get-DATGalleryMigrationState {
+    <#
+    .SYNOPSIS
+        Says whether this copy should offer to move to the PowerShell Gallery module.
+    .DESCRIPTION
+        Eligible -- a standalone (downloaded) copy. A module install has nothing to move, and a
+                    development checkout (it has Build\Gallery, which is never shipped) is left alone.
+        Due      -- eligible, the Gallery version is not installed for all users already, no
+                    reminder is pending, and the Gallery has this version or a newer one. A copy
+                    that is ahead of the Gallery (a tester build) is not asked to move back, and
+                    nothing is offered while the Gallery cannot be reached.
+
+        A Gallery version already installed for all users (InstalledModule) means the move was
+        made, from this copy or by hand: offering it again would re-point the desktop shortcut and
+        the scheduled build at a module they already start. -InstalledModulePaths names the folders
+        looked in (default: the all-users module folders of Windows PowerShell and PowerShell 7).
+
+        "Remind me later" is the GalleryMigrationRemindAfter registry value
+        (Set-DATGalleryMigrationReminder); -IgnoreReminder is for the About page button, which
+        offers the move whenever it is asked. Pass -GalleryVersion to skip the Gallery request.
+        -LocalOnly makes no Gallery request either: when everything else allows the move it
+        returns NeedsGalleryCheck, so the caller can ask the Gallery in the background and call
+        again with -GalleryVersion.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        $InstallInfo = (Get-DATInstallInfo),
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath,
+        [datetime]$Now = (Get-Date),
+        [AllowNull()][version]$GalleryVersion,
+        [AllowEmptyString()][string]$CurrentVersion = [string]$global:ScriptRelease,
+        [switch]$IgnoreReminder,
+        [switch]$LocalOnly,
+        [AllowEmptyCollection()][string[]]$InstalledModulePaths
+    )
+
+    $state = [pscustomobject]@{
+        Eligible          = $false
+        Due               = $false
+        Reason            = ''
+        RemindAfter       = $null
+        GalleryVersion    = $null
+        ModuleName        = $script:DATGalleryModuleName
+        InstalledModule   = $null
+        NeedsGalleryCheck = $false
+    }
+
+    if ($InstallInfo.InstallType -ne 'Standalone') {
+        $state.Reason = "this copy is already a PowerShell module ($($InstallInfo.InstallType))"
+        return $state
+    }
+    $programDirectory = [string]$InstallInfo.ProgramDirectory
+    if (-not [string]::IsNullOrEmpty($programDirectory) -and (Test-Path -LiteralPath (Join-Path -Path $programDirectory -ChildPath 'Build\Gallery'))) {
+        $state.Reason = 'this copy is a development checkout'
+        return $state
+    }
+    $state.Eligible = $true
+
+    if (-not $PSBoundParameters.ContainsKey('InstalledModulePaths')) {
+        $programFiles = if (-not [string]::IsNullOrEmpty($env:ProgramW6432)) { $env:ProgramW6432 } else { $env:ProgramFiles }
+        $InstalledModulePaths = @("$programFiles\WindowsPowerShell\Modules", "$programFiles\PowerShell\Modules")
+    }
+    foreach ($modulesPath in @($InstalledModulePaths)) {
+        $installed = Get-DATGalleryModuleFolder -ModulesPath ([string]$modulesPath) -ModuleName $state.ModuleName
+        if ($null -ne $installed) {
+            $state.InstalledModule = $installed
+            $state.Reason = "the PowerShell Gallery version ($($installed.Version.ToString(3))) is already installed at '$($installed.ModuleBase)' -- start it from the desktop shortcut, or with Start-DriverAutomationTool in PowerShell; it updates itself from the Gallery"
+            return $state
+        }
+    }
+
+    if (-not [string]::IsNullOrEmpty($RegistryPath)) {
+        $remindText = ''
+        try { $remindText = [string](Get-ItemProperty -Path $RegistryPath -Name 'GalleryMigrationRemindAfter' -ErrorAction Stop).GalleryMigrationRemindAfter } catch { $remindText = '' }
+        $remindAfter = [datetime]::MinValue
+        if (-not [string]::IsNullOrWhiteSpace($remindText) -and
+            [datetime]::TryParse($remindText, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$remindAfter)) {
+            $state.RemindAfter = $remindAfter
+        }
+    }
+    if (-not $IgnoreReminder -and $null -ne $state.RemindAfter -and $state.RemindAfter -gt $Now) {
+        $state.Reason = "a reminder is set for $($state.RemindAfter.ToString('yyyy-MM-dd HH:mm'))"
+        return $state
+    }
+
+    if ($LocalOnly -and -not $PSBoundParameters.ContainsKey('GalleryVersion')) {
+        $state.NeedsGalleryCheck = $true
+        $state.Reason = 'the PowerShell Gallery has not been checked yet'
+        return $state
+    }
+    if (-not $PSBoundParameters.ContainsKey('GalleryVersion')) {
+        try {
+            $GalleryVersion = Get-DATGalleryModuleVersion -ModuleName $state.ModuleName
+        } catch {
+            $state.Reason = "the PowerShell Gallery could not be checked: $($_.Exception.Message)"
+            return $state
+        }
+    }
+    if ($null -eq $GalleryVersion) {
+        $state.Reason = 'the version on the PowerShell Gallery is not known'
+        return $state
+    }
+    $gallery = ConvertTo-DATFourPartVersion -Version ([string]$GalleryVersion)
+    $current = ConvertTo-DATFourPartVersion -Version $CurrentVersion
+    $state.GalleryVersion = $gallery
+    if ($null -ne $current -and $gallery -lt $current) {
+        $state.Reason = "the PowerShell Gallery has $gallery, which is older than this copy ($current)"
+        return $state
+    }
+
+    $state.Due = $true
+    $state.Reason = "this is a standalone copy and the PowerShell Gallery has $gallery"
+    return $state
+}
+
+function Set-DATGalleryMigrationReminder {
+    <#
+    .SYNOPSIS
+        Holds the offer to move to the PowerShell Gallery module for a number of days.
+    .DESCRIPTION
+        Writes GalleryMigrationRemindAfter (a round-trip date) to the tool's registry key, which
+        Get-DATGalleryMigrationState reads. Returns the date the offer is due again.
+    #>
+    [CmdletBinding()]
+    [OutputType([datetime])]
+    param (
+        [ValidateRange(0, 365)][int]$Days = 7,
+        [datetime]$Now = (Get-Date)
+    )
+
+    $remindAfter = $Now.AddDays($Days)
+    Set-DATRegistryValue -Name 'GalleryMigrationRemindAfter' -Value $remindAfter.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture) -Type String
+    Write-DATLogEntry -Value "[Gallery] The offer to move to the PowerShell Gallery module is held until $($remindAfter.ToString('yyyy-MM-dd HH:mm'))" -Severity 1
+    return $remindAfter
+}
+
+function Get-DATScheduledBuildModuleArguments {
+    <#
+    .SYNOPSIS
+        Rewrites the scheduled build's arguments to start the build from the Gallery module.
+    .DESCRIPTION
+        Takes the arguments Register-DATScheduledBuild writes for a standalone install
+        (-File "<folder>\Start-DATHeadlessBuild.ps1" -ConfigPath "<file>") and returns the ones it
+        writes for a module install, keeping the configuration file. Returns an empty string when
+        the arguments already import a module or are not the tool's own.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [AllowEmptyString()][string]$Arguments,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModuleRoot
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Arguments) -or [string]::IsNullOrWhiteSpace($ModuleRoot)) { return '' }
+    if ($Arguments -match 'Import-Module') { return '' }
+    $match = [regex]::Match($Arguments, '-File\s+"[^"]*\\Start-DATHeadlessBuild\.ps1"(?:\s+-ConfigPath\s+"(?<config>[^"]+)")?', 'IgnoreCase')
+    if (-not $match.Success) { return '' }
+
+    $commandArguments = ''
+    if ($match.Groups['config'].Success) { $commandArguments = "-ConfigPath '$($match.Groups['config'].Value.Replace("'", "''"))'" }
+    $launch = Get-DATModuleLaunchCommand -ModuleRoot $ModuleRoot -Command 'Start-DATHeadlessBuild' -Arguments $commandArguments
+    return "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`""
+}
+
+function Update-DATScheduledBuildLaunch {
+    <#
+    .SYNOPSIS
+        Points an existing scheduled build at the Gallery module, after a move from a standalone copy.
+    .DESCRIPTION
+        The task a standalone copy registered runs Start-DATHeadlessBuild.ps1 from that copy's
+        folder, so it would keep building with the old version, and fail once the folder is
+        deleted. Only the task's action changes: its schedule, account and settings are kept.
+
+        Status is NoTask, AlreadyModule, Updated, Unrecognised (not the tool's own arguments),
+        Refused (the module folder can be changed by non-administrators, and the task runs as
+        SYSTEM) or Failed. ConfigInOldFolder is set when the build configuration still lives in
+        the standalone folder, which then has to be kept until the schedule is saved again.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModuleRoot,
+        [AllowEmptyString()][string]$PreviousProgramDirectory = $global:ScriptDirectory
+    )
+
+    $taskFolder = '\Driver Automation Tool\'
+    $taskName = 'Scheduled Package Build'
+    $outcome = [pscustomobject]@{ Status = 'NoTask'; Message = 'No scheduled build is registered.'; ConfigInOldFolder = $false }
+
+    try {
+        $task = Get-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($null -eq $task) { return $outcome }
+
+        $action = @($task.Actions)[0]
+        $currentArguments = [string]$action.Arguments
+        if ($currentArguments -match 'Import-Module') {
+            $outcome.Status = 'AlreadyModule'
+            $outcome.Message = 'The scheduled build already starts from a PowerShell module.'
+            return $outcome
+        }
+        $newArguments = Get-DATScheduledBuildModuleArguments -Arguments $currentArguments -ModuleRoot $ModuleRoot
+        if ([string]::IsNullOrEmpty($newArguments)) {
+            $outcome.Status = 'Unrecognised'
+            $outcome.Message = 'The scheduled build was not changed, because its command is not the one the tool writes. Save the schedule again from the Gallery version.'
+            Write-DATLogEntry -Value "[Gallery] $($outcome.Message)" -Severity 2
+            return $outcome
+        }
+
+        # The task runs as SYSTEM, so the folder it imports has to be one only administrators can change
+        $writable = @(Get-DATNonAdminWriteAccess -Path $ModuleRoot -TrustLocalAdministrators)
+        if ($writable.Count -gt 0) {
+            $outcome.Status = 'Refused'
+            $outcome.Message = "The scheduled build was not changed, because '$ModuleRoot' can be changed by $(($writable | ForEach-Object { $_.Identity }) -join ', ') and the task runs as SYSTEM."
+            Write-DATLogEntry -Value "[Gallery] $($outcome.Message)" -Severity 3
+            return $outcome
+        }
+
+        if (-not [string]::IsNullOrEmpty($PreviousProgramDirectory) -and
+            $currentArguments -match '-ConfigPath\s+"(?<config>[^"]+)"' -and
+            $Matches['config'].StartsWith($PreviousProgramDirectory.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $outcome.ConfigInOldFolder = $true
+        }
+
+        $workingDirectory = if ([string]::IsNullOrEmpty($global:DataDirectory)) { Get-DATDefaultDataDirectory } else { $global:DataDirectory }
+        $newAction = New-ScheduledTaskAction -Execute ([string]$action.Execute) -Argument $newArguments -WorkingDirectory $workingDirectory
+        Set-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -Action $newAction -ErrorAction Stop | Out-Null
+        $outcome.Status = 'Updated'
+        $outcome.Message = "The scheduled build now starts from the module in '$ModuleRoot'."
+        Write-DATLogEntry -Value "[Gallery] $($outcome.Message)" -Severity 1
+    } catch {
+        $outcome.Status = 'Failed'
+        $outcome.Message = "The scheduled build could not be changed: $($_.Exception.Message). Save the schedule again from the Gallery version."
+        Write-DATLogEntry -Value "[Gallery] $($outcome.Message)" -Severity 3
+    }
+    return $outcome
+}
+
+function Update-DATDesktopShortcutLaunch {
+    <#
+    .SYNOPSIS
+        Points this copy's desktop shortcut at the Gallery module, after a move from a standalone copy.
+    .DESCRIPTION
+        Without this the shortcut would keep starting the downloaded copy until the Gallery version
+        had been started some other way. Only a shortcut that starts the launcher in
+        PreviousProgramDirectory is changed, never an unrelated one with the same name. It is given
+        the command the Gallery version's own launcher writes (Get-DATModuleLaunchCommand), so that
+        launcher finds nothing to change when it starts.
+
+        The desktops are a parameter so this can be tested against temporary folders.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ModuleRoot,
+        [AllowEmptyString()][string]$PreviousProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyCollection()][string[]]$Desktop = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Desktop')),
+        [AllowEmptyString()][string]$DataDirectory = $global:DataDirectory,
+        [string]$ShortcutName = 'Driver Automation Tool.lnk'
+    )
+
+    $outcome = [pscustomobject]@{
+        Updated = 0
+        Message = 'No desktop shortcut for this copy was found. The Gallery version creates one the first time it starts.'
+    }
+    if ([string]::IsNullOrWhiteSpace($ModuleRoot) -or [string]::IsNullOrWhiteSpace($PreviousProgramDirectory)) { return $outcome }
+
+    try {
+        $oldLauncher = Join-Path -Path $PreviousProgramDirectory -ChildPath 'Start-DriverAutomationTool.ps1'
+        $launch = Get-DATModuleLaunchCommand -ModuleRoot $ModuleRoot -Command 'Start-DriverAutomationTool'
+        if ([string]::IsNullOrEmpty($DataDirectory)) { $DataDirectory = Get-DATDefaultDataDirectory }
+        $dataIcon = if ([string]::IsNullOrEmpty($DataDirectory)) { '' } else { Join-Path -Path $DataDirectory -ChildPath 'DATLogo.ico' }
+
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($folder in @($Desktop | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)) {
+            $shortcutPath = Join-Path -Path $folder -ChildPath $ShortcutName
+            if (-not (Test-Path -LiteralPath $shortcutPath)) { continue }
+            $shortcut = $shell.CreateShortcut($shortcutPath)
+            # A plain substring test: brackets in an install path are wildcard sets to -like
+            if ("$($shortcut.Arguments)".IndexOf($oldLauncher, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+
+            $shortcut.Arguments = "-ExecutionPolicy Bypass -Command `"$launch`""
+            if (-not [string]::IsNullOrEmpty($DataDirectory) -and (Test-Path -LiteralPath $DataDirectory)) { $shortcut.WorkingDirectory = $DataDirectory }
+            if (-not [string]::IsNullOrEmpty($dataIcon) -and (Test-Path -LiteralPath $dataIcon)) { $shortcut.IconLocation = "$dataIcon,0" }
+            $shortcut.Save()
+            # Keep "Run as administrator" (byte 21, bit 0x20 in the .lnk), as the launcher sets it
+            $bytes = [System.IO.File]::ReadAllBytes($shortcutPath)
+            $bytes[21] = $bytes[21] -bor 0x20
+            [System.IO.File]::WriteAllBytes($shortcutPath, $bytes)
+            $outcome.Updated++
+            Write-DATLogEntry -Value "[Gallery] Desktop shortcut '$shortcutPath' now starts the module in '$ModuleRoot'" -Severity 1
+        }
+        if ($outcome.Updated -gt 0) { $outcome.Message = 'It now starts the Gallery version.' }
+    } catch {
+        $outcome.Message = "It could not be changed ($($_.Exception.Message)). The Gallery version corrects it the first time it starts."
+        Write-DATLogEntry -Value "[Gallery] Desktop shortcut not changed: $($_.Exception.Message)" -Severity 2
+    }
+    return $outcome
+}
+
+#endregion PowerShell Gallery install and update
+
 function Get-DATAvailableUpdate {
     <#
     .SYNOPSIS
-        Checks GitHub for a newer version of the Driver Automation Tool.
+        Checks for a newer version of the Driver Automation Tool.
         Returns a hashtable with UpdateAvailable, CurrentVersion, LatestVersion.
+    .DESCRIPTION
+        Also returns InstallType, CanSelfUpdate and UpdateCommand (Get-DATInstallInfo), and
+        UpdateMethod, which says how this copy is updated:
+          InPlace -- a standalone copy. Checked against GitHub and updated by Update-DATApplication.
+          Gallery -- a PowerShell Gallery install. Checked against the Gallery, under the package
+                     name it was installed as, and updated by Install-DATGalleryModule: the new
+                     version is installed beside this one, never over its files.
+          Manual  -- a module folder PowerShellGet did not install. Checked against GitHub; the
+                     administrator runs UpdateCommand.
     #>
     [CmdletBinding()]
     param ()
 
-    $result = @{ UpdateAvailable = $false; CurrentVersion = $global:ScriptRelease; LatestVersion = $null; Error = $null }
+    $installInfo = Get-DATInstallInfo
+    $updateMethod = switch ($installInfo.InstallType) {
+        'Gallery'    { 'Gallery' }
+        'Standalone' { 'InPlace' }
+        default      { 'Manual' }
+    }
+    $result = @{
+        UpdateAvailable = $false; CurrentVersion = $global:ScriptRelease; LatestVersion = $null; Error = $null
+        InstallType     = $installInfo.InstallType
+        CanSelfUpdate   = $installInfo.CanSelfUpdate
+        UpdateCommand   = $installInfo.UpdateCommand
+        UpdateMethod    = $updateMethod
+        UpdateSource    = if ($updateMethod -eq 'Gallery') { 'PowerShell Gallery' } else { 'GitHub' }
+    }
     try {
-        $proxyParams = Get-DATWebRequestProxy
-        $versionText = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolRev.txt" -UseBasicParsing -TimeoutSec 15 @proxyParams).Content.Trim()
-        [version]$latestVersion = $versionText
+        if ($updateMethod -eq 'Gallery') {
+            [version]$latestVersion = Get-DATGalleryModuleVersion -ModuleName $installInfo.ModuleName
+        } else {
+            $proxyParams = Get-DATWebRequestProxy
+            $versionText = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolRev.txt" -UseBasicParsing -TimeoutSec 15 @proxyParams).Content.Trim()
+            [version]$latestVersion = $versionText
+        }
         $result.LatestVersion = $latestVersion
-        if ($latestVersion -gt $global:ScriptRelease) {
+        # Four parts on both sides: the Gallery publishes X.Y.Z, the tool is X.Y.Z.0
+        $latestComparable = ConvertTo-DATFourPartVersion -Version ([string]$latestVersion)
+        $currentComparable = ConvertTo-DATFourPartVersion -Version ([string]$global:ScriptRelease)
+        if ($null -ne $latestComparable -and $null -ne $currentComparable -and $latestComparable -gt $currentComparable) {
             $result.UpdateAvailable = $true
+            if ($updateMethod -eq 'Gallery') {
+                Write-DATLogEntry -Value "[Update] Version $latestVersion of $($installInfo.ModuleName) is on the PowerShell Gallery. The tool can install it beside this version; '$($installInfo.UpdateCommand)' in an elevated PowerShell does the same." -Severity 1
+            } elseif (-not $installInfo.CanSelfUpdate) {
+                Write-DATLogEntry -Value "[Update] Version $latestVersion is available. This copy was installed as a PowerShell module ($($installInfo.InstallType)), so it is not updated in place: run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Severity 2
+            }
         }
     } catch {
         $result.Error = $_.Exception.Message
@@ -10584,11 +12713,35 @@ function Update-DATApplication {
         Downloads and applies the latest Driver Automation Tool release from GitHub.
         Downloads the master branch ZIP, extracts it over the current install directory,
         and relaunches the application.
+    .DESCRIPTION
+        Standalone (ZIP) installs only. A PowerShell Gallery install is managed by PowerShellGet:
+        overwriting its versioned module folder would leave PowerShellGet's record of it wrong, so
+        nothing is changed and the result's Error and UpdateCommand say to run
+        Update-Module DriverAutomationTool instead.
+
+        The backup ZIP of Modules and UI goes to the Backup folder in the data directory.
     #>
     [CmdletBinding()]
     param (
-        [string]$InstallDirectory = $global:ScriptDirectory
+        [string]$InstallDirectory = $global:ScriptDirectory,
+        [string]$BackupDirectory = $global:BackupDirectory
     )
+
+    $installInfo = Get-DATInstallInfo -ProgramDirectory $InstallDirectory
+    if (-not $installInfo.CanSelfUpdate) {
+        $message = "This copy of the Driver Automation Tool was installed as a PowerShell module ($($installInfo.InstallType)) and is not updated in place. Run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool."
+        Write-DATLogEntry -Value "[Update] $message" -Severity 2
+        return @{
+            Success         = $false
+            BackupDir       = $null
+            Error           = $message
+            ManagedByModule = $true
+            UpdateCommand   = $installInfo.UpdateCommand
+        }
+    }
+    if ([string]::IsNullOrEmpty($BackupDirectory)) {
+        $BackupDirectory = (Get-DATApplicationPath -ProgramDirectory $InstallDirectory -DataDirectory $global:DataDirectory).BackupDirectory
+    }
 
     $downloadUrl = "https://github.com/maurice-daly/DriverAutomationTool/archive/refs/heads/master.zip"
     $tempDir = Join-Path $env:TEMP "DATUpdate_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
@@ -10660,8 +12813,8 @@ function Update-DATApplication {
             }
         }
 
-        # Back up Modules and UI folders as a ZIP to the install directory's Backup folder
-        $backupRoot = Join-Path $InstallDirectory 'Backup'
+        # Back up Modules and UI folders as a ZIP to the Backup folder in the data directory
+        $backupRoot = $BackupDirectory
         if (-not (Test-Path $backupRoot)) { New-Item -Path $backupRoot -ItemType Directory -Force | Out-Null }
         $backupZip = Join-Path $backupRoot "DATBackup_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
         Write-DATLogEntry -Value "[Update] Backing up Modules and UI to $backupZip..." -Severity 1
@@ -10829,8 +12982,14 @@ function Confirm-DATPowerShellGetReady {
         foreach ($module in $required) {
             $loaded = Get-Module -Name $module.Name | Sort-Object Version -Descending | Select-Object -First 1
             if ($null -eq $loaded -or $loaded.Version -lt $module.Minimum) {
+                # Import the copy whose signatures were checked, by path, so name resolution
+                # cannot swap in another one. Microsoft signs every file of both modules.
+                $candidate = Get-Module -ListAvailable -Name $module.Name -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Version -ge $module.Minimum } | Sort-Object Version -Descending | Select-Object -First 1
+                if ($null -eq $candidate) { throw "$($module.Name) $($module.Minimum) or later is not installed" }
+                Assert-DATModuleFolderSignature -ModuleBase $candidate.ModuleBase -Publishers $script:DATPowerShellGetPublishers -Context $module.Name | Out-Null
                 if ($loaded) { Remove-Module -Name $module.Name -Force -ErrorAction SilentlyContinue }
-                Import-Module -Name $module.Name -MinimumVersion $module.Minimum -Force -ErrorAction Stop
+                Import-Module -Name ([System.IO.Path]::Combine($candidate.ModuleBase, "$($module.Name).psd1")) -Force -ErrorAction Stop
                 $loaded = Get-Module -Name $module.Name | Sort-Object Version -Descending | Select-Object -First 1
             }
             $inUse += "$($module.Name) v$($loaded.Version)"
@@ -10902,11 +13061,13 @@ function Get-DATInstallModuleLicenseParam {
 # manifest, script module and its own assemblies. The binary list adds the Microsoft and .NET
 # runtime assemblies HP ships beside them (MSAL, the WinRT projections, ProtectedData). Several
 # assemblies carry HP's embedded signature but also match a Windows catalog, and then
-# Get-AuthenticodeSignature reports 'Microsoft Windows' instead -- so that signer is listed too.
+# Get-AuthenticodeSignature reports the catalog's signer instead. That is 'Microsoft Windows' for
+# a catalog that came with Windows, or 'Microsoft Windows Hardware Compatibility Publisher' where
+# an installed driver package ships the same assembly, so it varies by machine and both are listed.
 # The UI's direct PSGallery installer runs in a separate process and repeats these lists; a test
 # keeps the two in step.
 $script:DATHPCMSLScriptPublishers = @('HP Inc*')
-$script:DATHPCMSLBinaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', '.NET')
+$script:DATHPCMSLBinaryPublishers = @('HP Inc*', 'Microsoft Corporation', 'Microsoft Windows', 'Microsoft Windows Hardware Compatibility Publisher', '.NET')
 # Files that can carry an Authenticode signature and that PowerShell or HPCMSL load. HP.Softpaq
 # also ships an unsignable InstallAllApps.cmd, which nothing in this tool runs.
 $script:DATHPCMSLSignedExtensions = @('.psd1', '.psm1', '.ps1', '.ps1xml', '.cdxml', '.dll', '.exe')
@@ -11430,8 +13591,8 @@ function Invoke-DATConcurrentDriverDownload {
         progress registry keys have a single writer. Honours user abort (kills active curls), then
         retries any first-pass failures sequentially through the fully validated
         Invoke-DATContentDownload path (HTTPS enforcement, curl pinning, resume). Unrecoverable
-        failures are recorded via Add-DATDriverDownloadFailure. Falls back to a fully sequential
-        download when MaxConcurrency is 1 or system curl is unavailable, preserving existing behaviour.
+        failures are recorded via Add-DATDriverDownloadFailure. Downloads one at a time when
+        MaxConcurrency is 1, Download Engine is .NET HttpClient, or system curl is unavailable.
     .PARAMETER Items
         Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures).
     .PARAMETER OnDownloaded
@@ -11463,12 +13624,19 @@ function Invoke-DATConcurrentDriverDownload {
     $total = $list.Count
     if ($total -eq 0) { return @() }
 
+    # The workers below are curl processes, so the .NET HttpClient engine downloads one at a time
+    # through Invoke-DATContentDownload instead. This used curl whatever the setting said (#1026).
     $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    $useConcurrent = ($MaxConcurrency -gt 1) -and (Test-Path -LiteralPath $systemCurl)
+    $httpClientOnly = Test-DATHttpClientEngineSelected
+    $useConcurrent = ($MaxConcurrency -gt 1) -and -not $httpClientOnly -and (Test-Path -LiteralPath $systemCurl)
+    if ($httpClientOnly -and $MaxConcurrency -gt 1 -and $total -gt 1) {
+        Write-DATLogEntry -Value "[$OEM] Download engine set to .NET HttpClient -- downloading $total drivers one at a time (Concurrent Driver Downloads needs curl)" -Severity 1
+    }
 
     if (-not $useConcurrent) {
-        # Sequential fallback -- full validation/resume via Invoke-DATContentDownload (concurrency 1
-        # or no system curl). Preserves the original per-driver progress message and behaviour.
+        # Sequential fallback -- full validation/resume via Invoke-DATContentDownload (concurrency 1,
+        # the .NET HttpClient engine, or no system curl). Preserves the original per-driver progress
+        # message and behaviour.
         $i = 0
         foreach ($it in $list) {
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
@@ -11641,6 +13809,109 @@ function Get-DcuNameSignature {
     return ($toks -join ' ')
 }
 
+function Get-DcuGraphicsFamilyTokens {
+    <#
+    .SYNOPSIS
+        The GPU model numbers in a Dell graphics DUP name (660m, 780m, 3050, a1000, tx00).
+    .DESCRIPTION
+        They tell one GPU family's driver from another's within the "<vendor> graphics" signature.
+        A token counts when it has a digit and at least three characters, so Ryzen or Core tiers
+        ("Ryzen 3/5/7") do not. Intel names usually carry none.
+    #>
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return @() }
+    return @($Name -split '[\s/,()]+' |
+        ForEach-Object { $_.Trim().ToLowerInvariant() } |
+        Where-Object { $_.Length -ge 3 -and $_ -match '\d' } |
+        Sort-Object -Unique)
+}
+
+function Select-DATDellLatestComponent {
+    <#
+    .SYNOPSIS
+        Collapses a Dell model's applicable driver DUPs to the newest of each driver.
+    .DESCRIPTION
+        DUPs are grouped by Category and Get-DcuNameSignature, and the newest of each group is kept.
+        Graphics groups ("<vendor> graphics", #910) are then split by GPU family: a model sold with
+        different GPUs from one vendor has a driver for each (the Dell Slim DS1265: Radeon 660M/680M
+        and Radeon 740M/760M/780M), and collapsing them kept only the newest, so the other family's
+        devices got no graphics driver. DUPs whose GPU model numbers overlap are one family (Dell
+        renames a family's driver, but keeps its numbers). A name with no model numbers joins the
+        family when there is only one, so Intel's renamed revisions still collapse to one driver.
+        A family whose newest DUP is more than MaxFamilyAgeDays older than the group's newest is
+        left out: that is usually an abandoned naming style, and keeping it would add an old,
+        multi-gigabyte driver to the package.
+        Returns Selected (the DUPs to download) and Notes (log lines naming what was split).
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$Applicable = @(),
+        [int]$MaxFamilyAgeDays = 365
+    )
+
+    $selected = [System.Collections.Generic.List[object]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    foreach ($group in @($Applicable | Where-Object { $null -ne $_ } | Group-Object -Property { "$($_.Category)|$($_.Signature)" })) {
+        $ordered = @($group.Group | Sort-Object -Property ReleaseSort, Version -Descending)
+        $signature = ($group.Name -split '\|', 2)[-1]
+        if ($signature -notmatch '^(intel|amd|nvidia) graphics$' -or $ordered.Count -lt 2) {
+            $selected.Add($ordered[0])
+            continue
+        }
+
+        # Families: DUPs whose GPU model numbers overlap, merged as new DUPs bridge them
+        $families = [System.Collections.Generic.List[object]]::new()
+        $generic = [System.Collections.Generic.List[object]]::new()
+        foreach ($dup in $ordered) {
+            $tokens = @(Get-DcuGraphicsFamilyTokens -Name "$($dup.Name)")
+            if ($tokens.Count -eq 0) { $generic.Add($dup); continue }
+            $hits = @($families | Where-Object { $fam = $_; @($tokens | Where-Object { $fam.Tokens.Contains($_) }).Count -gt 0 })
+            if ($hits.Count -eq 0) {
+                $family = [pscustomobject]@{
+                    Tokens = [System.Collections.Generic.HashSet[string]]::new([string[]]$tokens)
+                    Items  = [System.Collections.Generic.List[object]]::new()
+                }
+                $family.Items.Add($dup)
+                $families.Add($family)
+            } else {
+                $target = $hits[0]
+                foreach ($t in $tokens) { [void]$target.Tokens.Add($t) }
+                $target.Items.Add($dup)
+                foreach ($other in @($hits | Select-Object -Skip 1)) {
+                    foreach ($t in $other.Tokens) { [void]$target.Tokens.Add($t) }
+                    foreach ($i in $other.Items) { $target.Items.Add($i) }
+                    [void]$families.Remove($other)
+                }
+            }
+        }
+
+        if ($families.Count -le 1) {
+            # One family (or names without model numbers): the newest DUP, as before
+            $selected.Add($ordered[0])
+            continue
+        }
+
+        # Several families: the newest DUP of each, generic names counted as a family of their own
+        $candidates = @($families | ForEach-Object { @($_.Items | Sort-Object -Property ReleaseSort, Version -Descending)[0] })
+        if ($generic.Count -gt 0) { $candidates += $generic[0] }
+        $newest = $ordered[0].ReleaseSort
+        $kept = @($candidates | Where-Object {
+            $_.ReleaseSort -eq [datetime]::MinValue -or $newest -eq [datetime]::MinValue -or
+            ($newest - $_.ReleaseSort).TotalDays -le $MaxFamilyAgeDays
+        })
+        $dropped = @($candidates | Where-Object { $kept -notcontains $_ })
+        foreach ($k in $kept) { $selected.Add($k) }
+        $vendor = ($signature -split ' ')[0].ToUpperInvariant()
+        if ($kept.Count -gt 1) {
+            $notes.Add("$($group.Group[0].Category): $($kept.Count) $vendor graphics drivers kept, one for each GPU family: $((@($kept | ForEach-Object { $_.Name })) -join '; ')")
+        }
+        foreach ($d in $dropped) {
+            $notes.Add("$($group.Group[0].Category): $($d.Name) left out -- its newest release is more than $MaxFamilyAgeDays days older than the newest $vendor graphics driver")
+        }
+    }
+    return [pscustomobject]@{ Selected = $selected.ToArray(); Notes = $notes.ToArray() }
+}
+
 function Get-DATLenovoNameSignature {
     <#
     .SYNOPSIS
@@ -11722,21 +13993,32 @@ function Get-DATLatestStagingName {
 function Get-DAT7ZipPath {
     <#
     .SYNOPSIS
-        Returns the path to 7z.exe, or an empty string when 7-Zip is not installed.
+        Returns the path to a trusted 7z.exe, or an empty string when there is none.
     .DESCRIPTION
-        Checks the two standard install folders, then PATH. The same discovery is written out
-        inline at the older 7-Zip call sites; new callers use this so it can be mocked in tests.
+        Checks the two standard install folders, then PATH, and returns the first copy that
+        Test-DATExternalToolTrusted accepts: signed by Igor Pavlov, pinned by an administrator,
+        or unsigned in a folder only administrators can change (a normal Program Files install).
+        A copy that fails is skipped and logged, so a 7z.exe planted on PATH or in a folder
+        users can write to is never run with this tool's rights. Every 7-Zip call site uses this.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param ()
 
+    $candidates = @()
     foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
         if ([string]::IsNullOrEmpty($root)) { continue }
         $candidate = Join-Path $root '7-Zip\7z.exe'
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        if (Test-Path -LiteralPath $candidate) { $candidates += $candidate }
     }
-    try { return (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { return '' }
+    try { $candidates += @(Get-Command '7z.exe' -CommandType Application -All -ErrorAction Stop | ForEach-Object { $_.Source }) } catch { }
+
+    foreach ($candidate in @($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if (Test-DATExternalToolTrusted -FilePath $candidate -AllowedPublishers $script:DAT7ZipPublishers -AllowAdminProtectedLocation -Context '7-Zip') {
+            return $candidate
+        }
+    }
+    return ''
 }
 
 function Get-DATInteractiveShellOwner {
@@ -12287,7 +14569,10 @@ function Invoke-DATDellLatestComponent {
     if ($extract.FallbackMethod -eq '7Zip') {
         Write-DATLogEntry -Value "[Dell] $($dup.FileName) was extracted with 7-Zip ($($extract.InfCount) INF file(s)) -- the DUP's own extraction staged nothing, which usually means endpoint protection (EDR/ASR/AppLocker) blocked the helper it runs from C:\ProgramData\dell\drivers" -Severity 2
     } elseif ($extract.UsedFallback) {
-        Write-DATLogEntry -Value "[Dell] $($dup.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
+        # Information, not a warning: the second pass is the usual route for a DUP whose helper
+        # drops to the signed-in user, who cannot write to the restricted staging folder, and the
+        # INF count shows the drivers were extracted.
+        Write-DATLogEntry -Value "[Dell] $($dup.FileName) extracted on the second pass, through a short working folder ($($extract.InfCount) INF file(s))" -Severity 1
     }
 
     $extractedIdentifiers.Add($(if ($dup.Identifier) { "$($dup.Identifier)" } else { "$($dup.FileName)" }))
@@ -12410,16 +14695,18 @@ function Invoke-DATDellLatestDriverPackage {
     $entryEarly = (Get-DATDellLatestManifest)[$manifestKeyEarly]
     $cadence = Get-DATLatestDriverCadence
     if (-not $ForceRebuild -and $cadence -ne 'Off' -and $null -ne $entryEarly -and
-        -not (Test-DATLatestCadenceElapsed -LastActivity "$($entryEarly.lastChecked)" -Cadence $cadence)) {
+        -not (Test-DATLatestCadenceElapsed -LastActivity $entryEarly.lastChecked -Cadence $cadence)) {
         $present = Test-DATLatestPackagePresent -Entry $entryEarly -OEM $OEM -Model $Model -WindowsVersion $WindowsVersion `
             -WindowsBuild $WindowsBuild -RunningMode $RunningMode -PackageDestination $PackageDestination `
             -DownloadDestination $DownloadDestination -VerifyRemoteExistence:$VerifyRemoteExistence -ExistingPackageIds $ExistingPackageIds
         if ($present) {
-            $nextDue = try { ([datetime]$entryEarly.lastChecked) } catch { Get-Date }
-            $nextDue = switch ($cadence) { 'Daily' { $nextDue.AddDays(1) } 'Weekly' { $nextDue.AddDays(7) } 'Monthly' { $nextDue.AddMonths(1) } default { $nextDue } }
+            # The same date the gate used (see ConvertTo-DATCadenceDate)
+            $nextDue = Get-DATLatestCadenceNextDue -LastActivity $entryEarly.lastChecked -Cadence $cadence
+            if ($null -eq $nextDue) { $nextDue = Get-Date }
             Write-DATLogEntry -Value "[Dell] Within $cadence update cadence for $Model -- retaining existing package (next eligible $($nextDue.ToString('yyyy-MM-dd')))" -Severity 1 -UpdateUI
             $global:DATSoftPaqBuildSkipped = $true
             $global:DATSoftPaqSkipReason = 'Cadence'
+            $global:DATSoftPaqSkipDetail = "$cadence update cadence, next eligible $($nextDue.ToString('yyyy-MM-dd'))"
             Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
             return "$($entryEarly.version)"
         }
@@ -12532,7 +14819,12 @@ function Invoke-DATDellLatestDriverPackage {
 
         $releaseDateRaw = Get-DcuAttr -Node $c -Names @('releaseDate', 'ReleaseDate', 'dateTime')
         $releaseSort = [datetime]::MinValue
-        if ($releaseDateRaw) { [void][datetime]::TryParse($releaseDateRaw, [ref]$releaseSort) }
+        # Dell writes English dates ("September 20, 2026"), so parse them as invariant: in another
+        # culture they did not parse, and the newest DUP was picked by version text alone
+        if ($releaseDateRaw) {
+            [void][datetime]::TryParse($releaseDateRaw, [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$releaseSort)
+        }
         $critText = $null
         if ($c.Criticality) {
             $critText = Get-DcuDisplay -Node $c.Criticality
@@ -12567,12 +14859,11 @@ function Invoke-DATDellLatestDriverPackage {
     # Collapse to the newest DUP per driver. Dell publishes many superseded revisions of the same
     # driver under slightly different names (the chipset model list changes); grouping by the
     # digit-free name signature within a category collapses them so only the newest version ships.
-    $selected = $applicable |
-        Group-Object -Property { "$($_.Category)|$($_.Signature)" } |
-        ForEach-Object { $_.Group | Sort-Object -Property ReleaseSort, Version -Descending | Select-Object -First 1 } |
-        Sort-Object Category, Name
-    $selected = @($selected)
+    # Graphics keep one driver per GPU family (Select-DATDellLatestComponent).
+    $selection = Select-DATDellLatestComponent -Applicable $applicable
+    $selected = @($selection.Selected | Sort-Object Category, Name)
     Write-DATLogEntry -Value "[Dell] Selected $($selected.Count) driver component(s) (newest per driver, collapsed from $($applicable.Count) applicable DUPs)" -Severity 1
+    foreach ($note in @($selection.Notes)) { Write-DATLogEntry -Value "[Dell] $note" -Severity 1 }
 
     # Record why the remaining components were left out. Dell's per-model DCU slice does not always
     # carry every DUP shown on the model's support page -- the Intel Chipset Device Software is one
@@ -12707,6 +14998,14 @@ function Invoke-DATDellLatestDriverPackage {
         -OEM 'Dell' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency) `
         -OnDownloaded $dellOnDownloaded -OnDownloadedState $dellEarly
 
+    # Every DUP is run to extract itself, so all of them are scanned with Defender before the first
+    # runs. A threat deletes them and the staging folder, and stops this model.
+    if (-not $global:DATDriverPackExplorerRun) {
+        $dellScanFiles = @($selected | Where-Object { $downloadedFileNames -contains $_.FileName } | ForEach-Object { Join-Path $dupDir $_.FileName })
+        $null = Invoke-DATDownloadDefenderScan -Paths $dellScanFiles -OEM $OEM -Model $Model -OS $WindowsVersion -Kind 'Driver' -CleanupPaths @($stagingDir)
+        Set-DATRegistryValue -Name "RunningMode" -Value "Extracting" -Type String
+    }
+
     foreach ($dup in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
         if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "Dell download aborted by user" }
@@ -12756,6 +15055,10 @@ function Invoke-DATDellLatestDriverPackage {
             -OS $WindowsVersion -Destination $packageDest -Platform $packagingPlatform `
             -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
             -PackageVersion $buildVersion -Components $dellComponents.ToArray()
+    }
+    # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+    if ($RunningMode -eq 'Download Only') {
+        $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $dupDir }
     }
 
     Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
@@ -12872,7 +15175,8 @@ function Invoke-DATLenovoLatestComponent {
     }
 
     if ($extract.UsedFallback) {
-        Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) needed a short-path retry to extract ($($extract.InfCount) INF file(s))" -Severity 2
+        # Information, not a warning: the drivers were extracted (see the Dell equivalent)
+        Write-DATLogEntry -Value "[Lenovo] $($pkg.FileName) extracted on the second pass, through a short working folder ($($extract.InfCount) INF file(s))" -Severity 1
     }
 
     $extractedIdentifiers.Add("$($pkg.Id)|$($pkg.Version)")
@@ -12978,16 +15282,18 @@ function Invoke-DATLenovoLatestDriverPackage {
     $entry = $manifest[$manifestKey]
     $cadence = Get-DATLatestDriverCadence
     if (-not $ForceRebuild -and $cadence -ne 'Off' -and $null -ne $entry -and
-        -not (Test-DATLatestCadenceElapsed -LastActivity "$($entry.lastChecked)" -Cadence $cadence)) {
+        -not (Test-DATLatestCadenceElapsed -LastActivity $entry.lastChecked -Cadence $cadence)) {
         $present = Test-DATLatestPackagePresent -Entry $entry -OEM $OEM -Model $Model -WindowsVersion $WindowsVersion `
             -WindowsBuild $WindowsBuild -RunningMode $RunningMode -PackageDestination $PackageDestination `
             -DownloadDestination $DownloadDestination -VerifyRemoteExistence:$VerifyRemoteExistence -ExistingPackageIds $ExistingPackageIds
         if ($present) {
-            $nextDue = try { ([datetime]$entry.lastChecked) } catch { Get-Date }
-            $nextDue = switch ($cadence) { 'Daily' { $nextDue.AddDays(1) } 'Weekly' { $nextDue.AddDays(7) } 'Monthly' { $nextDue.AddMonths(1) } default { $nextDue } }
+            # The same date the gate used (see ConvertTo-DATCadenceDate)
+            $nextDue = Get-DATLatestCadenceNextDue -LastActivity $entry.lastChecked -Cadence $cadence
+            if ($null -eq $nextDue) { $nextDue = Get-Date }
             Write-DATLogEntry -Value "[Lenovo] Within $cadence update cadence for $Model -- retaining existing package (next eligible $($nextDue.ToString('yyyy-MM-dd'))) " -Severity 1 -UpdateUI
             $global:DATSoftPaqBuildSkipped = $true
             $global:DATSoftPaqSkipReason = 'Cadence'
+            $global:DATSoftPaqSkipDetail = "$cadence update cadence, next eligible $($nextDue.ToString('yyyy-MM-dd'))"
             Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
             return "$($entry.version)"
         }
@@ -13172,6 +15478,14 @@ function Invoke-DATLenovoLatestDriverPackage {
         -OEM 'Lenovo' -Model $Model -MaxConcurrency (Get-DATLatestDriverConcurrency) `
         -OnDownloaded $lnvOnDownloaded -OnDownloadedState $lnvEarly
 
+    # Every package is run to extract itself, so all of them are scanned with Defender before the
+    # first runs. A threat deletes them and the staging folder, and stops this model.
+    if (-not $global:DATDriverPackExplorerRun) {
+        $lnvScanFiles = @($selected | Where-Object { $downloadedFileNames -contains $_.FileName } | ForEach-Object { Join-Path $pkgDlDir $_.FileName })
+        $null = Invoke-DATDownloadDefenderScan -Paths $lnvScanFiles -OEM $OEM -Model $Model -OS "$WindowsVersion $WindowsBuild" -Kind 'Driver' -CleanupPaths @($stagingDir)
+        Set-DATRegistryValue -Name "RunningMode" -Value "Extracting" -Type String
+    }
+
     foreach ($pkg in $selected) {
         $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
         if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "Lenovo download aborted by user" }
@@ -13216,6 +15530,10 @@ function Invoke-DATLenovoLatestDriverPackage {
             -OS "$WindowsVersion $WindowsBuild" -Destination $packageDest -Platform $packagingPlatform `
             -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
             -PackageVersion $buildVersion -Components $lnvComponents.ToArray()
+    }
+    # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+    if ($RunningMode -eq 'Download Only') {
+        $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $pkgDlDir }
     }
 
     Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
@@ -13443,8 +15761,13 @@ function Invoke-DATOEMDownloadModule {
         # Source of the DAT API catalog row the model was listed from. A reference row (HPReference,
         # LenovoReference) is built in Latest Drivers mode whatever the build type -- see
         # Resolve-DATDriverBuildType. Empty, or a pack row's Source, changes nothing.
-        [AllowEmptyString()][string]$CatalogSource = ''
+        [AllowEmptyString()][string]$CatalogSource = '',
+        # Microsoft only: the minimum Windows build saved with the model (see Export-DATBuildConfig),
+        # for a run that cannot read it from the catalog row of the pack it downloads
+        [AllowEmptyString()][string]$CatalogMinimumBuild = ''
     )
+
+    $global:DATDriverPackMinimumBuild = ''
 
     [Net.ServicePointManager]::SecurityProtocol = (
         [Net.ServicePointManager]::SecurityProtocol -bor
@@ -13782,16 +16105,18 @@ function Invoke-DATOEMDownloadModule {
             $spCadenceEntry = (Get-DATHPSoftPaqManifest)[$spCadenceKey]
             $hpCadence = Get-DATLatestDriverCadence
             if (-not $ForceRebuild -and $hpCadence -ne 'Off' -and $null -ne $spCadenceEntry -and
-                -not (Test-DATLatestCadenceElapsed -LastActivity "$($spCadenceEntry.lastChecked)" -Cadence $hpCadence)) {
+                -not (Test-DATLatestCadenceElapsed -LastActivity $spCadenceEntry.lastChecked -Cadence $hpCadence)) {
                 $present = Test-DATLatestPackagePresent -Entry $spCadenceEntry -OEM 'HP' -Model $Model -WindowsVersion $WindowsVersion `
                     -WindowsBuild $WindowsBuild -RunningMode $RunningMode -PackageDestination $PackageDestination `
                     -DownloadDestination $DownloadDestination -VerifyRemoteExistence:$VerifyRemoteExistence -ExistingPackageIds $ExistingPackageIds
                 if ($present) {
-                    $nextDue = try { ([datetime]$spCadenceEntry.lastChecked) } catch { Get-Date }
-                    $nextDue = switch ($hpCadence) { 'Daily' { $nextDue.AddDays(1) } 'Weekly' { $nextDue.AddDays(7) } 'Monthly' { $nextDue.AddMonths(1) } default { $nextDue } }
+                    # The same date the gate used (see ConvertTo-DATCadenceDate)
+                    $nextDue = Get-DATLatestCadenceNextDue -LastActivity $spCadenceEntry.lastChecked -Cadence $hpCadence
+                    if ($null -eq $nextDue) { $nextDue = Get-Date }
                     Write-DATLogEntry -Value "[HP] Within $hpCadence update cadence for $Model -- retaining existing package (next eligible $($nextDue.ToString('yyyy-MM-dd')))" -Severity 1 -UpdateUI
                     $global:DATSoftPaqBuildSkipped = $true
                     $global:DATSoftPaqSkipReason = 'Cadence'
+                    $global:DATSoftPaqSkipDetail = "$hpCadence update cadence, next eligible $($nextDue.ToString('yyyy-MM-dd'))"
                     Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
                     return "$($spCadenceEntry.version)"
                 }
@@ -14362,6 +16687,13 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                 throw "HP SoftPaq signature check failed for $Model -- $($unsignedSoftPaqs -join ', ') not signed by HP"
             }
 
+            # -- Step 2c: Scan every SoftPaq with Defender before any of them runs --
+            # A threat deletes them and the staging folder, and stops this model.
+            if (-not $global:DATDriverPackExplorerRun) {
+                $hpScanFiles = @($successfulIDs | ForEach-Object { Join-Path $HPTempDirectory "SP$_.exe" })
+                $null = Invoke-DATDownloadDefenderScan -Paths $hpScanFiles -OEM $OEM -Model $Model -OS "$WindowsVersion $WindowsBuild" -Kind 'Driver' -CleanupPaths @($HPStagingDir, $HPExtractDir)
+            }
+
             # ── Step 3: Extract and copy INF-targeted drivers ─────────────────────
             $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
             if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "HP download aborted by user" }
@@ -14414,6 +16746,10 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                     -OS "$WindowsVersion $WindowsBuild" -Destination $packageDest -Platform $packagingPlatform `
                     -CustomDriverPath $CustomDriverPath -DownloadOnlyExtractDestination $DownloadDestination `
                     -PackageVersion $spBuildVersion -Components $hpComponents.ToArray()
+            }
+            # Where Start-DATModelProcessing finds this build's drivers (see Test-DATDownloadOnlyResult)
+            if ($RunningMode -eq 'Download Only') {
+                $global:DATDownloadOnlyContentPath = if ($ExtractDownloadOnlyContent) { Join-Path $DownloadDestination 'Extracted' } else { $HPTempDirectory }
             }
 
             Set-DATRegistryValue -Name "RunningMode" -Value "Download Completed" -Type String
@@ -14517,20 +16853,26 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
         "Microsoft" {
             # Try DAT API catalog first (has the most current URLs)
             $datApiResolved = $false
+            $noSurfacePack = $false
             try {
                 $driverCatalog = Get-DATDriverCatalog
                 if ($driverCatalog) {
-                    $normalizedArch = if ($Architecture -eq 'Arm64') { 'arm64' } else { 'x64' }
-                    $matchingEntry = $driverCatalog | Where-Object {
+                    # The catalog lists 64-bit Surface packs as amd64. This compared with x64 alone, so
+                    # no x64 model ever matched and every one was resolved from the OEM catalog instead.
+                    $archNames = if ($Architecture -eq 'Arm64') { @('arm64') } else { @('amd64', 'x64') }
+                    $surfaceSelection = Select-DATSurfaceDriverPack -WindowsBuild $WindowsBuild -Entry @($driverCatalog | Where-Object {
                         $_.Manufacturer -eq 'Microsoft' -and
                         $_.DisplayName -eq $Model -and
                         (Test-DATCatalogOSMatch -SupportedOS $_.SupportedOS -WindowsVersion $WindowsVersion) -and
-                        $_.SupportedArchitecture -eq $normalizedArch -and
+                        $archNames -contains $_.SupportedArchitecture -and
                         -not [string]::IsNullOrEmpty($_.DownloadURL) -and
                         $_.DownloadURL -match '\.(msi|exe|cab|zip|wim)(\?|$)'
-                    } | Sort-Object { try { [datetime]$_.ReleaseDate } catch { [datetime]::MinValue } } -Descending | Select-Object -First 1
+                    })
+                    $matchingEntry = $surfaceSelection.Entry
 
-                    if ($matchingEntry) {
+                    if ($null -eq $matchingEntry -and $surfaceSelection.HasReleaseData) {
+                        $noSurfacePack = $true
+                    } elseif ($matchingEntry) {
                         $downloadURL = $matchingEntry.DownloadURL
                         $downloadFileName = ($downloadURL -split '\?')[0] | Split-Path -Leaf
                         $catalogVersion = if ($matchingEntry.Version) { $matchingEntry.Version } elseif ($matchingEntry.ReleaseDate) { $matchingEntry.ReleaseDate } else { '' }
@@ -14541,11 +16883,17 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
                         Write-DATLogEntry -Value "[$OEM] Resolved from DAT API catalog: $downloadFileName (Version: $catalogVersion)" -Severity 1
                         $datApiResolved = $true
                     } else {
-                        Write-DATLogEntry -Value "[$OEM] Model '$Model' not found in DAT API catalog for $WindowsVersion $normalizedArch -- trying OEM catalog" -Severity 2
+                        Write-DATLogEntry -Value "[$OEM] Model '$Model' not found in DAT API catalog for $WindowsVersion $($archNames[0]) -- trying OEM catalog" -Severity 2
                     }
                 }
             } catch {
                 Write-DATLogEntry -Value "[$OEM] DAT API catalog lookup failed, falling back to OEM catalog: $($_.Exception.Message)" -Severity 2
+            }
+
+            # The catalog has this model but no pack for the release. Neither the newest pack nor the
+            # OEM catalog, which does not say what a pack is for, is a substitute.
+            if ($noSurfacePack) {
+                throw "Microsoft publishes no driver pack for $Model on $WindowsVersion $WindowsBuild ($Architecture)"
             }
 
             # Fall back to GitHub-hosted OEM catalog if DAT API didn't resolve
@@ -14722,6 +17070,14 @@ New-HPDriverPack -Platform "$PlatformID" -Os "$HPOS" -OSVer "$WindowsBuild" -For
 
     if ([string]::IsNullOrEmpty($downloadURL)) {
         throw "Failed to resolve download URL for $OEM $Model"
+    }
+
+    # The lowest Windows build this Surface pack installs on, for the generated scripts. The package
+    # keeps the name of the release it was built for, so a pack made for another one is logged here.
+    if ($OEM -eq 'Microsoft') {
+        $global:DATDriverPackMinimumBuild = Get-DATSurfacePackMinimumBuild -DownloadURL $downloadURL -SavedMinimumBuild $CatalogMinimumBuild
+        $surfacePackNote = Get-DATSurfacePackNote -MinimumWindowsBuild $global:DATDriverPackMinimumBuild -OS "$WindowsVersion $WindowsBuild"
+        if ($surfacePackNote) { Write-DATLogEntry -Value "[$OEM] $surfacePackNote" -Severity 1 }
     }
 
     # If no hash was captured from the OEM-specific catalog, try the DAT API catalog
@@ -16260,6 +18616,7 @@ function Invoke-DATGraphRequest {
         return $allResults
     }
     catch {
+        $graphError = $_
         $statusCode = $null
         $responseBody = $null
         if ($_.Exception.Response) {
@@ -16352,9 +18709,23 @@ function Invoke-DATGraphRequest {
             # messages keep the words the UI matches on to show its Intune status.
             throw "Microsoft Graph returned 401 Unauthorized for $Method $Uri after 3 retries, with a valid access token. The target resource is most likely still replicating -- this model can be retried."
         }
-        Write-DATLogEntry -Value "[Graph API] Request failed ($Method $Uri): $($_.Exception.Message)" -Severity 3
+        # Multiple Admin Approval: on a tenant whose access policy protects the resource, a refusal for
+        # want of a justification, and the 412 that accepts a change for approval, are expected
+        # answers, so they are logged as warnings. The refusal carries the guidance on what DAT can
+        # take through approval; the 412 carries its approval code, from the header if the body lacks it.
+        $approvalCode = Get-DATGraphApprovalCode -Message "$responseBody"
+        if (-not $approvalCode -and $statusCode -eq 412) {
+            $approvalCode = Get-DATWebResponseHeader -ErrorRecord $graphError -Name 'x-msft-approval-code'
+        }
+        $approvalRequired = (-not $approvalCode) -and (Test-DATGraphApprovalRequired -Message "$responseBody $($graphError.Exception.Message)")
+        $failSeverity = if ($approvalCode -or $approvalRequired) { 2 } else { 3 }
+        if ($approvalCode) {
+            Write-DATLogEntry -Value "[Graph API] $Method $Uri was submitted for Multiple Admin Approval (approval code $approvalCode)" -Severity 2
+        }
+
+        Write-DATLogEntry -Value "[Graph API] Request failed ($Method $Uri): $($graphError.Exception.Message)" -Severity $failSeverity
         if ($responseBody) {
-            Write-DATLogEntry -Value "[Graph API] Response body: $responseBody" -Severity 3
+            Write-DATLogEntry -Value "[Graph API] Response body: $responseBody" -Severity $failSeverity
         }
         if ($Body -and $Method -in @('POST', 'PATCH')) {
             $bodyJson = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 10 }
@@ -16385,8 +18756,13 @@ function Invoke-DATGraphRequest {
             $graphDetail = ($graphDetail -split ' - Operation ID')[0]
             $graphDetail = ($graphDetail -split ' - Activity ID')[0]
             $graphDetail = $graphDetail.Trim()
-            $prefix = if ($statusCode) { "Graph API $statusCode" } else { "Graph API request failed" }
-            throw "${prefix}: $graphDetail"
+        }
+        $prefix = if ($statusCode) { "Graph API $statusCode" } else { "Graph API request failed" }
+        if (-not [string]::IsNullOrWhiteSpace($graphDetail) -or $approvalCode -or $approvalRequired) {
+            $failMessage = if (-not [string]::IsNullOrWhiteSpace($graphDetail)) { "${prefix}: $graphDetail" } else { "${prefix}: $($graphError.Exception.Message)" }
+            if ($approvalCode -and $failMessage -notmatch [regex]::Escape($approvalCode)) { $failMessage += " (x-msft-approval-code: $approvalCode)" }
+            if ($approvalRequired) { $failMessage += " -- $(Get-DATGraphApprovalGuidance)" }
+            throw $failMessage
         }
         throw
     }
@@ -16589,6 +18965,8 @@ function Get-DATIntuneAppScriptMetadata {
         MatchOnModelName       = $false
         ReleaseDate            = ''
         MaintenanceWindowsJson = ''
+        PackageStamp           = ''
+        MinimumWindowsBuild    = ''
     }
 
     # Prefer the requirement script for header/baseboard parsing when present (it always exists
@@ -16600,6 +18978,10 @@ function Get-DATIntuneAppScriptMetadata {
     if ($headerSource -match '(?m)^\s*OS:\s*(.+?)\s*$')         { $meta.OS = $Matches[1].Trim() }
     if ($headerSource -match '(?m)^\s*Version:\s*(.+?)\s*$')    { $meta.Version = $Matches[1].Trim() }
     if ($headerSource -match '(?m)^\s*UpdateType:\s*(.+?)\s*$') { $meta.UpdateType = $Matches[1].Trim() }
+    # Build stamp of the install-loop guard (requirement script only)
+    if ($RequirementScript -match '(?m)^\s*PackageStamp:\s*(\d{14})\s*$') { $meta.PackageStamp = $Matches[1] }
+    # Surface driver packs: the minimum build both scripts check
+    if ($headerSource -match '(?m)^\s*MinimumWindowsBuild:\s*(\d{5})\s*$') { $meta.MinimumWindowsBuild = $Matches[1] }
 
     # Baseboard/SKU values: $expectedValues = @('0CC7','0CC8')
     if ($headerSource -match "\`$expectedValues\s*=\s*@\(([^)]*)\)") {
@@ -16681,12 +19063,16 @@ function Update-DATIntuneAppRuleScript {
         if ($ScriptType -eq 'Detection') {
             New-DATIntuneDetectionScript -OutputPath $tempScript -OEM $meta.OEM -Model $meta.Model `
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
-                -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
+                -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         } else {
+            # An app built before the install-loop guard has no stamp: its creation time stands in,
+            # so the regenerated rule stops this older app reinstalling over a newer package.
+            $reqStamp = if ($meta.PackageStamp) { $meta.PackageStamp } else { Get-DATPackageStamp -From $app.createdDateTime }
             New-DATIntuneRequirementScript -OutputPath $tempScript -OEM $meta.OEM -Model $meta.Model `
                 -Baseboards $meta.Baseboards -OS $meta.OS -Version $meta.Version `
                 -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson | Out-Null
+                -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp `
+                -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         }
         $newScriptB64 = ConvertTo-DATNoBomScriptBase64 -Path $tempScript
     } finally {
@@ -16954,13 +19340,15 @@ function Set-DATIntuneAppOSTarget {
     $tmpReq = Join-Path $env:TEMP ("DAT_Req_{0}.ps1" -f ([Guid]::NewGuid().ToString('N')))
     $tmpDet = Join-Path $env:TEMP ("DAT_Det_{0}.ps1" -f ([Guid]::NewGuid().ToString('N')))
     try {
+        $reqStamp = if ($meta.PackageStamp) { $meta.PackageStamp } else { Get-DATPackageStamp -From $app.createdDateTime }
         New-DATIntuneRequirementScript -OutputPath $tmpReq -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
             -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate `
-            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson | Out-Null
+            -MaintenanceWindowsJson $meta.MaintenanceWindowsJson -PackageStamp $reqStamp `
+            -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         New-DATIntuneDetectionScript -OutputPath $tmpDet -OEM $meta.OEM -Model $meta.Model `
             -Baseboards $meta.Baseboards -OS $NewOS -Version $meta.Version `
-            -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate | Out-Null
+            -UpdateType $meta.UpdateType -ReleaseDate $meta.ReleaseDate -MinimumWindowsBuild $meta.MinimumWindowsBuild | Out-Null
         $reqB64 = ConvertTo-DATNoBomScriptBase64 -Path $tmpReq
         $detB64 = ConvertTo-DATNoBomScriptBase64 -Path $tmpDet
     } finally {
@@ -17080,6 +19468,159 @@ function Remove-DATIntuneAppAssignmentTargets {
         }
     }
     return $removed
+}
+
+function Select-DATIncludedAssignmentTargetKeys {
+    <#
+    .SYNOPSIS
+        Keeps only the target keys that deploy an app (a group, All Devices, All Users) and drops
+        exclusion groups. Taking an exclusion off an older version would widen its audience, the
+        opposite of unassigning it.
+    #>
+    [CmdletBinding()]
+    param ([AllowEmptyCollection()][string[]]$TargetKeys)
+    return @($TargetKeys | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_ -notlike 'EXCLUDE:*' })
+}
+
+function Test-DATPackageAppName {
+    <#
+    .SYNOPSIS
+        True for the display name of a driver or BIOS Win32 app the tool creates
+        ("Drivers - ...", "Drivers Pilot - ...", "BIOS - ...", "BIOS Pilot - ...").
+    #>
+    [CmdletBinding()]
+    param ([AllowEmptyString()][string]$DisplayName)
+    if ([string]::IsNullOrEmpty($DisplayName)) { return $false }
+    return ($DisplayName -like 'Drivers - *' -or $DisplayName -like 'Drivers Pilot - *' -or
+            $DisplayName -like 'BIOS - *'    -or $DisplayName -like 'BIOS Pilot - *')
+}
+
+function Remove-DATSupersededIntuneAssignments {
+    <#
+    .SYNOPSIS
+        After a new driver or BIOS app is assigned, takes its audience off every other version of
+        the same package (same display name), so only the newest version is deployed to it.
+    .DESCRIPTION
+        Two versions of one package assigned to the same devices loop for ever: each install
+        rewrites the version marker, so the other version's detection fails and Intune installs it
+        again. Only the targets the new app is assigned to are removed from the older versions; an
+        assignment unique to an older version (a separate pilot group, say) is left as it is. The
+        older apps themselves are kept -- deleting them is left to package retention.
+    .OUTPUTS
+        Array of [pscustomobject]@{ AppId; DisplayName; Version; Removed } for each older version
+        that lost at least one assignment.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$AppId,
+        # The new app's display name. Read from Intune when not supplied.
+        [string]$DisplayName,
+        # Optional pre-fetched Win32 app list (Get-DATIntuneWin32Apps), to save a full query
+        [object[]]$IntuneApps
+    )
+
+    $results = [System.Collections.Generic.List[pscustomobject]]::new()
+
+    if ([string]::IsNullOrEmpty($DisplayName)) {
+        $DisplayName = [string](Get-DATIntuneAppById -AppId $AppId).displayName
+    }
+    if (-not (Test-DATPackageAppName -DisplayName $DisplayName)) { return $results.ToArray() }
+
+    $newKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $AppId))
+    if ($newKeys.Count -eq 0) {
+        Write-DATLogEntry -Value "[Intune] $DisplayName is not assigned -- no older version to unassign" -Severity 1
+        return $results.ToArray()
+    }
+
+    $allApps = if ($null -ne $IntuneApps -and @($IntuneApps).Count -gt 0) { $IntuneApps } else { @(Get-DATIntuneWin32Apps) }
+    $older = @($allApps | Where-Object { $_.displayName -eq $DisplayName -and "$($_.id)" -ne $AppId })
+    foreach ($app in $older) {
+        try {
+            $removed = Remove-DATIntuneAppAssignmentTargets -AppId $app.id -TargetKeys $newKeys
+            if ($removed -gt 0) {
+                Write-DATLogEntry -Value "[Intune] Unassigned older version $($app.displayName) v$($app.displayVersion) ($($app.id)) from the new version's target(s) -- removed $removed assignment(s), so the two versions cannot reinstall each other" -Severity 1
+                $results.Add([pscustomobject]@{ AppId = "$($app.id)"; DisplayName = $app.displayName; Version = $app.displayVersion; Removed = $removed })
+            }
+        } catch {
+            Write-DATLogEntry -Value "[Intune] Could not unassign older version $($app.displayName) v$($app.displayVersion) ($($app.id)): $($_.Exception.Message)" -Severity 2
+        }
+    }
+    return $results.ToArray()
+}
+
+function Find-DATSupersededIntuneAssignments {
+    <#
+    .SYNOPSIS
+        Finds older versions of driver and BIOS Win32 apps that are still assigned to the same
+        audience as the newest version of the same package -- the condition that makes devices
+        install the two versions in turn, for ever.
+    .DESCRIPTION
+        Apps are grouped by display name (one group per package: make, model, OS and
+        architecture), ordered newest first by creation time like package retention, and each
+        older version's assignments are compared with the newest version's. Packages built for a
+        different Windows build have a different name, so they are never compared.
+    .OUTPUTS
+        Array of [pscustomobject]@{ AppId; DisplayName; Version; NewestAppId; NewestVersion;
+        TargetKeys } -- TargetKeys being the targets the older version shares with the newest.
+    #>
+    [CmdletBinding()]
+    param (
+        # Optional pre-fetched Win32 app list (Get-DATIntuneWin32Apps)
+        [object[]]$IntuneApps,
+        # Optional progress callback, given one status line per package checked
+        [scriptblock]$OnProgress
+    )
+
+    $found = [System.Collections.Generic.List[pscustomobject]]::new()
+    $allApps = if ($null -ne $IntuneApps) { $IntuneApps } else { @(Get-DATIntuneWin32Apps) }
+    $packageApps = @($allApps | Where-Object { Test-DATPackageAppName -DisplayName ([string]$_.displayName) })
+
+    foreach ($grp in @($packageApps | Group-Object -Property displayName | Where-Object { $_.Count -gt 1 })) {
+        if ($OnProgress) { try { & $OnProgress "Checking $($grp.Name)" } catch { } }
+        $sorted = @($grp.Group | Sort-Object -Property `
+            @{ Expression = { ConvertTo-DATPackageDate $(if ($_.createdDateTime) { $_.createdDateTime } else { $_.lastModifiedDateTime }) }; Descending = $true }, `
+            @{ Expression = { Get-DATVersionSortKey $_.displayVersion }; Descending = $true })
+        $newest = $sorted[0]
+        $newestKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id))
+        if ($newestKeys.Count -eq 0) { continue }
+
+        foreach ($app in @($sorted | Select-Object -Skip 1)) {
+            $oldKeys = @(Get-DATIntuneAppAssignmentTargetKeys -AppId $app.id)
+            $shared = @($oldKeys | Where-Object { $newestKeys -contains $_ })
+            if ($shared.Count -gt 0) {
+                $found.Add([pscustomobject]@{
+                    AppId         = "$($app.id)"
+                    DisplayName   = $app.displayName
+                    Version       = $app.displayVersion
+                    NewestAppId   = "$($newest.id)"
+                    NewestVersion = $newest.displayVersion
+                    TargetKeys    = $shared
+                })
+            }
+        }
+    }
+    Write-DATLogEntry -Value "[Intune] Superseded assignment scan: $($found.Count) older version(s) still assigned alongside their newest version" -Severity 1
+    return $found.ToArray()
+}
+
+function Get-DATPackageStamp {
+    <#
+    .SYNOPSIS
+        Returns the build stamp of a package: its build time in UTC as yyyyMMddHHmmss, which
+        sorts in time order as plain text. The install script records it on the device and the
+        requirement rule compares against it, so an older package is not applicable once a newer
+        one for the same model is installed. Version strings cannot do this: they mix date-style
+        (ddMMyyyy) and OEM catalog formats that do not sort in time order.
+    #>
+    [CmdletBinding()]
+    param (
+        # Stamp this time instead of now (an existing app's creation time, for instance)
+        $From
+    )
+    $when = if ($null -ne $From -and "$From" -ne '') { ConvertTo-DATPackageDate $From } else { [datetime]::UtcNow }
+    if ($when -eq [datetime]::MinValue) { return '' }
+    if ($when.Kind -ne [System.DateTimeKind]::Utc) { $when = $when.ToUniversalTime() }
+    return $when.ToString('yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function ConvertTo-DATPackageDate {
@@ -17402,7 +19943,8 @@ function Invoke-DATPackageRetention {
             # indexes 1..RetainCount are the retained-older versions to unassign.
             if ($RetainCount -gt 0 -and $sorted.Count -gt 1) {
                 $newest = $sorted[0]
-                $newestTargetKeys = @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id)
+                # Exclusion groups are not deployments: removing one from an older version would widen it
+                $newestTargetKeys = @(Select-DATIncludedAssignmentTargetKeys -TargetKeys @(Get-DATIntuneAppAssignmentTargetKeys -AppId $newest.id))
                 if ($newestTargetKeys.Count -gt 0) {
                     $retainedOlder = @($sorted | Select-Object -Skip 1 -First $RetainCount)
                     foreach ($app in $retainedOlder) {
@@ -18319,8 +20861,8 @@ function Set-DATBuildToastOptions {
     <#
     .SYNOPSIS
         Sets the toast options every toast and install script generated for the rest of this build
-        uses: the notification theme, the install progress notification and the Autopilot
-        silent-install option. Called once per build
+        uses: the notification theme, the install progress notification, the Autopilot
+        silent-install option and the BIOS restart deadline. Called once per build
         (Start-DATModelProcessing, and the UI's custom driver pack build) so the options do not have
         to be threaded through each packaging function.
     #>
@@ -18329,13 +20871,36 @@ function Set-DATBuildToastOptions {
         [AllowEmptyString()][string]$ToastThemeJson = '',
         [bool]$ShowInstallProgress = $false,
         # Install silently during Autopilot provisioning (on by default, see docs/Autopilot.md)
-        [bool]$SilentDuringAutopilot = $true
+        [bool]$SilentDuringAutopilot = $true,
+        # Hours a staged BIOS update may wait for a restart before the device is restarted
+        # (0 = no deadline). See Register-DATRestartDeadline in Install-BIOS.ps1.
+        [ValidateRange(0, 168)][int]$RestartDeadlineHours = 24,
+        # The DAT maintenance window (Intune builds) that deadline restart must fall in
+        [AllowEmptyString()][string]$MaintenanceWindowsJson = ''
     )
     Set-DATToastThemeForBuild -ToastThemeJson $ToastThemeJson
     $script:DATShowInstallProgress = $ShowInstallProgress
     $script:DATSilentDuringAutopilot = $SilentDuringAutopilot
+    $script:DATRestartDeadlineHours = $RestartDeadlineHours
+    $script:DATBuildMaintenanceWindowsJson = [string]$MaintenanceWindowsJson
     Write-DATLogEntry -Value "[Toast] Install progress notification: $(if ($ShowInstallProgress) { 'On' } else { 'Off' })" -Severity 1
     Write-DATLogEntry -Value "[Toast] Install silently during Autopilot provisioning: $(if ($SilentDuringAutopilot) { 'On' } else { 'Off' })" -Severity 1
+    Write-DATLogEntry -Value "[Toast] BIOS restart deadline: $(if ($RestartDeadlineHours -gt 0) { "$RestartDeadlineHours hour(s)" } else { 'Off' })" -Severity 1
+}
+
+function Get-DATBuildRestartDeadline {
+    <#
+    .SYNOPSIS
+        The BIOS restart deadline for the current build: Hours (0 = none) and the DAT maintenance
+        window schedule the restart must fall in. 24 hours and no window when no build has set it,
+        matching the option's default.
+    #>
+    [CmdletBinding()]
+    param ()
+    [pscustomobject]@{
+        Hours                  = if ($null -eq $script:DATRestartDeadlineHours) { 24 } else { [int]$script:DATRestartDeadlineHours }
+        MaintenanceWindowsJson = [string]$script:DATBuildMaintenanceWindowsJson
+    }
 }
 
 function Get-DATBuildSilentDuringAutopilot {
@@ -18452,11 +21017,13 @@ function New-DATIntuneToastScript {
           Success - Driver update succeeded        (Close only -- Drivers only)
           SuccessRestart - Driver update succeeded but needs a restart (Close only -- Drivers only)
           Issues  - Update encountered errors      (Close only)
+          BIOSACPower - BIOS update needs AC power (Close; with -WaitSeconds at run time also
+                        Continue, enabled once the charger is connected -- see Get-DATACPowerFunctions)
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$OutputPath,
-        [ValidateSet('Drivers','BIOS','Success','SuccessRestart','BIOSSuccess','Issues','BIOSIssues','BIOSFinalNotice')][string]$UpdateType = 'Drivers',
+        [ValidateSet('Drivers','BIOS','Success','SuccessRestart','BIOSSuccess','Issues','BIOSIssues','BIOSACPower','BIOSFinalNotice')][string]$UpdateType = 'Drivers',
         [string]$BrandingPath = '',
         [string]$CustomBrandingImagePath = '',
         # Banner shown instead when the toast uses a dark palette (Get-DATToastDarkBannerScript)
@@ -18474,20 +21041,37 @@ function New-DATIntuneToastScript {
         [switch]$ShowBrandingBanner,
         # Toast colours (see Resolve-DATToastTheme). When not passed, the theme set for the current
         # build by Start-DATModelProcessing / Invoke-DATToastTestPackageCreation is used.
-        [AllowEmptyString()][string]$ToastThemeJson
+        [AllowEmptyString()][string]$ToastThemeJson,
+        # BIOS restart deadline in hours (0 = none). With DisableRestart, the default BIOS texts
+        # tell the user the device is restarted automatically after this long. When not passed,
+        # the current build's setting is used (Get-DATBuildRestartDeadline).
+        [ValidateRange(0, 168)][int]$RestartDeadlineHours = 24
     )
 
     # Determine layout type and per-type content
-    $isStatusType = $UpdateType -in @('Success', 'SuccessRestart', 'BIOSSuccess', 'Issues', 'BIOSIssues', 'BIOSFinalNotice')
+    $isStatusType = $UpdateType -in @('Success', 'SuccessRestart', 'BIOSSuccess', 'Issues', 'BIOSIssues', 'BIOSACPower', 'BIOSFinalNotice')
     $statusKind = 'Info'
+    # Connect-power notice only: the wording used while the install waits for the charger (empty
+    # when a custom body is set, which is then used in both modes)
+    $acWaitBody = ''
     if (-not $PSBoundParameters.ContainsKey('ToastThemeJson')) { $ToastThemeJson = [string]$script:DATToastThemeJson }
+    if (-not $PSBoundParameters.ContainsKey('RestartDeadlineHours')) { $RestartDeadlineHours = (Get-DATBuildRestartDeadline).Hours }
     $toastTheme = Resolve-DATToastTheme -ToastThemeJson $ToastThemeJson
+
+    # With automatic restart disabled, a staged BIOS update no longer waits for the user's restart
+    # indefinitely: the restart deadline restarts the device. The default texts say so. A saved
+    # custom text identical to the stock text from before the deadline existed counts as default.
+    $deadlineNote = if ($DisableRestart -and $RestartDeadlineHours -gt 0) { " If it has not been restarted within $RestartDeadlineHours hour(s), it will be restarted automatically, with a warning first." } else { '' }
+    $stockPromptNoRestart = 'Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart. DO NOT power off the device during the update process.'
+    $stockPrestagedNoRestart = 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.'
+    $stockFinalNotice = 'You have reached the maximum number of allowed deferrals. This BIOS update is now being pre-staged and will be applied on your next restart. Please save your work. Do NOT power off the device during the update process.'
+    if ($DisableRestart -and $CustomToastBody -in @($stockPromptNoRestart, $stockPrestagedNoRestart, $stockFinalNotice)) { $CustomToastBody = '' }
 
     switch ($UpdateType) {
         'BIOS' {
             $heading = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'BIOS Update Pending' }
             if ($DisableRestart) {
-                $body = if (-not [string]::IsNullOrEmpty($CustomToastBody)) { $CustomToastBody } else { 'Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart. DO NOT power off the device during the update process.' }
+                $body = if (-not [string]::IsNullOrEmpty($CustomToastBody)) { $CustomToastBody } else { "Your device has pending updates which are required for security / stability reasons. Your device will perform this update upon the next restart.$deadlineNote DO NOT power off the device during the update process." }
             } else {
                 $body = if (-not [string]::IsNullOrEmpty($CustomToastBody)) { $CustomToastBody } else { 'Your device has pending updates which are required for security / stability reasons. Pressing the Update button will trigger a restart of your device. DO NOT power off the device during the update process.' }
             }
@@ -18495,7 +21079,7 @@ function New-DATIntuneToastScript {
         'BIOSSuccess' {
             if ($DisableRestart) {
                 $heading    = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'BIOS Update Pending Restart' }
-                $body       = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { 'Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience. Do NOT power off the device during the update process.' }
+                $body       = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { "Your system has a pending BIOS update that will be applied upon your next restart. Please restart your device at your earliest convenience.$deadlineNote Do NOT power off the device during the update process." }
             } else {
                 $heading    = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'BIOS Firmware Prestaged' }
                 $body       = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { "Your system has a pending BIOS update and will be restarted in $RestartDelayMinutes minute(s), alternatively you can restart your device now or before this time to speed up the process. Please DO NOT power off the device during the update process." }
@@ -18530,11 +21114,26 @@ function New-DATIntuneToastScript {
             $statusIcon     = '&#xE7BA;'   # Warning (Segoe MDL2 Assets)
             $statusKind     = 'Warning'
         }
+        'BIOSACPower' {
+            # Connect-power notice. The install script runs it with -WaitSeconds before a Dell, HP or
+            # Lenovo flash and waits for the answer: Continue turns on once the charger is connected.
+            # Run without it (after a flash tool has refused to run on battery) it is a notice with
+            # Close only. Each mode has its own default wording; a saved text identical to either
+            # default counts as default, so a custom body is one the administrator wrote.
+            $acNoticeBody = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Please plug in your charger - the update will continue automatically the next time it runs.'
+            $acWaitDefault = 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Plug in your charger, then select Continue to install it now. If you close this message, the update will try again the next time it runs.'
+            if ($CustomToastBody -in @($acNoticeBody, $acWaitDefault)) { $CustomToastBody = '' }
+            $heading        = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'BIOS Update Paused - Connect Power' }
+            $body           = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { $acNoticeBody }
+            $acWaitBody     = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { '' } else { $acWaitDefault }
+            $statusIcon     = '&#xE83E;'   # BatteryCharging9 (Segoe MDL2 Assets)
+            $statusKind     = 'Warning'
+        }
         'BIOSFinalNotice' {
             # Final deferral notice -- shown (bypassing Focus Assist) when the maximum number
             # of user deferrals has been reached and the BIOS update is now being pre-staged.
             $heading        = if (-not [string]::IsNullOrEmpty($CustomToastTitle)) { $CustomToastTitle } else { 'Final Reminder - BIOS Update Pending' }
-            $body           = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { 'You have reached the maximum number of allowed deferrals. This BIOS update is now being pre-staged and will be applied on your next restart. Please save your work. Do NOT power off the device during the update process.' }
+            $body           = if (-not [string]::IsNullOrEmpty($CustomToastBody))  { $CustomToastBody  } else { "You have reached the maximum number of allowed deferrals. This BIOS update is now being pre-staged and will be applied on your next restart.$deadlineNote Please save your work. Do NOT power off the device during the update process." }
             $statusIcon     = '&#xE7BA;'   # Warning (Segoe MDL2 Assets)
             $statusKind     = 'Warning'
         }
@@ -18556,7 +21155,8 @@ function New-DATIntuneToastScript {
     # Resolve button text per update type
     if ($isStatusType) {
         $actionButtonText  = if (-not [string]::IsNullOrEmpty($CustomActionButton))  { $CustomActionButton }  else { 'Close' }
-        $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } else { 'Restart Now' }
+        # The connect-power notice's second button is Continue (the Toast_BIOSACPower DismissButton text)
+        $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } elseif ($UpdateType -eq 'BIOSACPower') { 'Continue' } else { 'Restart Now' }
     } else {
         $actionButtonText  = if (-not [string]::IsNullOrEmpty($CustomActionButton))  { $CustomActionButton }  else { 'Update Now' }
         $dismissButtonText = if (-not [string]::IsNullOrEmpty($CustomDismissButton)) { $CustomDismissButton } else { 'Remind Me Later' }
@@ -18566,6 +21166,16 @@ function New-DATIntuneToastScript {
     $moduleManifest = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'DriverAutomationToolCore.psd1') -ErrorAction SilentlyContinue
     $scriptVersion = if ($moduleManifest.ModuleVersion) { $moduleManifest.ModuleVersion } else { 'Unknown' }
     $buildTimestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+    # The connect-power notice takes -WaitSeconds from the install script (0 = notice with Close only).
+    # The update prompt takes -UserRequested when the user asked for the install in Software Center
+    # during a snooze: the prompt is then shown even under Focus Assist / Do Not Disturb.
+    $paramBlock = if ($UpdateType -eq 'BIOSACPower') {
+        "param ([int]`$WaitSeconds = 0)`n`n"
+    } elseif ($UpdateType -in @('Drivers', 'BIOS')) {
+        "param ([switch]`$UserRequested)`n`n"
+    } else { '' }
+    $acWaitBodyLiteral = $acWaitBody -replace "'", "''"
 
     $scriptContent = @"
 <#
@@ -18579,7 +21189,7 @@ function New-DATIntuneToastScript {
     to present update notifications. The result is written to a shared file that
     the SYSTEM-context install script monitors.
 #>
-
+$paramBlock
 # --- Toast Script Build Info ---
 `$DATToastVersion   = '$scriptVersion'
 `$DATToastBuildTime = '$buildTimestamp'
@@ -18753,6 +21363,10 @@ try {
         if ($DATToastAlarmMode -eq 'True' -and $DATToastType -in @('Drivers','BIOS','BIOSFinalNotice','BIOSSuccess')) {
             # Critical / alarm mode -- override the user's DND preference for forced-update scenarios
             Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) but alarm mode is enabled -- overriding DND and displaying toast" 'WARN'
+        } elseif ($UserRequested -and $focusState -ne 1 -and $DATToastType -in @('Drivers','BIOS')) {
+            # The user has just asked for this update in Software Center, so they are at the screen
+            # and expecting the prompt. A locked screen (state 1) still skips it: nobody would see it.
+            Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) but the user asked for this update in Software Center -- displaying the prompt" 'WARN'
         } else {
             Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) -- skipping toast to respect DND preference" 'WARN'
             Write-ToastDisplayState -State 'Suppressed' -Detail $suppressReason
@@ -18861,16 +21475,16 @@ $statusBannerRowDef$statusStripRowDef                <RowDefinition Height="Auto
             </Grid.RowDefinitions>
 $statusBannerMarkup$statusStripMarkup            <!-- Icon + text -->
             <StackPanel Grid.Row="$statusBodyRow" HorizontalAlignment="Center" Margin="24,28,24,16">
-                <Border Width="68" Height="68" CornerRadius="34" Background="`$tpStatusIconBackground"
+                <Border x:Name="bdStatusIcon" Width="68" Height="68" CornerRadius="34" Background="`$tpStatusIconBackground"
                         HorizontalAlignment="Center" Margin="0,0,0,16">
-                    <TextBlock Text="$statusIcon" FontFamily="Segoe MDL2 Assets" FontSize="34"
+                    <TextBlock x:Name="txtStatusIcon" Text="$statusIcon" FontFamily="Segoe MDL2 Assets" FontSize="34"
                                Foreground="`$tpStatusIcon"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
                 <TextBlock Text="$heading" FontSize="18" FontWeight="Bold"
                            Foreground="`$tpTextPrimary" HorizontalAlignment="Center"
                            TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="`$tpTextSecondary"
+                <TextBlock x:Name="txtStatusBody" TextWrapping="Wrap" FontSize="13" Foreground="`$tpTextSecondary"
                            HorizontalAlignment="Center" TextAlignment="Center"
                            LineHeight="20" Text="$bodyXamlSafe"/>
             </StackPanel>
@@ -18901,6 +21515,55 @@ $statusBannerMarkup$statusStripMarkup            <!-- Icon + text -->
     </Border>
 </Window>
 "@
+        if ($UpdateType -eq 'BIOSACPower') {
+            # Close, with Continue beside it. Continue stays hidden unless the install script is waiting
+            # for the charger (-WaitSeconds), and is then off until Windows reports AC power.
+            $continueTextXamlSafe = $dismissButtonText -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' -replace '"','&quot;'
+            $statusCloseButton = @"
+            <!-- Close / Continue Buttons -->
+            <StackPanel Grid.Row="$statusButtonRow" Orientation="Horizontal" HorizontalAlignment="Center" Margin="24,0,24,20">
+                <Button x:Name="btnClose" Content="$actionButtonText"
+                        Height="40" Width="160" FontSize="14" FontWeight="SemiBold"
+                        Foreground="`$tpSecondaryButtonText" Cursor="Hand" BorderThickness="0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" CornerRadius="8" Background="`$tpSecondaryButton" Padding="16,8"
+                                    BorderBrush="`$tpSecondaryButtonBorder" BorderThickness="1">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="`$tpSecondaryButtonHover"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+                <Button x:Name="btnContinue" Content="$continueTextXamlSafe" Visibility="Collapsed" IsEnabled="False"
+                        Height="40" Width="160" Margin="12,0,0,0" FontSize="14" FontWeight="SemiBold"
+                        Foreground="`$tpPrimaryButtonText" Cursor="Hand" BorderThickness="0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" CornerRadius="8" Background="`$tpPrimaryButton" Padding="16,8">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="`$tpPrimaryButtonHover"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
+"@
+        }
         $statusEventBlock = @'
 
 try {
@@ -18929,10 +21592,12 @@ try {
     })
 
     $window.FindName('btnClose').Add_Click({
+        # The connect-power notice reports this answer to the install script; other notices ignore it
+        $window.Tag = 'Close'
         Write-ToastDisplayState -State 'Closed' -Detail 'user clicked the close button'
         $window.Close()
     })
-
+__ACPOWER_WAIT_BLOCK__
     # Critical / alarm mode (e.g. final deferral notice) -- play an audible alert so the
     # user notices the toast even when Focus Assist / Do Not Disturb has been overridden.
     # The sound is opt-in via the Critical Notification "Play audible alarm sound" sub-toggle.
@@ -18959,11 +21624,111 @@ try {
     }
     Write-ToastLog "Stack trace: $($_.ScriptStackTrace)" 'ERROR'
     Write-ToastDisplayState -State 'Failed' -Detail "display error: $($_.Exception.Message)"
+__ACPOWER_FAILED_BLOCK__
     try { Stop-Transcript } catch {}
     exit 1
 }
 try { Stop-Transcript } catch {}
 '@
+        # Connect-power notice: the wait for the charger, and the answer the install script reads
+        # (Get-DATACPowerFunctions). Every other status toast gets neither.
+        $acPowerWaitBlock = ''
+        $acPowerFailedBlock = ''
+        if ($UpdateType -eq 'BIOSACPower') {
+            $acPowerWaitBlock = @'
+
+    # --- Connect-power wait ---
+    # Run by the install script with -WaitSeconds while it waits for the charger. Continue turns on
+    # when Windows reports AC power -- checked every second, the same reading the install script
+    # takes again before it flashes -- and the answer is written for the install script: Continue,
+    # Close, or Timeout when nothing is chosen in time. Without -WaitSeconds this is a notice with
+    # Close only and nothing is written.
+    $acWaitMode = $WaitSeconds -gt 0
+    if ($acWaitMode) {
+        $acResultPath = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt'
+        $acWaitBody = '__AC_WAIT_BODY__'
+        $btnContinue = $window.FindName('btnContinue')
+        $txtStatusIcon = $window.FindName('txtStatusIcon')
+        $bdStatusIcon = $window.FindName('bdStatusIcon')
+        $acBrushes = New-Object System.Windows.Media.BrushConverter
+        $acState = @{ OnAC = $false; Deadline = (Get-Date).AddSeconds($WaitSeconds) }
+        try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop } catch { Write-ToastLog "[ACPower] System.Windows.Forms not loaded: $($_.Exception.Message)" 'WARN' }
+        # Windows' AC line status; Win32_Battery (2 = on AC, 6-9 = charging) only when Windows reports it unknown
+        $testACPower = {
+            $line = 'Unknown'
+            try { $line = [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus } catch { }
+            if ($line -eq 'Online') { return $true }
+            if ($line -eq 'Offline') { return $false }
+            return [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -in @(2, 6, 7, 8, 9) })
+        }
+        $showACPowerState = {
+            param ([bool]$OnAC)
+            $acState.OnAC = $OnAC
+            $btnContinue.IsEnabled = $OnAC
+            if ($OnAC) {
+                $txtStatusIcon.Text = [string][char]0xE930   # CompletedSolid
+                $txtStatusIcon.Foreground = $acBrushes.ConvertFromString($tp['SuccessIcon'])
+                $bdStatusIcon.Background = $acBrushes.ConvertFromString($tp['SuccessIconBackground'])
+            } else {
+                $txtStatusIcon.Text = [string][char]0xE83E   # BatteryCharging9
+                $txtStatusIcon.Foreground = $acBrushes.ConvertFromString($tpStatusIcon)
+                $bdStatusIcon.Background = $acBrushes.ConvertFromString($tpStatusIconBackground)
+            }
+        }
+
+        $window.Tag = 'Pending'
+        $btnContinue.Visibility = 'Visible'
+        if (-not [string]::IsNullOrEmpty($acWaitBody)) { $window.FindName('txtStatusBody').Text = $acWaitBody }
+        & $showACPowerState -OnAC (& $testACPower)
+        Write-ToastLog "[ACPower] Waiting up to $WaitSeconds second(s) for AC power -- connected now: $($acState.OnAC)"
+
+        $btnContinue.Add_Click({
+            $window.Tag = 'Continue'
+            Write-ToastDisplayState -State 'Closed' -Detail 'user clicked Continue'
+            $window.Close()
+        })
+        # Written however the window closes, so the install script always gets an answer. 'Pending'
+        # means it closed without one (the process was ended), which the install script never takes
+        # as Continue.
+        $window.Add_Closing({
+            try { $acTimer.Stop() } catch { }
+            try {
+                $acResultDir = Split-Path $acResultPath -Parent
+                if (-not (Test-Path $acResultDir)) { New-Item -Path $acResultDir -ItemType Directory -Force | Out-Null }
+                "$($window.Tag)" | Out-File -FilePath $acResultPath -Encoding UTF8 -Force
+                Write-ToastLog "[ACPower] Answer written: $($window.Tag) -> $acResultPath"
+            } catch {
+                Write-ToastLog "[ACPower] Failed to write the answer: $($_.Exception.Message)" 'ERROR'
+            }
+        })
+        $acTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $acTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $acTimer.Add_Tick({
+            if ((Get-Date) -ge $acState.Deadline) {
+                Write-ToastLog "[ACPower] No answer within $WaitSeconds second(s) -- closing"
+                try { $acTimer.Stop() } catch { }
+                $window.Tag = 'Timeout'
+                $window.Close()
+                return
+            }
+            $onAC = & $testACPower
+            if ($onAC -ne $acState.OnAC) {
+                Write-ToastLog "[ACPower] AC power $(if ($onAC) { 'connected -- Continue enabled' } else { 'disconnected -- Continue disabled' })"
+                & $showACPowerState -OnAC $onAC
+            }
+        })
+        $acTimer.Start()
+    }
+'@
+            $acPowerWaitBlock = $acPowerWaitBlock.Replace('__AC_WAIT_BODY__', $acWaitBodyLiteral)
+            $acPowerFailedBlock = @'
+    # Connect-power wait: answer so the install script does not wait for nothing
+    if ($WaitSeconds -gt 0) {
+        try { 'Failed' | Out-File -FilePath (Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt') -Encoding UTF8 -Force } catch { }
+    }
+'@
+        }
+        $statusEventBlock = $statusEventBlock.Replace('__ACPOWER_WAIT_BLOCK__', $acPowerWaitBlock).Replace('__ACPOWER_FAILED_BLOCK__', $acPowerFailedBlock)
         # Inject the closing here-string terminator for the generated script's XAML block.
         # $statusCloseButton is an expandable here-string, so it cannot carry the terminator
         # itself; emit it here on its own line so the generated here-string is properly closed.
@@ -19421,7 +22186,9 @@ function Get-DATAutopilotProvisioningFunctions {
         be read. When the option is off it is a stub that reports "not provisioning".
 
         Test-DATSetupAccount is emitted either way: the Windows setup account (defaultuser0) is
-        never prompted, whatever the option, because it is not a real user.
+        never prompted, whatever the option, because it is not a real user. So is
+        Get-DATActiveUserShell (with Get-DATSessionConnectState), which the prompt, the status toasts
+        and the progress notification use to find the user at the screen (issue #977).
 
         The registry values are not a documented Microsoft interface. Phase 0 of docs/Autopilot.md
         validates them on real devices; the toast test package logs the same evidence as a probe.
@@ -19437,6 +22204,80 @@ function Test-DATSetupAccount {
     param ([string]$UserName)
     if ([string]::IsNullOrWhiteSpace($UserName)) { return $false }
     return ((($UserName -split '\\')[-1]) -match '^defaultuser\d+$')
+}
+
+function Get-DATSessionConnectState {
+    # The console session and the connection state of each session, from wtsapi32. States are
+    # WTS_CONNECTSTATE_CLASS values: 0 = active (someone is at it, locked or not), 4 = disconnected.
+    # Throws when the states cannot be read (for example Add-Type is blocked), so the caller can
+    # fall back.
+    param ([int[]]$SessionId)
+    if (-not ('DATWtsSession' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class DATWtsSession {
+    [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
+    public static int ConsoleSession() { uint id = WTSGetActiveConsoleSessionId(); return id == 0xFFFFFFFF ? -1 : (int)id; }
+    public static int ConnectState(int sessionId) {
+        IntPtr buffer; int bytes;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, 8, out buffer, out bytes)) { throw new System.ComponentModel.Win32Exception(); }
+        try { return Marshal.ReadInt32(buffer); } finally { WTSFreeMemory(buffer); }
+    }
+}
+"@
+    }
+    $states = @{}
+    foreach ($id in $SessionId) { $states[$id] = [DATWtsSession]::ConnectState($id) }
+    return [pscustomobject]@{ Console = [DATWtsSession]::ConsoleSession(); States = $states }
+}
+
+function Get-DATActiveUserShell {
+    # The signed-in user's shell (explorer.exe) in the session someone is actually using, so prompts
+    # and notices reach the person at the screen. Fast user switching and shared devices leave other
+    # users signed in on disconnected sessions, and the first shell found can be one of theirs: a
+    # prompt shown there is never seen. An active console session is preferred, then an active
+    # remote session. Returns $null when no shell is running, otherwise:
+    #   User      DOMAIN\user that owns the shell ('' when the owner cannot be read)
+    #   SessionId the shell's session
+    #   Active    $false when every session with a shell is disconnected: nobody is at the screen
+    #   Basis     how the session was chosen, for the log
+    $shells = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction SilentlyContinue)
+    if ($shells.Count -eq 0) { return $null }
+
+    $chosen = $shells[0]
+    $active = $true
+    $sessionIds = @($shells | ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
+    try {
+        $sessions = Get-DATSessionConnectState -SessionId $sessionIds
+        $activeShells = @($shells | Where-Object { $sessions.States[[int]$_.SessionId] -eq 0 })
+        if ($activeShells.Count -gt 0) {
+            $consoleShells = @($activeShells | Where-Object { [int]$_.SessionId -eq $sessions.Console })
+            if ($consoleShells.Count -gt 0) {
+                $chosen = $consoleShells[0]
+                $basis = "console session $($chosen.SessionId)"
+            } else {
+                $chosen = $activeShells[0]
+                $basis = "remote session $($chosen.SessionId)"
+            }
+        } else {
+            $active = $false
+            $basis = "signed-in session(s) $($sessionIds -join ', ') all disconnected"
+        }
+        if ($active -and $sessionIds.Count -gt 1) { $basis += " (the active one of $($sessionIds.Count) signed-in sessions)" }
+    } catch {
+        # The session states cannot be read: use the first shell found, as before
+        $basis = "session $($chosen.SessionId), the first signed-in session found (session states unreadable: $($_.Exception.Message))"
+    }
+
+    $user = ''
+    try {
+        $owner = Invoke-CimMethod -InputObject $chosen -MethodName GetOwner -ErrorAction Stop
+        if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) { $user = "$($owner.Domain)\$($owner.User)" }
+    } catch { }
+    return [pscustomobject]@{ User = $user; SessionId = [int]$chosen.SessionId; Active = $active; Basis = $basis }
 }
 '@
 
@@ -19569,6 +22410,175 @@ $setupAccount
 # on the user's desktop, so it publishes progress to a status file and Show-ProgressToast.ps1,
 # started in the user's session, renders it. See Get-DATInstallProgressFunctions.
 
+function Get-DATACPowerFunctions {
+    <#
+    .SYNOPSIS
+        The AC power functions embedded in a generated BIOS install script (and the BIOS toast test
+        script), between the "AC Power" markers: Get-DATACPowerState, Confirm-DATACPower and
+        Request-DATACPowerContinue.
+    .DESCRIPTION
+        Dell, HP and Lenovo flash tools refuse to run on battery, so the install checks first. On
+        battery, Request-DATACPowerContinue shows the connect-power notification with a Continue
+        button that turns on once the charger is connected, and waits up to WaitSeconds for the
+        user. Continue, with AC power confirmed again here, lets the flash go ahead; anything else
+        defers the update with exit 1618 as before. With notifications off for the package it is a
+        stub that asks nobody, so the update is deferred straight away.
+
+        None of these functions exits the script: the caller writes the deferral status and exits,
+        so the toast test script can run the same code.
+    #>
+    [CmdletBinding()]
+    param (
+        [switch]$PromptEnabled,
+        [ValidateRange(60, 1800)][int]$WaitSeconds = 600
+    )
+    $functions = @'
+
+# --- AC Power ---
+function Get-DATACPowerLineStatus {
+    # Windows' AC line status (GetSystemPowerStatus): Online, Offline or Unknown
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        return [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
+    } catch {
+        return 'Unknown'
+    }
+}
+
+function Get-DATACPowerState {
+    # Whether the device is on mains power. Windows' AC line status decides -- the reading behind the
+    # taskbar battery icon, which the connect-power notification also uses to turn Continue on.
+    # Win32_Battery's BatteryStatus is used only when Windows reports the line status as unknown:
+    # 2 = on AC, 6-9 = charging, which needs AC too. A device with no battery is treated as a desktop.
+    $state = [pscustomobject]@{ HasBattery = $false; OnAC = $true; Detail = 'no battery found' }
+    $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue)
+    if ($batteries.Count -eq 0) { return $state }
+    $state.HasBattery = $true
+    $line = Get-DATACPowerLineStatus
+    $state.OnAC = if ($line -eq 'Online') { $true } elseif ($line -eq 'Offline') { $false } else {
+        [bool]($batteries | Where-Object { $_.BatteryStatus -in @(2, 6, 7, 8, 9) })
+    }
+    $state.Detail = "AC line status: $line, BatteryStatus: $(@($batteries | ForEach-Object { $_.BatteryStatus }) -join ',')"
+    return $state
+}
+
+function Confirm-DATACPower {
+    # The AC power check before a flash tool that will not run on battery. Returns $true to flash (on
+    # mains power, no battery, or the check itself failed, as before) and $false to defer the update.
+    # On battery the user is asked to connect power first (Request-DATACPowerContinue).
+    param ([Parameter(Mandatory)][string]$Vendor)
+    try {
+        $acPower = Get-DATACPowerState
+    } catch {
+        Write-CMTraceLog "WARNING: Could not check AC power status -- $($_.Exception.Message). Proceeding with flash." -Severity 2
+        return $true
+    }
+    if (-not $acPower.HasBattery) {
+        Write-CMTraceLog "No battery detected -- assuming desktop, skipping AC power check"
+        return $true
+    }
+    if ($acPower.OnAC) {
+        Write-CMTraceLog "AC power confirmed ($($acPower.Detail))"
+        return $true
+    }
+    Write-CMTraceLog "AC power adapter not detected ($($acPower.Detail)). $Vendor BIOS updates require AC power." -Severity 2
+    $continue = $false
+    try {
+        $continue = Request-DATACPowerContinue -ToastScript (Join-Path $ScriptDir 'Show-StatusToast-BIOSACPower.ps1')
+    } catch {
+        Write-CMTraceLog "[ACPower] The connect-power prompt failed: $($_.Exception.Message)" -Severity 2
+    }
+    if ($continue) { return $true }
+    Write-CMTraceLog "AC power not connected -- the $Vendor BIOS update will retry on next Intune cycle." -Severity 2
+    return $false
+}
+'@
+    if ($PromptEnabled) {
+        $functions += @'
+
+function Request-DATACPowerContinue {
+    # Shows the connect-power notification with a Continue button and waits for the user's answer.
+    # The notification runs in the user's session and turns Continue on once Windows reports AC
+    # power; this script then reads the power state itself before going on. Returns $true only for
+    # Continue with AC power confirmed here. Anything else -- Close, no answer in time, not shown (no
+    # user, Focus Assist / Do Not Disturb, Autopilot), or closed without an answer -- returns $false.
+    param ([Parameter(Mandatory)][string]$ToastScript)
+    $waitSeconds = __WAIT_SECONDS__
+    $resultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ACPowerResult.txt'
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+
+    # The progress notification would sit over the prompt: it is closed, and shown again on Continue
+    $progressWasShown = ($null -ne $script:DATProgress) -and -not $script:DATProgress.Completed
+    Complete-DATInstallProgress -Outcome Failed
+
+    # The notification closes itself after $waitSeconds; the task limit is only a backstop
+    Show-DATStatusToast -ToastScript $ToastScript -ToastArguments "-WaitSeconds $waitSeconds" -TimeLimitMinutes ([int][math]::Ceiling($waitSeconds / 60) + 3)
+    if ($script:DATLastStatusToastOutcome -ne 'Shown') {
+        Write-CMTraceLog "[ACPower] Connect-power notification not shown ($($script:DATLastStatusToastOutcome))" -Severity 2
+        return $false
+    }
+    Write-CMTraceLog "[ACPower] Waiting up to $waitSeconds second(s) for the user to connect power and select Continue"
+
+    # Polled every 2 seconds, a minute past the notification's own timer. Every 10 seconds the
+    # notification's process is looked for, so one that ended without answering is not waited for.
+    $toastLeaf = Split-Path $ToastScript -Leaf
+    $answer = ''
+    $waited = 0
+    $maxPolls = [int](($waitSeconds + 60) / 2)
+    for ($poll = 1; $poll -le $maxPolls; $poll++) {
+        Start-Sleep -Seconds 2
+        $waited = $poll * 2
+        if (Test-Path -LiteralPath $resultFile) {
+            try { $answer = ([string](Get-Content -LiteralPath $resultFile -Raw -ErrorAction Stop)).Trim() } catch { }
+            if ($answer) { break }
+        }
+        if ($poll % 5 -eq 0) {
+            $toastRunning = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($toastLeaf) }).Count -gt 0
+            if (-not $toastRunning -and -not (Test-Path -LiteralPath $resultFile)) { $answer = 'Gone'; break }
+        }
+    }
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+
+    switch ($answer) {
+        'Continue' {
+            $acNow = Get-DATACPowerState
+            if ($acNow.OnAC) {
+                Write-CMTraceLog "[ACPower] The user connected power and selected Continue after ${waited}s -- AC power confirmed ($($acNow.Detail))"
+                if ($progressWasShown) {
+                    Stop-DATInstallProgress
+                    Start-DATInstallProgress -ToastScript (Join-Path $ScriptDir 'Show-ProgressToast.ps1')
+                    Set-DATInstallProgress -Step 3
+                }
+                return $true
+            }
+            Write-CMTraceLog "[ACPower] The user selected Continue, but AC power is not connected now ($($acNow.Detail))" -Severity 2
+        }
+        'Close'   { Write-CMTraceLog "[ACPower] The user closed the connect-power notification after ${waited}s" -Severity 2 }
+        'Timeout' { Write-CMTraceLog "[ACPower] No answer within $waitSeconds second(s) -- the notification closed itself" -Severity 2 }
+        'Gone'    { Write-CMTraceLog "[ACPower] The connect-power notification closed without an answer after ${waited}s" -Severity 2 }
+        default   { Write-CMTraceLog "[ACPower] No usable answer from the connect-power notification after ${waited}s$(if ($answer) { " ('$answer')" })" -Severity 2 }
+    }
+    return $false
+}
+'@
+        $functions = $functions.Replace('__WAIT_SECONDS__', [string]$WaitSeconds)
+    } else {
+        $functions += @'
+
+function Request-DATACPowerContinue {
+    # Notifications are off for this package: nobody is asked, and the update is deferred as before
+    param ([string]$ToastScript)
+    Write-CMTraceLog "[ACPower] Notifications are off for this package -- the user is not asked to connect power" -Severity 2
+    return $false
+}
+'@
+    }
+    # A here-string ends without its last line break, so the end marker starts its own line here:
+    # Get-DATToastTestScriptParts finds the block by markers at the start of a line
+    return ($functions + "`n# --- End AC Power ---`n")
+}
+
 function Get-DATInstallProgressFunctions {
     <#
     .SYNOPSIS
@@ -19626,16 +22636,16 @@ function Start-DATInstallProgress {
             Write-CMTraceLog "[Progress] Progress notification not staged in this package -- skipping it"
             return
         }
-        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+        $progressShell = Get-DATActiveUserShell
+        if (-not $progressShell) {
             Write-CMTraceLog "[Progress] No interactive user session -- no progress notification"
             return
         }
-        $progressUser = $null
-        try {
-            $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-            $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-            if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) { $progressUser = "$($owner.Domain)\$($owner.User)" }
-        } catch { }
+        if (-not $progressShell.Active) {
+            Write-CMTraceLog "[Progress] Nobody is at the screen ($($progressShell.Basis)) -- no progress notification"
+            return
+        }
+        $progressUser = $progressShell.User
         if ([string]::IsNullOrEmpty($progressUser)) { $progressUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName }
         if ([string]::IsNullOrEmpty($progressUser)) {
             Write-CMTraceLog "[Progress] Could not determine the signed-in user -- no progress notification" -Severity 2
@@ -19802,17 +22812,25 @@ function Stop-DATInstallProgress {
 function Get-DATProgressToastIconPath {
     <#
     .SYNOPSIS
-        The icon shown in the install progress notification: the custom Intune package icon when one
-        is set (Intune Package Options), otherwise the Driver Automation Tool logo. Empty when neither
-        exists, in which case the notification shows a glyph instead.
+        The icon shown in the install progress notification, first found of:
+          1. the company logo chosen for it (Toast Notifications > Custom Branding, ToastProgressLogoPath)
+          2. the custom Intune package icon (Intune Package Options, IntuneCustomIconPath)
+          3. the Driver Automation Tool logo
+        Empty when none exists, in which case the notification shows a glyph instead. A chosen file
+        that has gone missing is skipped, so the next one is used. Read from the registry at build
+        time, so UI, scheduled and test package builds on this machine all use the same image.
     #>
     [CmdletBinding()]
     param ()
-    $custom = $null
     if (-not [string]::IsNullOrEmpty($global:RegPath)) {
-        $custom = (Get-ItemProperty -Path $global:RegPath -Name 'IntuneCustomIconPath' -ErrorAction SilentlyContinue).IntuneCustomIconPath
+        $settings = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+        foreach ($name in @('ToastProgressLogoPath', 'IntuneCustomIconPath')) {
+            $custom = if ($null -ne $settings) { [string]$settings.$name } else { '' }
+            if ([string]::IsNullOrEmpty($custom)) { continue }
+            if (Test-Path -LiteralPath $custom) { return $custom }
+            Write-DATLogEntry -Value "[Toast] The progress notification image '$custom' ($name) was not found -- using the next one instead" -Severity 2
+        }
     }
-    if (-not [string]::IsNullOrEmpty($custom) -and (Test-Path -LiteralPath $custom)) { return [string]$custom }
     $brandingRoot = if ($global:ScriptDirectory) { Join-Path $global:ScriptDirectory 'Branding' } else { Join-Path $PSScriptRoot '..\..\Branding' }
     $logo = Join-Path $brandingRoot 'DATLogo.png'
     if (Test-Path -LiteralPath $logo) { return $logo }
@@ -19875,8 +22893,9 @@ function New-DATIntuneProgressToastScript {
         [string]$CustomToastSubtitle = '',
         [switch]$AlarmMode,
         [AllowEmptyString()][string]$ToastThemeJson,
-        # Icon for the notification's tile. When not passed: the custom Intune package icon, else
-        # the DAT logo (Get-DATProgressToastIconPath). Pass '' to show a glyph instead.
+        # Icon for the notification's tile. When not passed: the progress notification logo, else the
+        # custom Intune package icon, else the DAT logo (Get-DATProgressToastIconPath). Pass '' to
+        # show a glyph instead.
         [AllowEmptyString()][string]$IconPath
     )
     if (-not $PSBoundParameters.ContainsKey('ToastThemeJson')) { $ToastThemeJson = [string]$script:DATToastThemeJson }
@@ -19903,7 +22922,7 @@ function New-DATIntuneProgressToastScript {
 `$progressContext   = ('$($subtitle -replace "'", "''")' + ' ' + [char]0xB7 + ' $activity').ToUpperInvariant()
 `$progressGlyph     = [string][char]$glyph
 `$progressPowerNote = `$$($UpdateType -eq 'BIOS')
-# Tile icon (custom Intune package icon or the DAT logo), embedded so nothing is written to disk
+# Tile icon (the company logo, custom Intune package icon or DAT logo), embedded so nothing is written to disk
 `$progressIconBase64 = '$iconBase64'
 "@
 
@@ -20157,7 +23176,8 @@ function ConvertTo-DATConfigMgrLogPath {
 function New-DATConfigMgrReminderFunctions {
     <#
     .SYNOPSIS
-        Returns the Register-/Unregister-DATInstallReminder functions for a ConfigMgr install script.
+        Returns the Register-/Unregister-DATInstallReminder and Test-DATSoftwareCenterRequest
+        functions for a ConfigMgr install script.
     .DESCRIPTION
         "Remind Me Later" makes the install exit 1618, which ConfigMgr retries every 2 hours up to
         10 times. Runs that land inside the snooze exit 1618 again without prompting, so each
@@ -20258,9 +23278,48 @@ function Unregister-DATInstallReminder {
         Write-CMTraceLog "[Reminder] Removed the pending reminder task -- the install is going ahead"
     }
 }
+
+function Test-DATSoftwareCenterRequest {
+    # Inside a snooze: is this run most likely the user clicking Install or Retry in Software Center?
+    # A snoozed run exits 1618, which Software Center shows as a failure, so a user who asked for the
+    # update would otherwise see it fail with no prompt (issue #977). True only when both hold:
+    #   - Software Center (SCClient.exe) is open in the session of the user at the screen
+    #   - the Application has no deadline (deployed as Available): ConfigMgr re-runs a required
+    #     deployment on its own, and those runs must keep honouring the snooze
+    # Anything that cannot be checked answers no, which keeps the snooze.
+    try {
+        $shell = Get-DATActiveUserShell
+        if (-not $shell -or -not $shell.Active) {
+            Write-CMTraceLog "[Snooze] Nobody is at the screen -- keeping the snooze"
+            return $false
+        }
+        $scClient = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'SCClient.exe' AND SessionId = $($shell.SessionId)" -ErrorAction Stop)
+        if ($scClient.Count -eq 0) {
+            Write-CMTraceLog "[Snooze] Software Center is not open in the user's session -- keeping the snooze"
+            return $false
+        }
+        $app = Get-CimInstance -Namespace 'root\ccm\ClientSDK' -ClassName 'CCM_Application' -ErrorAction Stop |
+            Where-Object { $_.Name -eq '{{APP_NAME_LITERAL}}' } | Select-Object -First 1
+        if (-not $app) {
+            Write-CMTraceLog "[Snooze] Software Center is open, but '{{APP_NAME_LOG}}' is not visible to the client as a device deployment -- keeping the snooze"
+            return $false
+        }
+        if ($app.Deadline -and ([datetime]$app.Deadline).Year -ge 2000) {
+            Write-CMTraceLog "[Snooze] Software Center is open, but '{{APP_NAME_LOG}}' has a deadline ($($app.Deadline)) -- keeping the snooze"
+            return $false
+        }
+        Write-CMTraceLog "[Snooze] Software Center is open in the session of $($shell.User) and '{{APP_NAME_LOG}}' has no deadline -- treating this run as the user asking to install"
+        return $true
+    } catch {
+        Write-CMTraceLog "[Snooze] Could not tell whether the user asked for this install ($($_.Exception.Message)) -- keeping the snooze" -Severity 2
+        return $false
+    }
+}
 '@
     $functions = $functions.Replace('{{TASK_NAME}}', $taskName)
     $functions = $functions.Replace('{{ENCODED}}', $encoded)
+    # Lands in a single-quoted literal: double any single quote
+    $functions = $functions.Replace('{{APP_NAME_LITERAL}}', $ApplicationName.Replace("'", "''"))
     # Log text only, inside a double-quoted string: keep it to characters that cannot expand.
     $functions = $functions.Replace('{{APP_NAME_LOG}}', ($ApplicationName -replace '[^\w\s\.\-\(\)\[\]]', '_'))
     return $functions
@@ -20308,11 +23367,24 @@ function New-DATIntuneInstallScript {
         [bool]$SilentDuringAutopilot = $true,
         # Dell BIOS packages only: Preserve adds /keeplogo and Restore adds /DellLogo to the flash
         # command (issue #990). Ignored for drivers and for every other manufacturer.
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # BIOS packages only: hours a staged update may wait for a restart before the device is
+        # restarted, inside a maintenance window (0 = no deadline). When not passed, the setting
+        # for the current build is used (Get-DATBuildRestartDeadline).
+        [ValidateRange(0, 168)][int]$RestartDeadlineHours = 24,
+        # The DAT maintenance window schedule (JSON) that deadline restart must fall in. When not
+        # passed, the current build's schedule is used.
+        [AllowEmptyString()][string]$MaintenanceWindowsJson = '',
+        # Build stamp (Get-DATPackageStamp) the install records on the device for the requirement
+        # rule's install-loop guard. Empty records none.
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
     if (-not $PSBoundParameters.ContainsKey('ShowInstallProgress')) { $ShowInstallProgress = [bool]$script:DATShowInstallProgress }
     $progressEnabled = $ShowInstallProgress -and -not $DisableToast
     if (-not $PSBoundParameters.ContainsKey('SilentDuringAutopilot')) { $SilentDuringAutopilot = Get-DATBuildSilentDuringAutopilot }
+    $buildDeadline = Get-DATBuildRestartDeadline
+    if (-not $PSBoundParameters.ContainsKey('RestartDeadlineHours')) { $RestartDeadlineHours = $buildDeadline.Hours }
+    if (-not $PSBoundParameters.ContainsKey('MaintenanceWindowsJson')) { $MaintenanceWindowsJson = $buildDeadline.MaintenanceWindowsJson }
 
     # The template becomes a SYSTEM-privileged script on every targeted device, and nothing
     # downstream verifies it, so refuse before reading it if it sits somewhere a non-administrator
@@ -20381,11 +23453,15 @@ function New-DATIntuneInstallScript {
         Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount'   -Force -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil'     -Force -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralVersion' -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince'     -Force -ErrorAction SilentlyContinue
     }
 
     # An active snooze is honoured before the maximum-deferral check, so a device whose count is at
     # the limit still waits out the reminder interval it was given instead of being forced the moment
     # the next trigger arrives. An expired or invalid snooze is cleared and falls through to the check.
+    # ConfigMgr only: when the user has most likely asked for the install in Software Center, the
+    # prompt is shown again instead ($repromptDuringSnooze, see Test-DATSoftwareCenterRequest).
+    $repromptDuringSnooze = $false
     $snoozeUntil = (Get-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -ErrorAction SilentlyContinue).SnoozeUntil
     if ($snoozeUntil) {
         try {
@@ -20397,15 +23473,20 @@ function New-DATIntuneInstallScript {
                 Write-CMTraceLog "Snooze until $snoozeUntil is further ahead than the {{SNOOZE_HOURS}} hour reminder interval allows (the clock has changed since it was set) -- clearing it and continuing" -Severity 2
                 Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Force -ErrorAction SilentlyContinue
             } elseif ((Get-Date) -lt $snoozeTime) {
-                Write-CMTraceLog "Snooze active until $snoozeUntil -- exiting with 1618 (another installation is pending)"
+{{SNOOZE_USER_REQUEST}}
+                if ($repromptDuringSnooze) {
+                    Write-CMTraceLog "[ToastGate] Snooze active until $snoozeUntil, but the user asked for the install -- showing the prompt again"
+                } else {
+                    Write-CMTraceLog "Snooze active until $snoozeUntil -- exiting with 1618 (another installation is pending)"
 {{REMINDER_ON_SNOOZED}}
-                # Record the deferral reason so custom reporting can see WHY the device is
-                # still pending. Cleared automatically on the next successful/current run.
-                Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "User deferred BIOS update -- snoozed until $snoozeUntil"
-                # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- a built-in Intune Win32 return
-                # code mapped to 'retry', so the deferred install is re-attempted later
-                # instead of being recorded as a successful (completed) install.
-                exit 1618
+                    # Record the deferral reason so custom reporting can see WHY the device is
+                    # still pending. Cleared automatically on the next successful/current run.
+                    Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "{{UPDATE_TYPE}} update deferred -- snoozed until $snoozeUntil"
+                    # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- a built-in Intune Win32 return
+                    # code mapped to 'retry', so the deferred install is re-attempted later
+                    # instead of being recorded as a successful (completed) install.
+                    exit 1618
+                }
             } else {
                 Write-CMTraceLog "Snooze expired ($snoozeUntil) -- continuing with installation"
                 Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Force -ErrorAction SilentlyContinue
@@ -20425,6 +23506,7 @@ function New-DATIntuneInstallScript {
             Write-CMTraceLog "Maximum deferrals ($maxDeferrals) reached -- forcing update and resetting deferral counter"
             Remove-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -Force -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil'   -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince'   -Force -ErrorAction SilentlyContinue
             $forceInstall = $true
         }
     }
@@ -20448,10 +23530,19 @@ function New-DATIntuneInstallScript {
             Write-CMTraceLog "[ToastGate] Failed to display final deferral notice: $($_.Exception.Message) -- proceeding" -Severity 2
         }
     } else {
-        # Detect if an interactive user is signed in
-        $explorerProc = Get-Process -Name explorer -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($explorerProc) {
-            Write-CMTraceLog "Interactive user detected -- showing toast notification"
+        # Find the user at the screen. With fast user switching or a shared device, other users stay
+        # signed in on disconnected sessions; a prompt sent to one of those is never seen.
+        $userShell = Get-DATActiveUserShell
+        if ($userShell) {
+            if ($userShell.Active) {
+                Write-CMTraceLog "Interactive user detected ($($userShell.Basis)) -- showing toast notification"
+            } else {
+                Write-CMTraceLog "[ToastGate] A user is signed in but nobody is at the screen ($($userShell.Basis)) -- the prompt cannot be seen now" -Severity 2
+            }
+            $toastResultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastResult.txt'
+            if (Test-Path $toastResultFile) { Remove-Item $toastResultFile -Force }
+            $toastDisplayStateFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastDisplayState.txt'
+            Remove-Item $toastDisplayStateFile -Force -ErrorAction SilentlyContinue
 
             # Copy toast script to persistent location -- IMECache can be purged at any time
             $toastPersistDir = Join-Path $env:ProgramData 'DriverAutomationTool'
@@ -20463,35 +23554,21 @@ function New-DATIntuneInstallScript {
                 $toastScriptPath = Join-Path $toastPersistDir "Show-ToastNotification.ps1"
                 Copy-Item -Path $toastScriptSource -Destination $toastScriptPath -Force
                 Write-CMTraceLog "Copied toast script to persistent path: $toastScriptPath"
-                $toastResultFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastResult.txt'
-                if (Test-Path $toastResultFile) { Remove-Item $toastResultFile -Force }
-                $toastDisplayStateFile = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_ToastDisplayState.txt'
-                Remove-Item $toastDisplayStateFile -Force -ErrorAction SilentlyContinue
 
-                # Get the logged-on user -- query explorer.exe process owner (reliable under SYSTEM)
-                $loggedOnUser = $null
-                try {
-                    $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-                    if ($explorerWmi) {
-                        $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-                        if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) {
-                            $loggedOnUser = "$($owner.Domain)\$($owner.User)"
-                        }
-                    }
-                } catch {
-                    Write-CMTraceLog "Explorer process owner query failed: $($_.Exception.Message)" -Severity 2
-                }
-                # Fallback to Win32_ComputerSystem if process owner query failed
-                if ([string]::IsNullOrEmpty($loggedOnUser)) {
+                # The owner of the shell in the session the user is at (Get-DATActiveUserShell)
+                $loggedOnUser = $userShell.User
+                if ($userShell.Active -and [string]::IsNullOrEmpty($loggedOnUser)) {
+                    # Fallback to Win32_ComputerSystem if the process owner could not be read
+                    Write-CMTraceLog "Could not read the shell owner in $($userShell.Basis) -- falling back to the console user" -Severity 2
                     $loggedOnUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
                 }
-                if ([string]::IsNullOrEmpty($loggedOnUser)) {
+                if ($userShell.Active -and [string]::IsNullOrEmpty($loggedOnUser)) {
                     Write-CMTraceLog "Could not determine logged-on user -- proceeding silently" -Severity 2
                 } elseif (Test-DATSetupAccount -UserName $loggedOnUser) {
                     # Nobody can answer a prompt shown to the Windows setup account
                     Write-CMTraceLog "[ToastGate] The shell belongs to the Windows setup account ($loggedOnUser), not a user -- proceeding silently"
                 } else {
-                    Write-CMTraceLog "Running toast notification as $loggedOnUser"
+                    if ($userShell.Active) { Write-CMTraceLog "Running toast notification as $loggedOnUser" }
 
                     # Create a scheduled task to run the toast UI in the user's interactive session.
                     #
@@ -20506,27 +23583,32 @@ function New-DATIntuneInstallScript {
                     # timer comfortably ahead so the toast always reports its own outcome.
                     $taskName = 'User Toast Notification'
                     $taskFolder = '\Driver Automation Tool'
-                    $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-                        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$toastScriptPath`""
-                    $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
-                    $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-                        -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
-
-                    Write-CMTraceLog "[ToastGate] Registering scheduled task '$taskFolder\$taskName' -- Execute: $ps64"
-                    Write-CMTraceLog "[ToastGate] Toast script: $toastScriptPath"
-                    Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
                     $toastLaunched = $false
                     $launchFailure  = $null
-                    try {
-                        Register-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -Action $taskAction -Principal $taskPrincipal `
-                            -Settings $taskSettings -Force -ErrorAction Stop | Out-Null
-                        Start-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -ErrorAction Stop
-                        $toastLaunched = $true
-                        $taskState = (Get-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -ErrorAction SilentlyContinue).State
-                        Write-CMTraceLog "[ToastGate] Scheduled task started successfully -- state: $taskState"
-                    } catch {
-                        $launchFailure = $_.Exception.Message
-                        Write-CMTraceLog "[ToastGate] Failed to register/start toast task: $launchFailure" -Severity 3
+                    if ($userShell.Active) {
+                        # -UserRequested: the user asked for this install in Software Center, so the
+                        # prompt is shown even under Do Not Disturb (not on a locked screen)
+                        $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$toastScriptPath`""
+                        if ($repromptDuringSnooze) { $taskArgument += ' -UserRequested' }
+                        $taskAction = New-ScheduledTaskAction -Execute $ps64 -Argument $taskArgument
+                        $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
+                        $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
+
+                        Write-CMTraceLog "[ToastGate] Registering scheduled task '$taskFolder\$taskName' -- Execute: $ps64"
+                        Write-CMTraceLog "[ToastGate] Toast script: $toastScriptPath"
+                        Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+                        try {
+                            Register-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -Action $taskAction -Principal $taskPrincipal `
+                                -Settings $taskSettings -Force -ErrorAction Stop | Out-Null
+                            Start-ScheduledTask -TaskPath $taskFolder -TaskName $taskName -ErrorAction Stop
+                            $toastLaunched = $true
+                            $taskState = (Get-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -ErrorAction SilentlyContinue).State
+                            Write-CMTraceLog "[ToastGate] Scheduled task started successfully -- state: $taskState"
+                        } catch {
+                            $launchFailure = $_.Exception.Message
+                            Write-CMTraceLog "[ToastGate] Failed to register/start toast task: $launchFailure" -Severity 3
+                        }
                     }
 
                     # Wait for the user to respond.
@@ -20540,10 +23622,16 @@ function New-DATIntuneInstallScript {
                     $taskExitedEarly = $false
                     $toastPid = $null
                     $noResponseReason = $null
+                    # The state the prompt reported (Shown, Suppressed, Failed); 'Shown' means it was on screen
+                    $promptDisplayStateName = ''
 
                     if (-not $toastLaunched) {
                         # Nothing is going to write a result file -- don't burn 330s waiting for one.
-                        $noResponseReason = "the toast task could not be started ($launchFailure)"
+                        $noResponseReason = if ($userShell.Active) {
+                            "the toast task could not be started ($launchFailure)"
+                        } else {
+                            "nobody is at the screen ($($userShell.Basis))"
+                        }
                         Write-CMTraceLog "[ToastGate] Skipping response wait -- $noResponseReason" -Severity 2
                     } else {
                         # Discover the toast process PID spawned by the scheduled task.
@@ -20606,6 +23694,7 @@ function New-DATIntuneInstallScript {
                             if (Test-Path $toastDisplayStateFile) {
                                 $dsParts = ((Get-Content -Path $toastDisplayStateFile -TotalCount 1 -ErrorAction Stop) -join '').Trim() -split '\|', 4
                                 if ($dsParts.Count -ge 3) {
+                                    $promptDisplayStateName = $dsParts[2]
                                     $promptDisplayState = if ($dsParts.Count -ge 4 -and $dsParts[3]) { "$($dsParts[2]) -- $($dsParts[3])" } else { $dsParts[2] }
                                 }
                             }
@@ -20615,9 +23704,10 @@ function New-DATIntuneInstallScript {
                         Write-CMTraceLog "[ToastGate] Prompt display state: $promptDisplayState"
                     }
 
-                    # Read toast debug log if available for diagnostics
+                    # Read toast debug log if available for diagnostics (only when a toast ran this
+                    # time -- otherwise its tail is an earlier run's and would mislead)
                     $toastDebugLog = Join-Path $env:ProgramData 'DriverAutomationTool\DAT_Toast.log'
-                    if (Test-Path $toastDebugLog) {
+                    if ($toastLaunched -and (Test-Path $toastDebugLog)) {
                         $toastDebugContent = Get-Content $toastDebugLog -Tail 20 -ErrorAction SilentlyContinue
                         if ($toastDebugContent) {
                             Write-CMTraceLog "[ToastDebug] Last entries from toast script log (exited early: $taskExitedEarly, waited: ${waited}s):"
@@ -20709,15 +23799,73 @@ function New-DATIntuneInstallScript {
                         }
                     }
 
+                    # Did the user see the prompt? An answer means yes; otherwise only the prompt's own
+                    # 'Shown' report (written once it is on screen) does. A Timeout can come from a
+                    # prompt that never rendered, so it does not count on its own.
+                    $promptSeen = $userConsented -or $userDeferred -or ($promptDisplayStateName -eq 'Shown')
+
                     if ($userConsented) {
                         Write-CMTraceLog "[ToastGate] Consent given -- proceeding with installation"
                     } elseif (-not $userDeferred -and '{{TOAST_TIMEOUT_ACTION}}' -ne 'RemindMeLater') {
                         # Admin configured InstallNow for unanswered prompts. An explicit
                         # Remind Me Later is still honoured -- it never reaches this branch.
                         Write-CMTraceLog "[ToastGate] No response after ${waited}s ($noResponseReason) -- proceeding with installation (timeout action: InstallNow)" -Severity 2
+                    } elseif ($repromptDuringSnooze -and -not $userDeferred) {
+                        # The prompt was shown again because the user asked in Software Center, but no
+                        # answer came. The snooze the user chose earlier stands and nothing is counted.
+                        Write-CMTraceLog "[ToastGate] No answer to the prompt the user asked for ($noResponseReason) -- the snooze until $snoozeUntil stands, no deferral counted" -Severity 2
+{{REMINDER_ON_SNOOZED}}
+                        Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage "{{UPDATE_TYPE}} update deferred -- snoozed until $snoozeUntil"
+                        exit 1618
+                    } elseif (-not $promptSeen) {
+                        # The prompt never reached the screen: Focus Assist / Do Not Disturb, a locked
+                        # or disconnected session, or a toast that could not start or render. That is
+                        # not the user's choice, so it is not counted as a deferral, and the prompt is
+                        # tried again in an hour instead of after the full reminder interval. So that a
+                        # user who can never be shown the prompt is still updated, an unbroken run of
+                        # unseen prompts counts as one deferral for every {{SNOOZE_HOURS}} hour(s) it
+                        # lasts -- the pace of a user choosing Remind Me Later each time.
+                        $now = Get-Date
+                        $unseenSince = $null
+                        $rawUnseenSince = (Get-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -ErrorAction SilentlyContinue).UnseenSince
+                        if ($rawUnseenSince) { try { $unseenSince = [datetime]::Parse($rawUnseenSince) } catch { $unseenSince = $null } }
+                        # Missing, unreadable, or in the future (the clock moved back): the run starts now
+                        if (-not $unseenSince -or $unseenSince -gt $now) {
+                            $unseenSince = $now
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Value $now.ToString('o') -Force -ErrorAction SilentlyContinue
+                        }
+                        $unseenHours = [math]::Round(($now - $unseenSince).TotalHours, 1)
+                        if ($maxDeferrals -gt 0 -and $unseenHours -ge {{SNOOZE_HOURS}}) {
+                            $rawCount  = (Get-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -ErrorAction SilentlyContinue).DeferralCount
+                            [int]$prev = if ($null -ne $rawCount) { $rawCount } else { 0 }
+                            try {
+                                Set-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -Value ($prev + 1) -Type DWord -Force -ErrorAction Stop
+                                Write-CMTraceLog "[ToastGate] The prompt has gone unseen for $unseenHours hour(s) -- counting one deferral: $($prev + 1) / $maxDeferrals"
+                            } catch {
+                                Write-CMTraceLog "[ToastGate] Failed to record deferral count under '$snoozeRegPath': $($_.Exception.Message)" -Severity 3
+                            }
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Value $now.ToString('o') -Force -ErrorAction SilentlyContinue
+                        } else {
+                            Write-CMTraceLog "[ToastGate] Not counted as a deferral: the prompt was not seen (unseen for $unseenHours of {{SNOOZE_HOURS}} hour(s) before one is counted)"
+                        }
+                        $snoozeExpiry = $now.AddHours(1).ToString('o')
+                        try {
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'SnoozeUntil' -Value $snoozeExpiry -Force -ErrorAction Stop
+                            Set-ItemProperty -Path $snoozeRegPath -Name 'DeferralVersion' -Value '{{PACKAGE_VERSION}}' -Force -ErrorAction Stop
+                        } catch {
+                            Write-CMTraceLog "[ToastGate] Failed to record snooze expiry under '$snoozeRegPath': $($_.Exception.Message)" -Severity 3
+                        }
+                        $deferReason = "Prompt not seen ($noResponseReason) -- trying again after $snoozeExpiry"
+                        Write-CMTraceLog "[ToastGate] $deferReason" -Severity 2
+                        Set-DATInstallStatus -RegPath $VersionRegPath -Result 'RetryScheduled' -Phase 'UserDeferral' -ScriptExitCode 1618 -ErrorMessage $deferReason
+{{REMINDER_ON_DEFER}}
+                        # 1618 = ERROR_INSTALL_ALREADY_RUNNING -- retried later, never recorded as installed
+                        exit 1618
                     } else {
-                        # Deferral: count it, snooze for the reminder interval, and tell Intune /
-                        # ConfigMgr to retry later.
+                        # Deferral: the user chose Remind Me Later, or saw the prompt and let it close.
+                        # Count it, snooze for the reminder interval, and tell Intune / ConfigMgr to
+                        # retry later. A seen prompt ends any run of unseen ones.
+                        Remove-ItemProperty -Path $snoozeRegPath -Name 'UnseenSince' -Force -ErrorAction SilentlyContinue
                         if ($maxDeferrals -gt 0) {
                             $rawCount  = (Get-ItemProperty -Path $snoozeRegPath -Name 'DeferralCount' -ErrorAction SilentlyContinue).DeferralCount
                             [int]$prev = if ($null -ne $rawCount) { $rawCount } else { 0 }
@@ -20770,14 +23918,20 @@ function New-DATIntuneInstallScript {
         # ConfigMgr reminder: a deferral schedules a one-off task that asks the ConfigMgr client
         # to run this Application again when the snooze ends (see Register-DATInstallReminder).
         $reminderOnDefer = ''; $reminderOnSnoozed = ''; $reminderOnProceed = ''
+        # ConfigMgr: an install run inside a snooze while the user has Software Center open, on an
+        # Application with no deadline, shows the prompt again instead of failing with 1618 (#977).
+        # Needs the Application name, so it comes with the reminder.
+        $snoozeUserRequest = ''
         if ($reminderEnabled) {
             $reminderOnDefer   = '                        Register-DATInstallReminder -At ([datetime]::Parse($snoozeExpiry))'
-            $reminderOnSnoozed = '                Register-DATInstallReminder -At $snoozeTime'
+            $reminderOnSnoozed = '                    Register-DATInstallReminder -At $snoozeTime'
             $reminderOnProceed = '    Unregister-DATInstallReminder'
+            $snoozeUserRequest = '                try { $repromptDuringSnooze = [bool](Test-DATSoftwareCenterRequest) } catch { $repromptDuringSnooze = $false }'
         }
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_DEFER}}', $reminderOnDefer)
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_SNOOZED}}', $reminderOnSnoozed)
         $toastBlock = $toastBlock.Replace('{{REMINDER_ON_PROCEED}}', $reminderOnProceed)
+        $toastBlock = $toastBlock.Replace('{{SNOOZE_USER_REQUEST}}', $snoozeUserRequest)
     }
 
     # Build status toast blocks (Success on completion, Issues on error)
@@ -20789,7 +23943,9 @@ function New-DATIntuneInstallScript {
         $statusToastFunction = @'
 
 function Show-DATStatusToast {
-    param ([string]$ToastScript)
+    # ToastArguments are passed to the toast script (the connect-power notice takes -WaitSeconds);
+    # TimeLimitMinutes is the task's last-resort stop, so it must outlast a toast that waits.
+    param ([string]$ToastScript, [string]$ToastArguments = '', [ValidateRange(1, 60)][int]$TimeLimitMinutes = 2)
     # The outcome is published in $script:DATLastStatusToastOutcome rather than returned, so a
     # bare call in the template does not leak a value onto the script's output stream. Callers
     # (the BIOS restart path) use it to state in the log whether the user was actually told.
@@ -20803,10 +23959,15 @@ function Show-DATStatusToast {
     $ps64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $is64 = [Environment]::Is64BitProcess
     Write-CMTraceLog "[StatusToast] PowerShell architecture: $(if ($is64) { '64-bit' } else { '32-bit (WOW64)' }) -- scheduled task host: $ps64"
-    $explorerProc = Get-Process -Name explorer -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $explorerProc) {
+    $statusShell = Get-DATActiveUserShell
+    if (-not $statusShell) {
         Write-CMTraceLog "No interactive user session -- skipping status toast"
         $script:DATLastStatusToastOutcome = 'NotShown: no interactive user session'
+        return
+    }
+    if (-not $statusShell.Active) {
+        Write-CMTraceLog "[StatusToast] Nobody is at the screen ($($statusShell.Basis)) -- skipping status toast"
+        $script:DATLastStatusToastOutcome = 'NotShown: nobody at the screen (every signed-in session is disconnected)'
         return
     }
     if (-not (Test-Path $ToastScript)) {
@@ -20821,20 +23982,10 @@ function Show-DATStatusToast {
     Copy-Item -Path $ToastScript -Destination $persistedScript -Force
     Write-CMTraceLog "[StatusToast] Copied toast script to persistent path: $persistedScript"
     $ToastScript = $persistedScript
-    # Get the logged-on user -- query explorer.exe process owner (reliable under SYSTEM)
-    $loggedOnUser = $null
-    try {
-        $explorerWmi = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" -ErrorAction Stop | Select-Object -First 1
-        if ($explorerWmi) {
-            $owner = Invoke-CimMethod -InputObject $explorerWmi -MethodName GetOwner -ErrorAction Stop
-            if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty($owner.User)) {
-                $loggedOnUser = "$($owner.Domain)\$($owner.User)"
-            }
-        }
-    } catch {
-        Write-CMTraceLog "Explorer process owner query failed: $($_.Exception.Message)" -Severity 2
-    }
+    # The owner of the shell in the session the user is at (Get-DATActiveUserShell)
+    $loggedOnUser = $statusShell.User
     if ([string]::IsNullOrEmpty($loggedOnUser)) {
+        Write-CMTraceLog "[StatusToast] Could not read the shell owner in $($statusShell.Basis) -- falling back to the console user" -Severity 2
         $loggedOnUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
     }
     if ([string]::IsNullOrEmpty($loggedOnUser)) {
@@ -20853,11 +24004,12 @@ function Show-DATStatusToast {
     try {
         $taskName = 'User Toast Notification'
         $taskFolder = '\Driver Automation Tool'
-        $taskAction = New-ScheduledTaskAction -Execute $ps64 `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$ToastScript`""
+        $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File `"$ToastScript`""
+        if (-not [string]::IsNullOrWhiteSpace($ToastArguments)) { $taskArgument += " $ToastArguments" }
+        $taskAction = New-ScheduledTaskAction -Execute $ps64 -Argument $taskArgument
         $taskPrincipal = New-ScheduledTaskPrincipal -UserId $loggedOnUser -LogonType Interactive -RunLevel Limited
         $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+            -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes $TimeLimitMinutes)
         Write-CMTraceLog "[StatusToast] Registering task '$taskFolder\$taskName' -- Execute: $ps64"
         Write-CMTraceLog "[StatusToast] Toast script: $ToastScript"
         Unregister-ScheduledTask -TaskPath "$taskFolder\" -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -20976,10 +24128,11 @@ function Show-DATStatusToast {
     Show-DATStatusToast -ToastScript `$issuesScript
 "@
         }
-        # Shown (BIOS only) when an update is deferred because the device is on battery.
-        # Unlike the generic issues toast, this gives the user an actionable, self-remediable
-        # message (connect AC power). Injected inline at the AC-power exit points so it fires
-        # even though those paths use 'exit 1618' rather than throwing into the catch block.
+        # Shown (BIOS only) when a flash tool has already refused to run on battery (Dell exit
+        # code 10, Fujitsu DskFlash): the connect-power notice with Close only. Injected inline at
+        # those exit points so it fires even though they use 'exit 1618' rather than throwing into
+        # the catch block. The checks before a Dell, HP or Lenovo flash ask the user to connect
+        # power and wait instead (Confirm-DATACPower, Get-DATACPowerFunctions).
         $statusToastACPowerBlock = if ($UpdateType -eq 'BIOS') {
             @"
 
@@ -21031,6 +24184,7 @@ function Show-DATStatusToast {
     $scriptContent = $scriptContent.Replace('{{Model}}', $Model)
     $scriptContent = $scriptContent.Replace('{{OS}}', $OS)
     $scriptContent = $scriptContent.Replace('{{Version}}', $Version)
+    $scriptContent = $scriptContent.Replace('{{PackageStamp}}', $(if ($PackageStamp -match '^\d{14}$') { $PackageStamp } else { '' }))
     # Normalise the release date to a strict 8-digit yyyyMMdd stamp (or empty). The BIOS install
     # template's Compare-BIOSVersion does a lexical date compare, so a raw/culture-ambiguous value
     # must never be baked in.
@@ -21043,12 +24197,58 @@ function Show-DATStatusToast {
     $scriptContent = $scriptContent.Replace('{{TOAST_FUNCTIONS}}', $toastFunctions)
     $scriptContent = $scriptContent.Replace('{{PROGRESS_FUNCTIONS}}', (Get-DATInstallProgressFunctions -UpdateType $UpdateType -Enabled:$progressEnabled))
     $scriptContent = $scriptContent.Replace('{{PROVISIONING_FUNCTIONS}}', (Get-DATAutopilotProvisioningFunctions -Enabled:$SilentDuringAutopilot))
+    # BIOS only (Install-Drivers.ps1 has no such token): the AC power check and connect-power prompt
+    $scriptContent = $scriptContent.Replace('{{ACPOWER_FUNCTIONS}}', (Get-DATACPowerFunctions -PromptEnabled:(-not $DisableToast)))
     $scriptContent = $scriptContent.Replace('{{TOAST_BLOCK}}', $toastBlock)
     $scriptContent = $scriptContent.Replace('{{STATUS_TOAST_BLOCK}}', $statusToastBlock)
     $scriptContent = $scriptContent.Replace('{{STATUS_TOAST_ERROR_BLOCK}}', $statusToastErrorBlock)
     $scriptContent = $scriptContent.Replace('{{STATUS_TOAST_ACPOWER_BLOCK}}', $statusToastACPowerBlock)
     $scriptContent = $scriptContent.Replace('{{RESTART_DELAY_SECONDS}}', [string]$RestartDelaySeconds)
     $scriptContent = $scriptContent.Replace('{{DISABLE_RESTART}}', $(if ($DisableRestart) { '$true' } else { '$false' }))
+    # BIOS restart deadline. The schedule lands in a single-quoted literal, so quotes are doubled;
+    # one that is not valid JSON is left out, and the deadline restart then waits for no DAT window.
+    $deadlineWindowsJson = ''
+    if (-not [string]::IsNullOrWhiteSpace($MaintenanceWindowsJson)) {
+        try {
+            [void]($MaintenanceWindowsJson | ConvertFrom-Json -ErrorAction Stop)
+            $deadlineWindowsJson = $MaintenanceWindowsJson.Replace("'", "''")
+        } catch {
+            Write-DATLogEntry -Value "[$TargetPlatform] WARNING: The maintenance window schedule is not valid JSON -- the BIOS restart deadline will not wait for a DAT maintenance window" -Severity 2
+        }
+    }
+    $scriptContent = $scriptContent.Replace('{{RESTART_DEADLINE_HOURS}}', [string][int]$RestartDeadlineHours)
+    $scriptContent = $scriptContent.Replace('{{RESTART_WINDOWS_JSON}}', $deadlineWindowsJson)
+    if ($UpdateType -eq 'BIOS') {
+        $deadlineText = if ($RestartDeadlineHours -gt 0) { "$RestartDeadlineHours hour(s)$(if ($deadlineWindowsJson) { ', inside the DAT maintenance window' })" } else { 'off' }
+        Write-DATLogEntry -Value "[$TargetPlatform] BIOS restart deadline: $deadlineText" -Severity 1
+        # The deadline restart starts only when its countdown can finish inside a window (the
+        # template's Test-DATMaintenanceWindowOpen), so a schedule whose every window is shorter
+        # than the countdown would hold the restart off forever. Say so now, not on the device.
+        if ($RestartDeadlineHours -gt 0 -and $deadlineWindowsJson) {
+            $requiredMinutes = [int][math]::Ceiling($RestartDelaySeconds / 60) + 1
+            $longestMinutes = -1
+            try {
+                $parsedWindows = $MaintenanceWindowsJson | ConvertFrom-Json -ErrorAction Stop
+                if ($null -eq $parsedWindows) { $parsedWindows = @() } elseif ($parsedWindows -isnot [System.Array]) { $parsedWindows = @($parsedWindows) }
+                foreach ($w in $parsedWindows) {
+                    $s = "$($w.Start)".Split(':')
+                    $e = "$($w.End)".Split(':')
+                    if ($s.Count -ne 2 -or $e.Count -ne 2) { continue }
+                    try {
+                        $startMinutes = [int]$s[0] * 60 + [int]$s[1]
+                        $endMinutes = [int]$e[0] * 60 + [int]$e[1]
+                    } catch { continue }
+                    $length = if ($startMinutes -le $endMinutes) { $endMinutes - $startMinutes } else { 1440 - $startMinutes + $endMinutes }
+                    if ($length -gt $longestMinutes) { $longestMinutes = $length }
+                }
+            } catch {
+                $longestMinutes = -1
+            }
+            if ($longestMinutes -ge 0 -and $longestMinutes -lt $requiredMinutes) {
+                Write-DATLogEntry -Value "[$TargetPlatform] WARNING: Every DAT maintenance window is shorter than the $requiredMinutes minute(s) the restart countdown needs ($longestMinutes minute(s) at most) -- the BIOS restart deadline will never find a window to restart in. Lengthen a window or shorten the restart delay." -Severity 2
+            }
+        }
+    }
     $scriptContent = $scriptContent.Replace('{{ALARM_MODE}}', $(if ($AlarmMode) { '$true' } else { '$false' }))
     # Dell boot logo switch (issue #990): a fixed value from Get-DATDellBiosLogoSwitch, and only for
     # a Dell BIOS script, so driver scripts and other manufacturers' BIOS scripts are unchanged.
@@ -21143,7 +24343,13 @@ function New-DATIntuneRequirementScript {
         # deferral is handled by the install exiting 1618 (Fast Retry), so the snooze gate is
         # left out -- a not-applicable device is only re-evaluated on the deployment
         # re-evaluation cycle (7 days by default), which would outlast any snooze.
-        [ValidateSet('Intune','ConfigMgr')][string]$TargetPlatform = 'Intune'
+        [ValidateSet('Intune','ConfigMgr')][string]$TargetPlatform = 'Intune',
+        # This package's build stamp (Get-DATPackageStamp). With it, the rule reports "Not
+        # applicable" once a newer package for the model is installed. Empty leaves the check out.
+        [AllowEmptyString()][string]$PackageStamp = '',
+        # Surface driver packs: the lowest Windows build the pack installs on. With it, the rule needs
+        # that build or later instead of the exact feature update (see Get-DATMinimumBuildCheck).
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     # Parse OS version (Windows 10/11)
@@ -21151,9 +24357,11 @@ function New-DATIntuneRequirementScript {
 
     # Feature-update token (e.g. 24H2) parsed from the OS string. Dell driver packs are major-OS
     # only (one pack per major OS); every other OEM ships build-specific packs and must gate on
-    # the exact feature update the pack was built for. Never emitted for BIOS (OS-agnostic).
+    # the exact feature update the pack was built for. Never emitted for BIOS (OS-agnostic). A Surface
+    # pack with a known minimum build is not tied to one feature update, so it gets that check instead.
     $featureUpdate = if ($OS -match '\d{2}H\d') { $Matches[0] } else { '' }
-    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate))
+    $minimumBuildCheck = Get-DATMinimumBuildCheck -OEM $OEM -UpdateType $UpdateType -MinimumWindowsBuild $MinimumWindowsBuild -ScriptType Requirement
+    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate)) -and (-not $minimumBuildCheck.Block)
 
     # Build the baseboard values array. Validated and quote-escaped before it is emitted, because
     # this lands inside a single-quoted literal in a script Intune runs as SYSTEM. With no IDs
@@ -21204,6 +24412,7 @@ function New-DATIntuneRequirementScript {
     }
 "@
     }
+    $osCheckBlock += $minimumBuildCheck.Block
 
     # NOTE: No version/recency gate here. Applicability is based purely on the hardware
     # identifier (manufacturer + SKU/baseboard) and OS. Whether a newer version still needs
@@ -21232,12 +24441,12 @@ function New-DATIntuneRequirementScript {
         } catch { `$mwWindows = @() }
         if (`$mwWindows.Count -gt 0) {
             `$mwNowDay = (Get-Date).DayOfWeek.ToString()
+            `$mwPreviousDay = (Get-Date).AddDays(-1).DayOfWeek.ToString()
             `$mwNow = (Get-Date).TimeOfDay
-            `$mwApplicable = `$mwWindows | Where-Object {
-                (-not `$_.PSObject.Properties['Day']) -or [string]::IsNullOrEmpty(`$_.Day) -or `$_.Day -eq `$mwNowDay
-            }
             `$mwInWindow = `$false
-            foreach (`$mwW in `$mwApplicable) {
+            foreach (`$mwW in `$mwWindows) {
+                # A window with a Day starts on that weekday; one that runs past midnight ends on the next day
+                `$mwDay = if (`$mwW.PSObject.Properties['Day']) { [string]`$mwW.Day } else { '' }
                 `$mwS = "`$(`$mwW.Start)".Split(':')
                 `$mwE = "`$(`$mwW.End)".Split(':')
                 if (`$mwS.Count -ne 2 -or `$mwE.Count -ne 2) { continue }
@@ -21246,10 +24455,13 @@ function New-DATIntuneRequirementScript {
                     `$mwEnd   = [timespan]::new([int]`$mwE[0], [int]`$mwE[1], 0)
                 } catch { continue }
                 if (`$mwStart -le `$mwEnd) {
-                    if (`$mwNow -ge `$mwStart -and `$mwNow -le `$mwEnd) { `$mwInWindow = `$true; break }
-                } else {
-                    # Window spans midnight (e.g. 22:00 to 05:00)
-                    if (`$mwNow -ge `$mwStart -or `$mwNow -le `$mwEnd) { `$mwInWindow = `$true; break }
+                    if ((`$mwDay -eq '' -or `$mwDay -eq `$mwNowDay) -and `$mwNow -ge `$mwStart -and `$mwNow -le `$mwEnd) { `$mwInWindow = `$true; break }
+                } elseif (`$mwNow -ge `$mwStart) {
+                    # Window spans midnight (e.g. 22:00 to 05:00): the evening part, on its own day
+                    if (`$mwDay -eq '' -or `$mwDay -eq `$mwNowDay) { `$mwInWindow = `$true; break }
+                } elseif (`$mwNow -le `$mwEnd) {
+                    # The morning part belongs to the window that started the evening before
+                    if (`$mwDay -eq '' -or `$mwDay -eq `$mwPreviousDay) { `$mwInWindow = `$true; break }
                 }
             }
             if (-not `$mwInWindow) {
@@ -21326,6 +24538,57 @@ function New-DATIntuneRequirementScript {
 "@
     }
 
+    # Check 5: install-loop guard. If an older version of this package is still assigned next to a
+    # newer one, each install rewrites the version marker, the other version's detection fails and
+    # the device installs the two in turn for ever. The install script records the build stamp of
+    # the package it installed, so a package older than the installed one reports "Not applicable".
+    # The stamp only counts while it belongs to the installed version (an older install script that
+    # does not write it leaves a stamp from another version behind), and for drivers only on the OS
+    # it was installed for -- a feature-update or Windows 11 package has a marker of its own to win.
+    $newerInstalledBlock = ''
+    if ($PackageStamp -match '^\d{14}$') {
+        $osCondition = if ($UpdateType -eq 'BIOS') { '' } else { " -and `"`$(`$datMarker.OS)`" -eq '$("$OS".Replace("'", "''"))'" }
+        $newerInstalledBlock = @'
+    # Check 5: A newer package for this model is already installed -- not applicable (install-loop guard)
+    $datMarker = Get-ItemProperty -Path $datReqRegPath -ErrorAction SilentlyContinue
+    if ($datMarker -and "$($datMarker.PackageStamp)" -match '^\d{14}$' -and
+        "$($datMarker.PackageStampVersion)" -eq "$($datMarker.Version)" -and
+        "$($datMarker.Version)" -ne '%%PKG_VERSION%%'%%OS_CONDITION%% -and
+        [string]::CompareOrdinal("$($datMarker.PackageStamp)", '%%PKG_STAMP%%') -gt 0) {
+        Write-Output "Newer package already installed: v$($datMarker.Version) (built $($datMarker.PackageStamp)) is newer than this package (built %%PKG_STAMP%%)"
+        Set-DATApplicability -Result 'NotApplicable' -Reason "Newer package already installed: v$($datMarker.Version) (built $($datMarker.PackageStamp)), this package built %%PKG_STAMP%%"
+        exit 0
+    }
+'@
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_VERSION%%', "$Version".Replace("'", "''"))
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%OS_CONDITION%%', $osCondition)
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_STAMP%%', $PackageStamp)
+    }
+
+    # With a minimum build instead of an exact feature update, packages for two releases can both apply
+    # to one device (the 23H2 and 25H2 packages of a model on a 25H2 device), and the check above only
+    # compares packages for the same release. Rank the releases, so that the two never install in turn:
+    # the package for the device's own release comes first, then the one for the later release.
+    if ($minimumBuildCheck.Block -and $featureUpdate) {
+        $newerInstalledBlock += @'
+
+    # Check 5b: A package that fits this device's Windows release better is already installed
+    $datMarkerOS = Get-ItemProperty -Path $datReqRegPath -ErrorAction SilentlyContinue
+    if ($datMarkerOS -and "$($datMarkerOS.Version)" -ne '%%PKG_VERSION%%' -and "$($datMarkerOS.OS)" -match '(\d{2}H\d)') {
+        $datMarkerRelease = $Matches[1]
+        $datDeviceRelease = "$($cvKey.DisplayVersion)"
+        if ($datMarkerRelease -ne '%%PKG_RELEASE%%' -and $datDeviceRelease -ne '%%PKG_RELEASE%%' -and
+            ($datMarkerRelease -eq $datDeviceRelease -or [string]::CompareOrdinal($datMarkerRelease, '%%PKG_RELEASE%%') -gt 0)) {
+            Write-Output "Package for Windows release $datMarkerRelease already installed: v$($datMarkerOS.Version) fits this device better than this %%PKG_RELEASE%% package"
+            Set-DATApplicability -Result 'NotApplicable' -Reason "Package for Windows release $datMarkerRelease already installed: v$($datMarkerOS.Version) fits this device better than this %%PKG_RELEASE%% package"
+            exit 0
+        }
+    }
+'@
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_VERSION%%', "$Version".Replace("'", "''"))
+        $newerInstalledBlock = $newerInstalledBlock.Replace('%%PKG_RELEASE%%', $featureUpdate)
+    }
+
     # Applicability decision logging -- records WHY a device is (or is not) applicable to the same
     # per-model key used by the install/detection markers, so custom reporting can see the reason
     # without parsing IME logs. Every write is stdout-silent, so it never interferes with the
@@ -21356,7 +24619,7 @@ function Set-DATApplicability {
     OS: {2}
     Version: {3}
     UpdateType: {7}
-    Generated: {5}
+    Generated: {5}%%PACKAGE_STAMP_HEADER%%%%MINIMUM_BUILD_HEADER%%
 
     Returns JSON output for Intune requirement rule evaluation.
     Output must contain a property that Intune can evaluate.
@@ -21412,6 +24675,7 @@ try {{
     }}
 
 {8}
+%%NEWER_INSTALLED%%
 %%BIOS_RECENCY%%
     # All checks passed
     $RequirementMet = $true
@@ -21439,6 +24703,11 @@ if ($RequirementMet) {{
     $scriptContent = $scriptContent.Replace('%%DEFERRAL_SNOOZE%%', $deferralSnoozeBlock)
     $scriptContent = $scriptContent.Replace('%%BIOS_COMPARE_FUNCS%%', $biosCompareFuncs)
     $scriptContent = $scriptContent.Replace('%%BIOS_RECENCY%%', $biosRecencyBlock)
+    $scriptContent = $scriptContent.Replace('%%NEWER_INSTALLED%%', $newerInstalledBlock)
+    # The stamp rides in the header so a regenerated rule (Update Requirement Script, OS re-target) keeps it
+    $stampHeader = if ($PackageStamp -match '^\d{14}$') { "`r`n    PackageStamp: $PackageStamp" } else { '' }
+    $scriptContent = $scriptContent.Replace('%%PACKAGE_STAMP_HEADER%%', $stampHeader)
+    $scriptContent = $scriptContent.Replace('%%MINIMUM_BUILD_HEADER%%', $minimumBuildCheck.Header)
     $scriptContent = $scriptContent.Replace('%%APPLICABILITY_FUNC%%', $applicabilityFunc)
     $scriptContent = $scriptContent.Replace('%%HARDWARE_MATCH%%', $hardwareMatch.MatchBlock)
 
@@ -21469,13 +24738,17 @@ function New-DATIntuneDetectionScript {
         [Parameter(Mandatory)][string]$OS,
         [Parameter(Mandatory)][string]$Version,
         [string]$ReleaseDate,
-        [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers'
+        [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers',
+        # Surface driver packs: must match the requirement script -- see New-DATIntuneRequirementScript
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
 
     $osNumber = if ($OS -match 'Windows\s+(\d+)') { $Matches[1] } else { "11" }
-    # Feature-update token (e.g. 24H2). Dell packs are major-OS only; other OEMs gate on the build.
+    # Feature-update token (e.g. 24H2). Dell packs are major-OS only; other OEMs gate on the build,
+    # except a Surface pack with a known minimum build, which gates on that instead.
     $featureUpdate = if ($OS -match '\d{2}H\d') { $Matches[0] } else { '' }
-    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate))
+    $minimumBuildCheck = Get-DATMinimumBuildCheck -OEM $OEM -UpdateType $UpdateType -MinimumWindowsBuild $MinimumWindowsBuild -ScriptType Detection
+    $emitFeatureUpdateCheck = ($UpdateType -ne 'BIOS') -and ($OEM -notmatch 'Dell') -and (-not [string]::IsNullOrWhiteSpace($featureUpdate)) -and (-not $minimumBuildCheck.Block)
     # Validated and quote-escaped before emission -- see ConvertTo-DATSafeBaseboardList. With no
     # IDs published, the model name stands in for them (see Get-DATScriptHardwareMatch).
     $hardwareMatch = Get-DATScriptHardwareMatch -Baseboards $Baseboards -Model $Model -Context " for $OEM $Model detection script"
@@ -21515,6 +24788,7 @@ function New-DATIntuneDetectionScript {
     if (`$deviceFeatureUpdate -ne "$featureUpdate") { exit 0 }
 "@
     }
+    $osCheckBlock += $minimumBuildCheck.Block
 
     # Build release date for BIOS detection. Normalise to a strict 8-digit yyyyMMdd stamp (or
     # empty) using culture-invariant parsing; if the catalog value cannot be parsed we leave this
@@ -21640,7 +24914,7 @@ $pendingRebootGuard
     OS: {2}
     Version: {3}
     UpdateType: {7}
-    Generated: {5}
+    Generated: {5}%%MINIMUM_BUILD_HEADER%%
 
     Exits 0 with STDOUT = app detected (installed).
     Exits 0 with no STDOUT = app not detected (not installed).
@@ -21695,6 +24969,7 @@ catch {{
 '@ -f $OEM, $Model, $OS, $Version, $bbValues, (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $osNumber, $UpdateType, $osCheckBlock, $regSubKey, $detectionLabel
 
     $scriptContent = $scriptContent.Replace('%%BIOS_COMPARE_FUNCS%%', $biosCompareFuncs)
+    $scriptContent = $scriptContent.Replace('%%MINIMUM_BUILD_HEADER%%', $minimumBuildCheck.Header)
     $scriptContent = $scriptContent.Replace('%%DETECTION_CHECK%%', $detectionCheckBlock)
     $scriptContent = $scriptContent.Replace('%%HARDWARE_MATCH%%', $hardwareMatch.MatchBlock)
 
@@ -22264,6 +25539,461 @@ function Get-DATTransferProgress {
     return $result
 }
 
+#region Intune Multiple Admin Approval
+
+# A tenant can protect its Intune apps with a Multiple Admin Approval (MAA) access policy. Graph then
+# refuses every change to an app (create, edit, assign, delete) that does not carry a Base64-encoded
+# x-msft-approval-justification header. Sent with one, the change is queued for a second admin and
+# Graph answers 412 with an x-msft-approval-code. Nothing is applied until the requester sends the
+# same request again, with that code in place of the justification, after the approval.
+#   https://learn.microsoft.com/intune/fundamentals/role-based-access-control/multi-admin-approval-graph-api
+# DAT takes the final content commit of a new app through that flow: Invoke-DATIntuneWin32AppUpload
+# submits it and records it here, and Complete-DATIntunePendingApproval finishes it on a later run.
+# Any other change MAA stops fails at once; Invoke-DATGraphRequest adds the guidance to the error.
+
+function Get-DATGraphApprovalGuidance {
+    <#
+    .SYNOPSIS
+        The guidance added to a Graph error when Multiple Admin Approval stopped a change.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return ('Intune Multiple Admin Approval protects this change. DAT submits only the content commit of a new app ' +
+        'for approval, and finishes it on a later run once approved. Make this change in the Intune admin center, ' +
+        'or, when DAT signs in with an app registration, add it on the Exclusions tab of the access policy for Apps.')
+}
+
+function ConvertTo-DATApprovalJustificationHeader {
+    <#
+    .SYNOPSIS
+        Encodes a business justification for the x-msft-approval-justification header, which Graph
+        requires in Base64. Blank text gets a generic justification; long text is cut to 1024 characters.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Justification
+    )
+    $text = if ([string]::IsNullOrWhiteSpace($Justification)) { 'Driver Automation Tool package update' } else { $Justification.Trim() }
+    if ($text.Length -gt 1024) { $text = $text.Substring(0, 1024) }
+    return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
+}
+
+function Get-DATGraphApprovalCode {
+    <#
+    .SYNOPSIS
+        Returns the approval code from a Graph answer that accepted a change for Multiple Admin
+        Approval (HTTP 412, "Approval Required ... x-msft-approval-code: <id>"), or $null.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Message
+    )
+    # Up to 12 separators: ": " in the message text, or escaped JSON quotes in its HttpHeaders field.
+    $match = [regex]::Match($Message, '(?i)x-msft-approval-code\W{1,12}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
+    if ($match.Success) { return $match.Groups[1].Value }
+    return $null
+}
+
+function Test-DATGraphApprovalRequired {
+    <#
+    .SYNOPSIS
+        True when Graph refused a change because a Multiple Admin Approval access policy protects it
+        and the request carried no justification. False for an accepted submission, which has a code.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Message
+    )
+    if (Get-DATGraphApprovalCode -Message $Message) { return $false }
+    return ($Message -match '(?i)x-msft-approval-justification|multi[ -]?admin[ -]?approval')
+}
+
+function Get-DATWebResponseHeader {
+    <#
+    .SYNOPSIS
+        Reads one header from the response of a failed web request, on either engine. $null when absent.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][AllowNull()]$ErrorRecord,
+        [Parameter(Mandatory)][string]$Name
+    )
+    try {
+        $response = $ErrorRecord.Exception.Response
+        if ($null -eq $response -or $null -eq $response.Headers) { return $null }
+        $headers = $response.Headers
+        # Windows PowerShell: HttpWebResponse with a WebHeaderCollection
+        if ($headers -is [System.Net.WebHeaderCollection]) { return $headers[$Name] }
+        # PowerShell 7: HttpResponseMessage with HttpResponseHeaders
+        $values = $null
+        if ($headers.TryGetValues($Name, [ref]$values)) { return (@($values) -join ',') }
+    } catch { }
+    return $null
+}
+
+function Get-DATIntunePendingApprovalPath {
+    <#
+    .SYNOPSIS
+        The file that records the Intune changes DAT submitted for Multiple Admin Approval.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return (Join-Path (Get-DATSettingsDirectory) 'IntunePendingApprovals.json')
+}
+
+function Get-DATIntunePendingApproval {
+    <#
+    .SYNOPSIS
+        Returns the Intune content commits DAT submitted for Multiple Admin Approval and has not
+        finished (state Pending), and the content-less apps it could not delete (state Abandoned).
+        A missing or unreadable file yields an empty list.
+    #>
+    [CmdletBinding()]
+    param()
+    $path = Get-DATIntunePendingApprovalPath
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    try {
+        $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+        $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
+        return @(@($parsed) | Where-Object { $null -ne $_ -and -not [string]::IsNullOrEmpty("$($_.appId)") })
+    } catch {
+        Write-DATLogEntry -Value "[Intune Approval] The pending approval list is unreadable, so it is treated as empty: $($_.Exception.Message)" -Severity 2
+        return @()
+    }
+}
+
+function Save-DATIntunePendingApproval {
+    <#
+    .SYNOPSIS
+        Writes the pending approval list, removing the file when the list is empty. Never throws.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Entries
+    )
+    $path = Get-DATIntunePendingApprovalPath
+    try {
+        if ($Entries.Count -eq 0) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+            return $true
+        }
+        $json = ConvertTo-Json -InputObject @($Entries) -Depth 6
+        $tmp = "$path.tmp"
+        Set-Content -LiteralPath $tmp -Value $json -Encoding UTF8 -ErrorAction Stop
+        Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
+        return $true
+    } catch {
+        Write-DATLogEntry -Value "[Intune Approval] Could not save the pending approval list: $($_.Exception.Message)" -Severity 2
+        return $false
+    }
+}
+
+function Add-DATIntunePendingApproval {
+    <#
+    .SYNOPSIS
+        Records a change submitted for Multiple Admin Approval, replacing any earlier record for the same app.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][pscustomobject]$Entry
+    )
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($existing in @(Get-DATIntunePendingApproval)) {
+        if ("$($existing.appId)" -ne "$($Entry.appId)") { $entries.Add($existing) }
+    }
+    $entries.Add($Entry)
+    return (Save-DATIntunePendingApproval -Entries $entries.ToArray())
+}
+
+function Test-DATIntuneApprovalTenant {
+    <#
+    .SYNOPSIS
+        True when a recorded approval belongs to the signed-in tenant, or either tenant is unknown.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]$Entry
+    )
+    $current = "$script:IntuneTenantId"
+    $recorded = "$($Entry.tenantId)"
+    return ([string]::IsNullOrEmpty($current) -or [string]::IsNullOrEmpty($recorded) -or $recorded -eq $current)
+}
+
+function Get-DATIntuneAbandonedAppId {
+    <#
+    .SYNOPSIS
+        Returns the ids of apps whose content commit was rejected, cancelled or expired and that DAT
+        could not delete. They have no content, so builds must not treat them as existing packages.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return @(Get-DATIntunePendingApproval | Where-Object { "$($_.state)" -eq 'Abandoned' -and (Test-DATIntuneApprovalTenant -Entry $_) } |
+        ForEach-Object { "$($_.appId)" } | Where-Object { $_ })
+}
+
+function Get-DATIntuneAwaitingApproval {
+    <#
+    .SYNOPSIS
+        Returns the signed-in tenant's content commits that still wait for Multiple Admin Approval.
+        Their apps have no content yet, so builds report them as waiting rather than current, and a
+        Force update leaves them alone: Intune refuses another change to an app while a request for
+        it is open.
+    #>
+    [CmdletBinding()]
+    param()
+    return @(Get-DATIntunePendingApproval | Where-Object { "$($_.state)" -ne 'Abandoned' -and (Test-DATIntuneApprovalTenant -Entry $_) })
+}
+
+function Get-DATIntuneApprovalExpiryNote {
+    <#
+    .SYNOPSIS
+        The reminder that Intune expires an approval request nobody acts on within 3 days. DAT
+        finishes an approved commit only when an Intune build runs, so one must run within 3 days
+        of the approval.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return ('Intune expires a request that is not acted on within 3 days, so an Intune build must run within 3 days ' +
+        'of the approval to finish it (a daily schedule does this); otherwise the app is deleted and built again.')
+}
+
+function Submit-DATGraphApprovalRequest {
+    <#
+    .SYNOPSIS
+        Sends a change that Multiple Admin Approval stopped again, with a justification, so a second
+        admin can approve it.
+    .OUTPUTS
+        Applied = $true when Graph made the change at once (the app registration has been excluded
+        since, for example); otherwise Applied = $false and the ApprovalCode Graph issued.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][ValidateSet('POST', 'PATCH', 'DELETE')][string]$Method,
+        [object]$Body,
+        [AllowEmptyString()][string]$Justification = ''
+    )
+    $headers = @{ 'x-msft-approval-justification' = (ConvertTo-DATApprovalJustificationHeader -Justification $Justification) }
+    try {
+        [void](Invoke-DATGraphRequest -Uri $Uri -Method $Method -Body $Body -AdditionalHeaders $headers)
+        return [pscustomobject]@{ Applied = $true; ApprovalCode = $null }
+    } catch {
+        $code = Get-DATGraphApprovalCode -Message "$($_.Exception.Message)"
+        if ([string]::IsNullOrEmpty($code)) { throw }
+        return [pscustomobject]@{ Applied = $false; ApprovalCode = $code }
+    }
+}
+
+function Get-DATIntuneApprovalRequestStatus {
+    <#
+    .SYNOPSIS
+        Returns the status of a Multiple Admin Approval request (needsApproval, approved, completed,
+        rejected, cancelled, expired), or $null when it cannot be read. Reading it needs one of the
+        DeviceManagementConfiguration or DeviceManagementRBAC read permissions.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory)][string]$ApprovalCode
+    )
+    $escaped = $ApprovalCode -replace "'", "''"
+    try {
+        $response = Invoke-DATGraphRequest -Uri "/deviceManagement/operationApprovalRequests?`$filter=requestId eq '$escaped'" -NoPagination
+        $request = @($response) | Where-Object { $null -ne $_ -and $_.PSObject.Properties['status'] } | Select-Object -First 1
+        if ($request) { return "$($request.status)" }
+        return $null
+    } catch {
+        Write-DATLogEntry -Value "[Intune Approval] Could not read the status of approval request $ApprovalCode ($($_.Exception.Message)). Reading it needs DeviceManagementConfiguration.Read.All or DeviceManagementRBAC.Read.All; DAT tries to finish the change instead." -Severity 2
+        return $null
+    }
+}
+
+function Invoke-DATIntuneApprovedCommit {
+    <#
+    .SYNOPSIS
+        Sends a recorded content commit again with its approval code, then checks that the app now
+        reports that content version. Returns $true when it does; throws when Graph refuses the commit.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]$Entry
+    )
+    Invoke-DATGraphRequest -Uri "$($Entry.uri)" -Method "$($Entry.method)" -Body "$($Entry.body)" `
+        -AdditionalHeaders @{ 'x-msft-approval-code' = "$($Entry.approvalCode)" } | Out-Null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        Start-Sleep -Seconds 5
+        try {
+            $app = Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$($Entry.appId)" -NoPagination
+            if ("$($app.committedContentVersion)" -eq "$($Entry.contentVersionId)") { return $true }
+        } catch {
+            Write-DATLogEntry -Value "[Intune Approval] Checking $($Entry.displayName) after the commit failed: $($_.Exception.Message)" -Severity 2
+        }
+    }
+    return $false
+}
+
+function Remove-DATIntuneUncommittedApp {
+    <#
+    .SYNOPSIS
+        Deletes an app whose content commit will never land. Returns $true when the app is gone
+        (deleted now, or already deleted); $false when Graph refused, usually because Multiple Admin
+        Approval protects the delete as well.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)]$Entry
+    )
+    try {
+        Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$($Entry.appId)" -Method DELETE | Out-Null
+        return $true
+    } catch {
+        if ("$($_.Exception.Message)" -match '(?i)\b404\b|ResourceNotFound|NotFound') { return $true }
+        Write-DATLogEntry -Value "[Intune Approval] Could not delete $($Entry.displayName) (App ID: $($Entry.appId)), which has no content: $($_.Exception.Message). Builds ignore it; delete it in the Intune admin center." -Severity 2
+        return $false
+    }
+}
+
+function Complete-DATIntunePendingApproval {
+    <#
+    .SYNOPSIS
+        Finishes the Intune content commits DAT submitted for Multiple Admin Approval on earlier runs.
+    .DESCRIPTION
+        Runs at the start of each Intune build, for the signed-in tenant's requests:
+          - still waiting for approval: left as it is
+          - approved: the commit is sent again with its approval code and verified
+          - rejected, cancelled or expired: the app, which has no content, is deleted so the model
+            builds again. When Multiple Admin Approval stops that delete too, the app is kept on
+            record as abandoned: builds ignore it, and each run tries the delete again.
+        When the status cannot be read, the commit is tried with its code, and a request older than
+        Intune's 3-day expiry is given up.
+    .OUTPUTS
+        One object per request handled: DisplayName, AppId, ApprovalCode, Status, Outcome (Completed,
+        Pending, Abandoned or Removed).
+    #>
+    [CmdletBinding()]
+    param (
+        [int]$ExpiryDays = 3
+    )
+    $entries = @(Get-DATIntunePendingApproval)
+    if ($entries.Count -eq 0) { return @() }
+
+    Write-DATLogEntry -Value "[Intune Approval] Checking $($entries.Count) Intune change(s) submitted for Multiple Admin Approval" -Severity 1
+    $keep = [System.Collections.Generic.List[object]]::new()
+    $results = [System.Collections.Generic.List[object]]::new()
+    $nowUtc = (Get-Date).ToUniversalTime()
+
+    foreach ($entry in $entries) {
+        if (-not (Test-DATIntuneApprovalTenant -Entry $entry)) { $keep.Add($entry); continue }
+        $name = "$($entry.displayName)"
+        $code = "$($entry.approvalCode)"
+        $status = $null
+        $outcome = 'Pending'
+        $expired = $false
+
+        try {
+            if ("$($entry.state)" -eq 'Abandoned') {
+                $outcome = if (Remove-DATIntuneUncommittedApp -Entry $entry) { 'Removed' } else { 'Abandoned' }
+            } else {
+                # ConvertFrom-Json in PowerShell 7 turns an ISO date into [datetime]; 5.1 leaves a string.
+                $submitted = $null
+                if ($entry.submittedUtc -is [datetime]) { $submitted = $entry.submittedUtc.ToUniversalTime() }
+                else {
+                    $parsedDate = [datetime]::MinValue
+                    if ([datetime]::TryParse("$($entry.submittedUtc)", [System.Globalization.CultureInfo]::InvariantCulture,
+                            [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedDate)) { $submitted = $parsedDate.ToUniversalTime() }
+                }
+                $expired = ($null -ne $submitted) -and (($nowUtc - $submitted).TotalDays -gt $ExpiryDays)
+
+                $status = Get-DATIntuneApprovalRequestStatus -ApprovalCode $code
+                switch -Regex ("$status") {
+                    '^(?i)needsApproval$' {
+                        $outcome = 'Pending'
+                    }
+                    '^(?i)(approved)?$' {
+                        # Approved, or a status DAT cannot read: try the commit with the code.
+                        $committed = $false
+                        try {
+                            $committed = Invoke-DATIntuneApprovedCommit -Entry $entry
+                        } catch {
+                            Write-DATLogEntry -Value "[Intune Approval] Finishing the commit for $name failed: $($_.Exception.Message)" -Severity 2
+                        }
+                        if ($committed) { $outcome = 'Completed' }
+                        elseif ($expired) { $outcome = 'Abandoned' }
+                        else { $outcome = 'Pending' }
+                    }
+                    '^(?i)completed$' {
+                        $app = $null
+                        try { $app = Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$($entry.appId)" -NoPagination } catch { }
+                        $outcome = if ($null -ne $app -and "$($app.committedContentVersion)" -eq "$($entry.contentVersionId)") { 'Completed' } else { 'Abandoned' }
+                    }
+                    default {
+                        # rejected, cancelled, expired, or anything else that will not complete
+                        $outcome = 'Abandoned'
+                    }
+                }
+                if ($outcome -eq 'Abandoned' -and (Remove-DATIntuneUncommittedApp -Entry $entry)) { $outcome = 'Removed' }
+            }
+        } catch {
+            Write-DATLogEntry -Value "[Intune Approval] Checking the approval for $name failed: $($_.Exception.Message)" -Severity 2
+            $outcome = if ("$($entry.state)" -eq 'Abandoned') { 'Abandoned' } else { 'Pending' }
+        }
+
+        $statusText = if ([string]::IsNullOrEmpty($status)) { 'unknown' } else { $status }
+        # An expired request usually means no Intune build ran within 3 days of the approval.
+        $expiryHint = ''
+        if ("$($entry.state)" -ne 'Abandoned' -and ($statusText -match '^(?i)expired$' -or $expired)) {
+            $expiryHint = " $(Get-DATIntuneApprovalExpiryNote)"
+        }
+        switch ($outcome) {
+            'Completed' {
+                Write-DATLogEntry -Value "[Intune Approval] $name was approved, and its content is now committed (App ID: $($entry.appId)). DAT does not assign it: an assignment needs its own approval under the access policy, so assign it in the Intune admin center." -Severity 1 -UpdateUI
+            }
+            'Pending' {
+                Write-DATLogEntry -Value "[Intune Approval] $name is waiting for a second admin to approve its content commit (status: $statusText, request $code). DAT finishes it at the start of the first Intune build after the approval. $(Get-DATIntuneApprovalExpiryNote)" -Severity 2 -UpdateUI
+                $entry | Add-Member -NotePropertyName lastStatus -NotePropertyValue $statusText -Force
+                $entry | Add-Member -NotePropertyName lastCheckedUtc -NotePropertyValue ($nowUtc.ToString('o')) -Force
+                $keep.Add($entry)
+            }
+            'Removed' {
+                Write-DATLogEntry -Value "[Intune Approval] The content commit for $name will not complete (status: $statusText), so the app, which has no content, was deleted. The model builds again on its next run.$expiryHint" -Severity 2 -UpdateUI
+            }
+            'Abandoned' {
+                Write-DATLogEntry -Value "[Intune Approval] The content commit for $name will not complete (status: $statusText). Builds ignore the app, which has no content; DAT tries to delete it again on each run.$expiryHint" -Severity 2
+                $entry | Add-Member -NotePropertyName state -NotePropertyValue 'Abandoned' -Force
+                $entry | Add-Member -NotePropertyName lastStatus -NotePropertyValue $statusText -Force
+                $entry | Add-Member -NotePropertyName lastCheckedUtc -NotePropertyValue ($nowUtc.ToString('o')) -Force
+                $keep.Add($entry)
+            }
+        }
+        $results.Add([pscustomobject]@{
+            DisplayName  = $name
+            AppId        = "$($entry.appId)"
+            ApprovalCode = $code
+            Status       = $statusText
+            Outcome      = $outcome
+        })
+    }
+
+    [void](Save-DATIntunePendingApproval -Entries $keep.ToArray())
+    return $results.ToArray()
+}
+
+#endregion Intune Multiple Admin Approval
+
 function Invoke-DATIntuneWin32AppUpload {
     <#
     .SYNOPSIS
@@ -22280,6 +26010,11 @@ function Invoke-DATIntuneWin32AppUpload {
         transient Azure Storage or Graph failure part-way through leaves the app present but
         without committed content -- unusable on any device. If every attempt fails the
         half-created app is deleted so a later build does not treat it as an existing package.
+
+        On a tenant whose apps are protected by a Multiple Admin Approval access policy, the final
+        commit is submitted for approval instead and the app is returned with PendingApproval set;
+        Complete-DATIntunePendingApproval finishes it on a later run. Any other change the policy
+        stops ends the upload at once, since retrying cannot help.
     #>
     [CmdletBinding()]
     param (
@@ -22307,7 +26042,11 @@ function Invoke-DATIntuneWin32AppUpload {
         [switch]$AzCopyShowWindow,
         [AllowEmptyString()]
         [string]$CustomIconPath = '',
-        [string[]]$RoleScopeTagIds = @("0")
+        [string[]]$RoleScopeTagIds = @("0"),
+        # Business justification sent when a Multiple Admin Approval access policy makes the content
+        # commit wait for a second admin. Used on such tenants only; blank gives a generated one.
+        [AllowEmptyString()]
+        [string]$ApprovalJustification = ''
     )
 
     if (-not (Test-DATIntuneAuth)) { throw "Intune authentication required." }
@@ -22417,7 +26156,8 @@ function Invoke-DATIntuneWin32AppUpload {
             # error with no newer minimum OS flag to blame, are rethrown unchanged.
             $createError = $_
             $fallbackMinOS = Get-DATIntuneMinimumOSFallback -MinimumOS $appBody.minimumOperatingSystem
-            if (-not $fallbackMinOS -or "$($createError.Exception.Message)" -match '(?i)authenticat|401|403') { throw $createError }
+            if (-not $fallbackMinOS -or "$($createError.Exception.Message)" -match '(?i)authenticat|401|403' -or
+                (Test-DATGraphApprovalRequired -Message "$($createError.Exception.Message)")) { throw $createError }
             $rejectedFlag = @($appBody.minimumOperatingSystem.Keys | Where-Object { $_ -ne '@odata.type' }) -join ', '
             $fallbackFlag = @($fallbackMinOS.Keys | Where-Object { $_ -ne '@odata.type' }) -join ', '
             Write-DATLogEntry -Value "[Intune Upload] App creation failed with minimum OS $rejectedFlag ($($createError.Exception.Message)) -- Graph may not know this Windows release yet; retrying with $fallbackFlag" -Severity 2
@@ -22435,6 +26175,9 @@ function Invoke-DATIntuneWin32AppUpload {
         # content version to the same app -- the failed app is deleted and recreated before retry.
         $uploadAttempt = 0
         $contentCommitted = $false
+        $pendingApproval = $false
+        $approvalCode = $null
+        $approvalBlocked = $false
         $lastUploadError = ''
         $fileSize = 0
         while (-not $contentCommitted -and $uploadAttempt -lt $MaxUploadAttempts) {
@@ -22911,56 +26654,131 @@ function Invoke-DATIntuneWin32AppUpload {
             committedContentVersion  = $contentVersionId
         }
 
-        Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -Method PATCH -Body $updateBody
-
-        # Step 12: Verify the service actually recorded the committed content version. A PATCH
-        # that reports success but does not stick leaves an app devices can never install, so
-        # treat a mismatch as a failed attempt and retry with a fresh content version.
-        $verified = $false
-        for ($verifyAttempt = 1; $verifyAttempt -le 3; $verifyAttempt++) {
-            Start-Sleep -Seconds 5
-            try {
-                $appState = Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -NoPagination
-                if ("$($appState.committedContentVersion)" -eq "$contentVersionId") { $verified = $true; break }
-                Write-DATLogEntry -Value "[Intune Upload] Verify $verifyAttempt/3: committedContentVersion is '$($appState.committedContentVersion)', expected '$contentVersionId'" -Severity 2
-            } catch {
-                Write-DATLogEntry -Value "[Intune Upload] Verify $verifyAttempt/3 failed: $($_.Exception.Message)" -Severity 2
+        # A tenant whose apps are protected by a Multiple Admin Approval access policy refuses this
+        # commit until it carries a justification. It is then submitted for approval and recorded,
+        # and Complete-DATIntunePendingApproval finishes it on a later run. The app is left as it is:
+        # deleting or retrying it would only queue more requests a second admin has to work through.
+        # Tenants without the policy take the plain commit below and never send the header.
+        $commitUri = "/deviceAppManagement/mobileApps/$appId"
+        try {
+            Invoke-DATGraphRequest -Uri $commitUri -Method PATCH -Body $updateBody | Out-Null
+        } catch {
+            if (-not (Test-DATGraphApprovalRequired -Message "$($_.Exception.Message)")) { throw }
+            $justification = if (-not [string]::IsNullOrWhiteSpace($ApprovalJustification)) { $ApprovalJustification }
+                             else { "Driver Automation Tool: publish $DisplayName version $Version" }
+            Write-DATLogEntry -Value "[Intune Upload] Multiple Admin Approval protects $DisplayName -- submitting its content commit for approval" -Severity 2
+            $submission = Submit-DATGraphApprovalRequest -Uri $commitUri -Method PATCH -Body $updateBody -Justification $justification
+            if (-not $submission.Applied) {
+                $pendingApproval = $true
+                $approvalCode = $submission.ApprovalCode
+                $recorded = Add-DATIntunePendingApproval -Entry ([pscustomobject][ordered]@{
+                    approvalCode     = $approvalCode
+                    tenantId         = "$script:IntuneTenantId"
+                    appId            = "$appId"
+                    displayName      = $DisplayName
+                    version          = $Version
+                    contentVersionId = "$contentVersionId"
+                    method           = 'PATCH'
+                    uri              = $commitUri
+                    body             = ($updateBody | ConvertTo-Json -Compress)
+                    state            = 'Pending'
+                    submittedUtc     = (Get-Date).ToUniversalTime().ToString('o')
+                    lastStatus       = 'needsApproval'
+                })
+                if (-not $recorded) {
+                    Write-DATLogEntry -Value "[Intune Upload] The approval request for $DisplayName could not be recorded, so DAT cannot finish it. Once it is approved, complete it under Tenant administration > Multi Admin Approval > My requests (request $approvalCode)." -Severity 3
+                }
             }
         }
-        if (-not $verified) {
-            throw "Upload verification failed -- app $appId did not report committed content version $contentVersionId"
+
+        if (-not $pendingApproval) {
+            # Step 12: Verify the service actually recorded the committed content version. A PATCH
+            # that reports success but does not stick leaves an app devices can never install, so
+            # treat a mismatch as a failed attempt and retry with a fresh content version.
+            $verified = $false
+            for ($verifyAttempt = 1; $verifyAttempt -le 3; $verifyAttempt++) {
+                Start-Sleep -Seconds 5
+                try {
+                    $appState = Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -NoPagination
+                    if ("$($appState.committedContentVersion)" -eq "$contentVersionId") { $verified = $true; break }
+                    Write-DATLogEntry -Value "[Intune Upload] Verify $verifyAttempt/3: committedContentVersion is '$($appState.committedContentVersion)', expected '$contentVersionId'" -Severity 2
+                } catch {
+                    Write-DATLogEntry -Value "[Intune Upload] Verify $verifyAttempt/3 failed: $($_.Exception.Message)" -Severity 2
+                }
+            }
+            if (-not $verified) {
+                throw "Upload verification failed -- app $appId did not report committed content version $contentVersionId"
+            }
         }
 
         $contentCommitted = $true
         } catch {
             $lastUploadError = $_.Exception.Message
             Write-DATLogEntry -Value "[Intune Upload] Attempt $uploadAttempt/$MaxUploadAttempts failed for ${DisplayName}: $lastUploadError" -Severity 2
+            # Retrying cannot get past a change Multiple Admin Approval stopped: each retry deletes
+            # and recreates the app, and the policy protects those as well. Stop here.
+            if (Test-DATGraphApprovalRequired -Message "$lastUploadError") {
+                $approvalBlocked = $true
+                break
+            }
         }
         } # end content upload attempt loop
 
         if (-not $contentCommitted) {
             # Remove the content-less app so the failed package is not picked up as an existing
             # (and therefore skippable) app on the next build, and is not offered to devices.
-            Write-DATLogEntry -Value "[Intune Upload] All $MaxUploadAttempts attempts failed for $DisplayName -- removing incomplete app $appId" -Severity 3
+            $attemptsText = if ($approvalBlocked) { "Attempt $uploadAttempt was stopped by Multiple Admin Approval" } else { "All $MaxUploadAttempts attempts failed" }
+            Write-DATLogEntry -Value "[Intune Upload] $attemptsText for $DisplayName -- removing incomplete app $appId" -Severity 3
             try {
                 Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -Method DELETE | Out-Null
                 Write-DATLogEntry -Value "[Intune Upload] Incomplete app $appId removed" -Severity 2
             } catch {
                 Write-DATLogEntry -Value "[Intune Upload] Cleanup of incomplete app $appId failed: $($_.Exception.Message) -- remove it manually" -Severity 3
+                # The access policy that stopped the upload usually protects the delete too. Record the
+                # app as abandoned so builds do not take it for an existing package, and later runs
+                # retry the delete (Complete-DATIntunePendingApproval).
+                if ($approvalBlocked -and $appId) {
+                    [void](Add-DATIntunePendingApproval -Entry ([pscustomobject][ordered]@{
+                        approvalCode     = ''
+                        tenantId         = "$script:IntuneTenantId"
+                        appId            = "$appId"
+                        displayName      = $DisplayName
+                        version          = $Version
+                        contentVersionId = ''
+                        method           = ''
+                        uri              = ''
+                        body             = ''
+                        state            = 'Abandoned'
+                        submittedUtc     = (Get-Date).ToUniversalTime().ToString('o')
+                        lastStatus       = 'blocked'
+                    }))
+                }
             }
-            throw "Intune upload failed for $DisplayName after $MaxUploadAttempts attempts: $lastUploadError"
+            $failedAfter = if ($approvalBlocked) { "on attempt $uploadAttempt" } else { "after $MaxUploadAttempts attempts" }
+            if ($approvalBlocked) {
+                $approvalGuidance = Get-DATGraphApprovalGuidance
+                if (-not "$lastUploadError".Contains($approvalGuidance)) { $lastUploadError = "$lastUploadError -- $approvalGuidance" }
+            }
+            throw "Intune upload failed for $DisplayName ${failedAfter}: $lastUploadError"
         }
 
         $fileSizeMB = [math]::Round($fileSize / 1MB, 2)
-        Write-DATLogEntry -Value "[Intune Upload] SUCCESS: $DisplayName uploaded ($fileSizeMB MB) - App ID: $appId" -Severity 1
-        Set-DATRegistryValue -Name "RunningMessage" -Value "Uploaded $DisplayName ($fileSizeMB MB)" -Type String
+        if ($pendingApproval) {
+            Write-DATLogEntry -Value "[Intune Upload] PENDING APPROVAL: $DisplayName uploaded ($fileSizeMB MB) - App ID: $appId. Its content commit waits for a second admin under Multiple Admin Approval (request $approvalCode); DAT finishes it at the start of the first Intune build after the approval. $(Get-DATIntuneApprovalExpiryNote)" -Severity 2 -UpdateUI
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Waiting for admin approval: $DisplayName" -Type String
+        } else {
+            Write-DATLogEntry -Value "[Intune Upload] SUCCESS: $DisplayName uploaded ($fileSizeMB MB) - App ID: $appId" -Severity 1
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Uploaded $DisplayName ($fileSizeMB MB)" -Type String
+        }
 
         return @{
-            AppId          = $appId
-            DisplayName    = $DisplayName
-            Version        = $Version
-            ContentVersion = $contentVersionId
-            FileSize       = $fileSizeMB
+            AppId           = $appId
+            DisplayName     = $DisplayName
+            Version         = $Version
+            ContentVersion  = $contentVersionId
+            FileSize        = $fileSizeMB
+            PendingApproval = $pendingApproval
+            ApprovalCode    = $approvalCode
         }
     }
     finally {
@@ -23021,6 +26839,8 @@ function New-DATPackageScriptSet {
         [string]$CustomBIOSACPowerTitle,
         [string]$CustomBIOSACPowerBody,
         [string]$CustomBIOSACPowerActionButton,
+        # Continue button of the connect-power notice
+        [string]$CustomBIOSACPowerDismissButton,
         [string]$CustomBIOSFinalNoticeTitle,
         [string]$CustomBIOSFinalNoticeBody,
         [string]$CustomBIOSFinalNoticeActionButton,
@@ -23036,7 +26856,9 @@ function New-DATPackageScriptSet {
         # Install silently during Autopilot provisioning. When not passed, the build's setting is used.
         [bool]$SilentDuringAutopilot = $true,
         # Dell BIOS packages only: the boot logo switch for the flash command (issue #990)
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # Build stamp the install script records on the device (see Get-DATPackageStamp)
+        [AllowEmptyString()][string]$PackageStamp = ''
     )
     if (-not $PSBoundParameters.ContainsKey('ShowInstallProgress')) { $ShowInstallProgress = [bool]$script:DATShowInstallProgress }
     if (-not $PSBoundParameters.ContainsKey('SilentDuringAutopilot')) { $SilentDuringAutopilot = Get-DATBuildSilentDuringAutopilot }
@@ -23076,6 +26898,7 @@ function New-DATPackageScriptSet {
     $installScriptParams['ShowInstallProgress'] = [bool]$ShowInstallProgress
     $installScriptParams['SilentDuringAutopilot'] = [bool]$SilentDuringAutopilot
     if ($DellBIOSLogoAction -ne 'None') { $installScriptParams['DellBIOSLogoAction'] = $DellBIOSLogoAction }
+    if (-not [string]::IsNullOrEmpty($PackageStamp)) { $installScriptParams['PackageStamp'] = $PackageStamp }
     New-DATIntuneInstallScript @installScriptParams
     Write-DATLogEntry -Value "[$TargetPlatform Pipeline] Install script created: $installScriptPath" -Severity 1 -UpdateUI
 
@@ -23097,6 +26920,9 @@ function New-DATPackageScriptSet {
         if (-not [string]::IsNullOrEmpty($CustomToastDismissButton)) { $toastParams['CustomDismissButton'] = $CustomToastDismissButton }
         if ($AlarmMode) { $toastParams['AlarmMode'] = $true }
         if ($AlarmSound) { $toastParams['AlarmSound'] = $true }
+        # The BIOS prompt says "Pressing the Update button will trigger a restart" unless it knows
+        # automatic restart is off (the preview already showed the no-restart wording)
+        if ($DisableRestart -and $UpdateType -eq 'BIOS') { $toastParams['DisableRestart'] = $true }
         New-DATIntuneToastScript @toastParams
         Write-DATLogEntry -Value "[$TargetPlatform Pipeline] Toast script created: $toastScriptPath" -Severity 1 -UpdateUI
 
@@ -23170,15 +26996,18 @@ function New-DATPackageScriptSet {
             New-DATIntuneToastScript -OutputPath $biosIssuesToastPath -UpdateType 'BIOSIssues' @biosIssuesParams
             Write-DATLogEntry -Value "[$TargetPlatform Pipeline] BIOS issues toast script created: $biosIssuesToastPath" -Severity 1 -UpdateUI
 
-            # AC-power-required toast: shown when a BIOS update is deferred because the
-            # device is running on battery. Reuses the BIOS Issues warning styling but
-            # carries an actionable, self-remediable message (connect AC power).
+            # AC-power-required toast: shown when the device is on battery before a BIOS flash.
+            # Before a Dell, HP or Lenovo flash the install waits with it, and its Continue button
+            # turns on once the charger is connected; after a flash tool has refused to run on
+            # battery it is a notice with Close only. Only custom texts are passed: the default
+            # wording differs between the two (see New-DATIntuneToastScript).
             $biosACPowerToastPath = Join-Path $stagingDir "Show-StatusToast-BIOSACPower.ps1"
             $biosACPowerParams = @{} + $statusToastParams
-            $biosACPowerParams['CustomToastTitle'] = if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $CustomBIOSACPowerTitle } else { 'BIOS Update Paused - Connect Power' }
-            $biosACPowerParams['CustomToastBody']  = if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $CustomBIOSACPowerBody } else { 'Your device needs to install a BIOS firmware update, but it must be connected to AC power first. Please plug in your charger - the update will continue automatically the next time it runs.' }
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerTitle)) { $biosACPowerParams['CustomToastTitle'] = $CustomBIOSACPowerTitle }
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerBody)) { $biosACPowerParams['CustomToastBody'] = $CustomBIOSACPowerBody }
             if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerActionButton)) { $biosACPowerParams['CustomActionButton'] = $CustomBIOSACPowerActionButton }
-            New-DATIntuneToastScript -OutputPath $biosACPowerToastPath -UpdateType 'BIOSIssues' @biosACPowerParams
+            if (-not [string]::IsNullOrEmpty($CustomBIOSACPowerDismissButton)) { $biosACPowerParams['CustomDismissButton'] = $CustomBIOSACPowerDismissButton }
+            New-DATIntuneToastScript -OutputPath $biosACPowerToastPath -UpdateType 'BIOSACPower' @biosACPowerParams
             Write-DATLogEntry -Value "[$TargetPlatform Pipeline] BIOS AC-power toast script created: $biosACPowerToastPath" -Severity 1 -UpdateUI
 
             # Final deferral notice: shown (bypassing Focus Assist via alarm mode) on the
@@ -23188,6 +27017,8 @@ function New-DATPackageScriptSet {
             $biosFinalNoticeParams = @{} + $statusToastParams
             $biosFinalNoticeParams['AlarmMode'] = $true
             if ($AlarmSound) { $biosFinalNoticeParams['AlarmSound'] = $true }
+            # With automatic restart off, the default notice adds when the deadline restarts the device
+            if ($DisableRestart) { $biosFinalNoticeParams['DisableRestart'] = $true }
             if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeTitle)) { $biosFinalNoticeParams['CustomToastTitle'] = $CustomBIOSFinalNoticeTitle }
             if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeBody))  { $biosFinalNoticeParams['CustomToastBody']  = $CustomBIOSFinalNoticeBody }
             if (-not [string]::IsNullOrEmpty($CustomBIOSFinalNoticeActionButton)) { $biosFinalNoticeParams['CustomActionButton'] = $CustomBIOSFinalNoticeActionButton }
@@ -23229,7 +27060,7 @@ function ConvertFrom-DATCustomToastTextsJson {
     if ($UpdateType -eq 'BIOS') {
         $map['Toast_BIOSSuccess']     = @{ Title = 'CustomBIOSSuccessTitle'; Body = 'CustomBIOSSuccessBody'; ActionButton = 'CustomBIOSSuccessActionButton'; DismissButton = 'CustomBIOSSuccessDismissButton' }
         $map['Toast_BIOSIssues']      = @{ Title = 'CustomBIOSIssuesTitle'; Body = 'CustomBIOSIssuesBody'; ActionButton = 'CustomBIOSIssuesActionButton' }
-        $map['Toast_BIOSACPower']     = @{ Title = 'CustomBIOSACPowerTitle'; Body = 'CustomBIOSACPowerBody'; ActionButton = 'CustomBIOSACPowerActionButton' }
+        $map['Toast_BIOSACPower']     = @{ Title = 'CustomBIOSACPowerTitle'; Body = 'CustomBIOSACPowerBody'; ActionButton = 'CustomBIOSACPowerActionButton'; DismissButton = 'CustomBIOSACPowerDismissButton' }
         $map['Toast_BIOSFinalNotice'] = @{ Title = 'CustomBIOSFinalNoticeTitle'; Body = 'CustomBIOSFinalNoticeBody'; ActionButton = 'CustomBIOSFinalNoticeActionButton' }
     } else {
         $map['Toast_Success'] = @{ Title = 'CustomSuccessTitle'; Body = 'CustomSuccessBody'; ActionButton = 'CustomSuccessActionButton' }
@@ -23265,7 +27096,7 @@ function Get-DATToastTestScriptParts {
         [ValidateSet('Drivers','BIOS')][string]$UpdateType = 'Drivers',
         [switch]$DisableToast
     )
-    $parts = @{ ToastGate = ''; ToastFunctions = ''; FocusAssistBlock = '' }
+    $parts = @{ ToastGate = ''; ToastFunctions = ''; FocusAssistBlock = ''; ACPowerFunctions = '' }
 
     if (-not $DisableToast) {
         $gateMatch = [regex]::Match($InstallScriptContent, '(?ms)^[ \t]*# --- Toast Notification Gate ---.*?# --- End Toast Notification Gate ---')
@@ -23287,6 +27118,10 @@ function Get-DATToastTestScriptParts {
         $focusMatch = [regex]::Match($InstallScriptContent, '(?ms)^[ \t]*# -- Focus Assist / DND Check Before Restart --.*?(?=^[ \t]*if \(\$focusAssistBlocking\) \{)')
         if (-not $focusMatch.Success) { throw 'The restart Focus Assist check was not found in the generated BIOS install script' }
         $parts.FocusAssistBlock = $focusMatch.Value
+        # The AC power check and connect-power prompt, run for real by the test (they never exit)
+        $acMatch = [regex]::Match($InstallScriptContent, '(?ms)^# --- AC Power ---.*?^# --- End AC Power ---')
+        if (-not $acMatch.Success) { throw 'The AC power functions were not found in the generated BIOS install script' }
+        $parts.ACPowerFunctions = $acMatch.Value
     }
     return $parts
 }
@@ -23352,6 +27187,7 @@ function New-DATToastTestScript {
     $silentDuringAutopilot = if ($setParams.ContainsKey('SilentDuringAutopilot')) { [bool]$setParams['SilentDuringAutopilot'] } else { Get-DATBuildSilentDuringAutopilot }
     $content = $content.Replace('{{SILENT_DURING_AUTOPILOT}}', $(if ($silentDuringAutopilot) { '$true' } else { '$false' }))
     $content = $content.Replace('{{FOCUS_ASSIST_BLOCK}}', $parts.FocusAssistBlock)
+    $content = $content.Replace('{{ACPOWER_FUNCTIONS}}', $parts.ACPowerFunctions)
     $content = $content.Replace('{{UPDATE_TYPE}}', $UpdateType)
     $content = $content.Replace('{{SIMULATED_OUTCOME}}', $SimulatedOutcome)
     $content = $content.Replace('{{TARGET_PLATFORM}}', $TargetPlatform)
@@ -23686,7 +27522,7 @@ function Invoke-DATToastTestPackageCreation {
     $scriptsDir = Join-Path $PackageDestination "IntuneScripts\DAT Toast Test\$UpdateType"
     $outputDir  = Join-Path $PackageDestination "IntuneWin\DAT Toast Test\$UpdateType"
     foreach ($dir in @($stagingDir, $scriptsDir, $outputDir)) {
-        if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+        Remove-DATProtectedDirectory -Path $dir -Context 'Toast test package'
         [void](New-DATProtectedDirectory -Path $dir -Context 'Toast test package')
     }
     try {
@@ -23795,6 +27631,7 @@ function Invoke-DATIntunePackageCreation {
         [string]$CustomBIOSACPowerTitle,
         [string]$CustomBIOSACPowerBody,
         [string]$CustomBIOSACPowerActionButton,
+        [string]$CustomBIOSACPowerDismissButton,
         [string]$CustomBIOSFinalNoticeTitle,
         [string]$CustomBIOSFinalNoticeBody,
         [string]$CustomBIOSFinalNoticeActionButton,
@@ -23805,7 +27642,9 @@ function Invoke-DATIntunePackageCreation {
         [switch]$ShowBrandingBannerAllToasts,
         # Dell BIOS packages only: the boot logo switch for the flash command (issue #990).
         # Passed on to New-DATPackageScriptSet with the other matching parameters.
-        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None'
+        [ValidateSet('None', 'Preserve', 'Restore')][string]$DellBIOSLogoAction = 'None',
+        # Surface driver packs: the lowest Windows build the pack installs on (see Get-DATMinimumBuildCheck)
+        [AllowEmptyString()][string]$MinimumWindowsBuild = ''
     )
     if (-not [string]::IsNullOrEmpty($IntuneAuthToken)) {
         $script:IntuneAuthToken = $IntuneAuthToken
@@ -23854,14 +27693,38 @@ function Invoke-DATIntunePackageCreation {
 
     # --- Duplicate detection: skip if same displayName + version already exists in Intune ---
     # CreateIntuneWinOnly builds the package offline only, so the Intune duplicate query is skipped.
+    # Set when Force update could not delete the existing app: a second app with the same name and
+    # version is then not created next to it.
+    $forceDeleteError = $null
+    $forceDeleteAppId = $null
     if (-not $CreateIntuneWinOnly) {
     try {
         Write-DATLogEntry -Value "[Intune Pipeline] Checking for existing package: $displayName (version $version)" -Severity 1
         $escapedName = $displayName -replace "'", "''"
         $filterUri = "/deviceAppManagement/mobileApps?`$filter=isof('microsoft.graph.win32LobApp') and displayName eq '$escapedName'"
         $existingApps = Invoke-DATGraphRequest -Uri $filterUri
+        # An app whose content commit was rejected, or stopped by Multiple Admin Approval, has no
+        # content and DAT could not delete it. It is not a package, so it does not count as existing.
+        $abandonedAppIds = @(Get-DATIntuneAbandonedAppId)
+        if ($existingApps -and $abandonedAppIds.Count -gt 0) {
+            $existingApps = @($existingApps | Where-Object { $abandonedAppIds -notcontains "$($_.id)" })
+        }
         if ($existingApps) {
             $matchingApp = $existingApps | Where-Object { $_.displayVersion -eq $version }
+            # Uploaded by an earlier run, its content commit still waits for Multiple Admin Approval.
+            # It is neither current (it has no content yet) nor replaced: Intune refuses another
+            # change, a Force update's delete included, while a request for the app is open.
+            $matchingAppIds = @($matchingApp | ForEach-Object { "$($_.id)" } | Where-Object { $_ })
+            $awaitingEntry = if ($matchingAppIds.Count -gt 0) {
+                @(Get-DATIntuneAwaitingApproval) | Where-Object { $matchingAppIds -contains "$($_.appId)" } | Select-Object -First 1
+            } else { $null }
+            if ($awaitingEntry) {
+                $awaitingAppId = "$($awaitingEntry.appId)"
+                $forceNote = if ($ForceUpdate) { ' Force update cannot replace it while the request is open.' } else { '' }
+                Write-DATLogEntry -Value "[Intune Pipeline] SKIPPED: '$displayName' version $version is waiting for Multiple Admin Approval of its content commit (App ID: $awaitingAppId, request $($awaitingEntry.approvalCode)).$forceNote DAT finishes it at the start of the first Intune build after the approval." -Severity 2 -UpdateUI
+                Set-DATRegistryValue -Name "RunningMessage" -Value "Waiting for admin approval: $OEM $Model" -Type String
+                return @{ AppId = $awaitingAppId; Skipped = $true; PendingApproval = $true }
+            }
             if ($matchingApp -and -not $ForceUpdate) {
                 $appId = $matchingApp.id
                 if ($appId -is [array]) { $appId = $appId[0] }
@@ -23886,14 +27749,33 @@ function Invoke-DATIntunePackageCreation {
                 if ($appId -is [array]) { $appId = $appId[0] }
                 Write-DATLogEntry -Value "[Intune Pipeline] FORCE UPDATE: Removing existing app '$displayName' (App ID: $appId) before re-creation" -Severity 1 -UpdateUI
                 Set-DATRegistryValue -Name "RunningMessage" -Value "Force update: removing existing $OEM $Model..." -Type String
-                Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -Method DELETE | Out-Null
-                Write-DATLogEntry -Value "[Intune Pipeline] Existing app deleted. Proceeding with fresh creation." -Severity 1
+                try {
+                    Invoke-DATGraphRequest -Uri "/deviceAppManagement/mobileApps/$appId" -Method DELETE | Out-Null
+                    Write-DATLogEntry -Value "[Intune Pipeline] Existing app deleted. Proceeding with fresh creation." -Severity 1
+                } catch {
+                    # Already gone is as good as deleted. Any other refusal (Multiple Admin Approval
+                    # protects deletes as well) stops the package below rather than creating a
+                    # duplicate, which the duplicate check's own catch would otherwise do.
+                    if ("$($_.Exception.Message)" -match '(?i)\b404\b|ResourceNotFound|NotFound') {
+                        Write-DATLogEntry -Value "[Intune Pipeline] Existing app $appId was already deleted. Proceeding with fresh creation." -Severity 1
+                    } else {
+                        $forceDeleteError = "$($_.Exception.Message)"
+                        $forceDeleteAppId = "$appId"
+                    }
+                }
             }
         }
-        Write-DATLogEntry -Value "[Intune Pipeline] No existing package found -- proceeding with creation" -Severity 1
+        if ($null -eq $forceDeleteError) {
+            Write-DATLogEntry -Value "[Intune Pipeline] No existing package found -- proceeding with creation" -Severity 1
+        }
     } catch {
         Write-DATLogEntry -Value "[Intune Pipeline] Duplicate check failed ($($_.Exception.Message)) -- proceeding with creation" -Severity 2
     }
+    }
+    if ($null -ne $forceDeleteError) {
+        Write-DATLogEntry -Value "[Intune Pipeline] FAILED: Force update could not delete the existing app '$displayName' (App ID: $forceDeleteAppId), so no new app was created next to it: $forceDeleteError" -Severity 3 -UpdateUI
+        Set-DATRegistryValue -Name "RunningMessage" -Value "Force update failed: $OEM $Model" -Type String
+        throw "Force update could not delete the existing app '$displayName' (App ID: $forceDeleteAppId), so no new app was created next to it. Delete it in the Intune admin center, then build again. $forceDeleteError"
     }
 
     # Create staging directory for the package. Filesystem-safe folder segments (issue #956) --
@@ -23905,18 +27787,18 @@ function Invoke-DATIntunePackageCreation {
     # Staging is what IntuneWinAppUtil packages verbatim and scripts holds the generated installer
     # until it is copied in, so both are restricted at creation rather than checked afterwards.
     $stagingDir = Join-Path $PackageDestination "IntuneStaging\$pkgSubDir"
-    if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $stagingDir -Context 'Intune staging'
     $stagingProtected = New-DATProtectedDirectory -Path $stagingDir -Context 'Intune staging'
 
     $scriptsDir = Join-Path $PackageDestination "IntuneScripts\$pkgSubDir"
-    if (Test-Path $scriptsDir) { Remove-Item $scriptsDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $scriptsDir -Context 'Intune scripts'
     [void](New-DATProtectedDirectory -Path $scriptsDir -Context 'Intune scripts')
 
     $outputDir = Join-Path $PackageDestination "IntuneWin\$pkgSubDir"
-    if (Test-Path $outputDir) { Remove-Item $outputDir -Recurse -Force }
+    Remove-DATProtectedDirectory -Path $outputDir -Context 'Intune output'
     [void](New-DATProtectedDirectory -Path $outputDir -Context 'Intune output')
 
-    # A destination that cannot carry an ACL -- a UNC share or non-NTFS volume -- is not fatal,
+    # A destination that cannot carry an ACL -- some shares, or a non-NTFS volume -- is not fatal,
     # because those are ordinary package destinations. Name who else can write there instead, since
     # the package is built from whatever is in that folder at the moment the tool runs.
     if (-not $stagingProtected) {
@@ -23941,7 +27823,10 @@ function Invoke-DATIntunePackageCreation {
 
         # Steps 1b-2b: HP password BIN, install script and toast scripts. Shared with the
         # ConfigMgr Application pipeline -- see New-DATPackageScriptSet.
-        $scriptSetParams = @{ StagingDir = $stagingDir; Version = $version }
+        # One build stamp for both scripts: the install records it, the requirement rule compares
+        # with it, so an older version still assigned cannot reinstall over this one.
+        $packageStamp = Get-DATPackageStamp
+        $scriptSetParams = @{ StagingDir = $stagingDir; Version = $version; PackageStamp = $packageStamp }
         $scriptSetCmd = Get-Command New-DATPackageScriptSet
         foreach ($key in $PSBoundParameters.Keys) {
             if ($scriptSetCmd.Parameters.ContainsKey($key) -and -not $scriptSetParams.ContainsKey($key)) {
@@ -23955,7 +27840,8 @@ function Invoke-DATIntunePackageCreation {
         $requirementScriptPath = Join-Path $scriptsDir "Require-$OEMPath-$($ModelPath -replace '\s+','-').ps1"
         New-DATIntuneRequirementScript -OutputPath $requirementScriptPath -OEM $OEM -Model $Model `
             -Baseboards $Baseboards -OS $OS -Version $version -UpdateType $UpdateType `
-            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson
+            -ReleaseDate $ReleaseDate -MaintenanceWindowsJson $MaintenanceWindowsJson -PackageStamp $packageStamp `
+            -MinimumWindowsBuild $MinimumWindowsBuild
         Write-DATLogEntry -Value "[Intune Pipeline] Requirement script created: $requirementScriptPath" -Severity 1 -UpdateUI
 
         # Step 4: Generate detection script (stored separately, not in the .intunewin)
@@ -23963,7 +27849,7 @@ function Invoke-DATIntunePackageCreation {
         $detectionScriptPath = Join-Path $scriptsDir "Detect-$OEMPath-$($ModelPath -replace '\s+','-').ps1"
         New-DATIntuneDetectionScript -OutputPath $detectionScriptPath -OEM $OEM -Model $Model `
             -Baseboards $Baseboards -OS $OS -Version $version -UpdateType $UpdateType `
-            -ReleaseDate $ReleaseDate
+            -ReleaseDate $ReleaseDate -MinimumWindowsBuild $MinimumWindowsBuild
         Write-DATLogEntry -Value "[Intune Pipeline] Detection script created: $detectionScriptPath" -Severity 1 -UpdateUI
 
         # Debug output: copy staging and script content to debug folder for validation
@@ -24067,8 +27953,13 @@ function Invoke-DATIntunePackageCreation {
             -CustomIconPath $customIconPath `
             -RoleScopeTagIds $scopeTagIds
 
-        Write-DATLogEntry -Value "[Intune Pipeline] SUCCESS: $displayName uploaded to Intune (App ID: $($result.AppId))" -Severity 1 -UpdateUI
-        Set-DATRegistryValue -Name "RunningMessage" -Value "Intune package created: $OEM $Model ($intuneWinSize MB)" -Type String
+        if ($result.PendingApproval) {
+            Write-DATLogEntry -Value "[Intune Pipeline] PENDING APPROVAL: $displayName uploaded to Intune (App ID: $($result.AppId)); its content commit waits for a second admin under Multiple Admin Approval" -Severity 2 -UpdateUI
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Waiting for admin approval: $OEM $Model" -Type String
+        } else {
+            Write-DATLogEntry -Value "[Intune Pipeline] SUCCESS: $displayName uploaded to Intune (App ID: $($result.AppId))" -Severity 1 -UpdateUI
+            Set-DATRegistryValue -Name "RunningMessage" -Value "Intune package created: $OEM $Model ($intuneWinSize MB)" -Type String
+        }
 
         return $result
     } catch {
@@ -24888,7 +28779,14 @@ function Find-DATDriverCatalogVersion {
     # Narrow by OS build when present (e.g. "25H2") and it does not eliminate every candidate
     if (-not [string]::IsNullOrEmpty($OS)) {
         $osBuild = ($OS -split '\s+') | Where-Object { $_ -match '^\d+H\d+$' } | Select-Object -First 1
-        if (-not [string]::IsNullOrEmpty($osBuild)) {
+        # A Surface pack is named for the lowest release it installs on, so its rows say which one is
+        # right for this release. This has to be the pack the download picks, or the version compared
+        # with the existing package is another pack's.
+        $surfaceSelection = if ($OEM -eq 'Microsoft') { Select-DATSurfaceDriverPack -Entry $boardMatches -WindowsBuild "$osBuild" } else { $null }
+        if ($surfaceSelection -and $surfaceSelection.HasReleaseData) {
+            if ($null -eq $surfaceSelection.Entry) { return '' }
+            $boardMatches = @($surfaceSelection.Entry)
+        } elseif (-not [string]::IsNullOrEmpty($osBuild)) {
             $osMatches = @($boardMatches | Where-Object {
                 $entryOS = $_.SupportedOS
                 if ([string]::IsNullOrEmpty($entryOS)) { return $true }
@@ -25048,6 +28946,30 @@ function Start-DATBiosDownload {
     return $destFile
 }
 
+function Save-DATFlash64WWithWebRequest {
+    <#
+    .SYNOPSIS
+        Downloads Dell's Flash64W ZIP with Invoke-WebRequest. Returns $true when it worked.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$OutFile
+    )
+    try {
+        $proxyParams = Get-DATWebRequestProxy
+        if ($proxyParams -isnot [hashtable]) { $proxyParams = @{} }
+        $webHeaders = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 120 -Headers $webHeaders @proxyParams -ErrorAction Stop | Out-Null
+        Write-DATLogEntry -Value "[Flash64W] Download complete: $([math]::Round((Get-Item $OutFile).Length / 1KB, 1)) KB" -Severity 1
+        return $true
+    } catch {
+        Write-DATLogEntry -Value "[Flash64W] Download failed: $($_.Exception.Message)" -Severity 3
+        return $false
+    }
+}
+
 function Get-DATFlash64W {
     <#
     .SYNOPSIS
@@ -25057,16 +28979,24 @@ function Get-DATFlash64W {
         The ZIP contains Flash64W.exe in a subfolder.
     .PARAMETER DestinationDir
         Directory where Flash64W.exe should be placed.
+        Flash64W.exe goes into the BIOS package and runs on endpoints, so every copy -- one
+        already in the folder or one just downloaded -- must carry a valid Dell signature. A copy
+        that does not is deleted and never staged.
     .OUTPUTS
-        [bool] $true if Flash64W.exe is present in DestinationDir after the call, $false otherwise.
+        [bool] $true if a Dell-signed Flash64W.exe is present in DestinationDir after the call, $false otherwise.
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$DestinationDir
     )
 
-    # Already present -- nothing to do
+    # Already present -- use it only when Dell signed it
     $existing = Get-ChildItem -Path $DestinationDir -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($existing -and -not (Test-DATFileSignature -FilePath $existing.FullName -AllowedPublishers $script:DATDellFlashPublishers -Context 'Flash64W')) {
+        Write-DATLogEntry -Value "[Flash64W] Existing copy is not signed by Dell -- removing it and downloading a fresh copy: $($existing.FullName)" -Severity 3
+        Get-ChildItem -Path $DestinationDir -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        $existing = $null
+    }
     if ($existing) {
         Write-DATLogEntry -Value "[Flash64W] Already present: $($existing.FullName)" -Severity 1
         # Ensure it is in the root of DestinationDir (not buried in a sub-folder)
@@ -25089,26 +29019,24 @@ function Get-DATFlash64W {
     if (-not (Test-Path $tempDir)) { New-Item -Path $tempDir -ItemType Directory -Force | Out-Null }
     if (-not (Test-Path $zipExtract)) { New-Item -Path $zipExtract -ItemType Directory -Force | Out-Null }
 
-    # Download the ZIP. Dell's CDN (dl.dell.com / Akamai) rejects PowerShell's
+    # Download the ZIP. Dell's CDN (dl.dell.com / Akamai) has rejected PowerShell's
     # Invoke-WebRequest engine with HTTP 403 even when a browser User-Agent is supplied
-    # (issue #852 / #790). curl.exe negotiates the request like a browser and is the same
-    # engine used for every other OEM download in this tool, so attempt curl first and
-    # only fall back to Invoke-WebRequest if curl is unavailable or also fails.
+    # (issue #852 / #790), and curl.exe gets through, so curl goes first. With Download Engine set
+    # to .NET HttpClient the order is reversed (#1026): curl then runs only if Dell refuses the
+    # .NET request, because a Dell BIOS package cannot be built without this file.
     $downloaded = $false
+    $webRequestTried = $false
 
-    # Resolve curl: prefer the bundled binary, otherwise the system curl.exe
-    # (built in on Windows 10 1803+).
-    $curlExe = $null
-    if (-not [string]::IsNullOrEmpty($global:ToolsDirectory)) {
-        $curlExe = Get-ChildItem -Path "$global:ToolsDirectory" -Recurse -Filter 'Curl.exe' -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    if ([string]::IsNullOrEmpty($curlExe) -or -not (Test-Path -Path $curlExe)) {
-        $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (Test-Path -Path $systemCurl) { $curlExe = $systemCurl }
+    if (Test-DATHttpClientEngineSelected) {
+        Write-DATLogEntry -Value "[Flash64W] Download engine set to .NET HttpClient -- curl is only used if that fails" -Severity 1
+        $downloaded = Save-DATFlash64WWithWebRequest -Uri $flash64Url -OutFile $zipFile
+        $webRequestTried = $true
     }
 
-    if (-not [string]::IsNullOrEmpty($curlExe) -and (Test-Path -Path $curlExe)) {
+    # The same curl as every other download: a bundled copy only when it is signed or pinned
+    $curlExe = if ($downloaded) { $null } else { Resolve-DATCurlExecutable }
+
+    if (-not [string]::IsNullOrEmpty($curlExe)) {
         $curlProxyCfgFile = New-DATCurlProxyConfigFile
         try {
             Write-DATLogEntry -Value "[Flash64W] Downloading via curl: $curlExe" -Severity 1
@@ -25146,18 +29074,9 @@ function Get-DATFlash64W {
     }
 
     # Fallback: Invoke-WebRequest with browser-like headers
-    if (-not $downloaded) {
-        try {
-            Write-DATLogEntry -Value "[Flash64W] Falling back to Invoke-WebRequest" -Severity 1
-            $proxyParams = Get-DATWebRequestProxy
-            if ($proxyParams -isnot [hashtable]) { $proxyParams = @{} }
-            $webHeaders = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-            Invoke-WebRequest -Uri $flash64Url -OutFile $zipFile -UseBasicParsing -TimeoutSec 120 -Headers $webHeaders @proxyParams -ErrorAction Stop
-            $downloaded = $true
-            Write-DATLogEntry -Value "[Flash64W] Download complete: $([math]::Round((Get-Item $zipFile).Length / 1KB, 1)) KB" -Severity 1
-        } catch {
-            Write-DATLogEntry -Value "[Flash64W] Download failed: $($_.Exception.Message)" -Severity 3
-        }
+    if (-not $downloaded -and -not $webRequestTried) {
+        Write-DATLogEntry -Value "[Flash64W] Falling back to Invoke-WebRequest" -Severity 1
+        $downloaded = Save-DATFlash64WWithWebRequest -Uri $flash64Url -OutFile $zipFile
     }
 
     if (-not $downloaded) {
@@ -25171,6 +29090,11 @@ function Get-DATFlash64W {
         Write-DATLogEntry -Value "[Flash64W] Extracting ZIP archive" -Severity 1
         Expand-DATArchiveSafely -Path $zipFile -DestinationPath $zipExtract
         $flash64File = Get-ChildItem -Path $zipExtract -Filter 'Flash64W.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($flash64File -and -not (Test-DATFileSignature -FilePath $flash64File.FullName -AllowedPublishers $script:DATDellFlashPublishers -Context 'Flash64W')) {
+            # Fetched over HTTPS from Dell, but it runs on endpoints: an unsigned copy is not staged
+            Write-DATLogEntry -Value "[Flash64W] Downloaded Flash64W.exe is not signed by Dell -- refusing to stage it" -Severity 3
+            $flash64File = $null
+        }
         if ($flash64File) { $extracted = $true }
     } catch {
         Write-DATLogEntry -Value "[Flash64W] ZIP extraction failed: $($_.Exception.Message)" -Severity 3
@@ -25629,29 +29553,26 @@ function Invoke-DATBiosPackaging {
     try {
         if ($wimEngine -eq 'wimlib') {
             $wimlibExe = Join-Path (Join-Path $global:ToolsDirectory 'Wimlib') 'wimlib-imagex.exe'
-            if (Test-Path $wimlibExe) {
+            if ((Test-Path $wimlibExe) -and (Test-DATWimlibTrusted -WimlibExe $wimlibExe)) {
                 Write-DATLogEntry -Value "[BIOS] Using wimlib-imagex for WIM creation" -Severity 1
                 $proc = Start-Process -FilePath $wimlibExe `
                     -ArgumentList "capture `"$extractDir`" `"$wimFile`" `"BIOS - $OEM $Model`" --compress=XPRESS --threads=0 --no-acls" `
                     -WindowStyle Hidden -Wait -PassThru
                 if ($proc.ExitCode -ne 0) { throw "wimlib-imagex exited with code $($proc.ExitCode)" }
             } else {
-                Write-DATLogEntry -Value "[BIOS] wimlib not found -- falling back to DISM" -Severity 2
+                Write-DATLogEntry -Value "[BIOS] wimlib not found or failed its integrity check -- falling back to DISM" -Severity 2
                 New-WindowsImage -ImagePath $wimFile -CapturePath $extractDir -Name "BIOS - $OEM $Model" -Description "BIOS $Version" -ErrorAction Stop | Out-Null
             }
         } elseif ($wimEngine -eq '7zip') {
-            $7zipExe = $null
-            foreach ($c in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
-                if (Test-Path $c) { $7zipExe = $c; break }
-            }
-            if (-not $7zipExe) { try { $7zipExe = (Get-Command '7z.exe' -ErrorAction Stop).Source } catch { } }
+            # Only a trusted 7z.exe (signed, pinned, or in an admin-only folder) is used
+            $7zipExe = Get-DAT7ZipPath
             if (-not [string]::IsNullOrEmpty($7zipExe) -and (Test-Path $7zipExe)) {
                 Write-DATLogEntry -Value "[BIOS] Using 7-Zip for WIM creation" -Severity 1
                 $proc = Start-Process -FilePath $7zipExe -ArgumentList "a -twim `"$wimFile`" `"$extractDir\*`" -mx=1" `
                     -WindowStyle Hidden -Wait -PassThru
                 if ($proc.ExitCode -ne 0) { throw "7-Zip exited with code $($proc.ExitCode)" }
             } else {
-                Write-DATLogEntry -Value "[BIOS] 7-Zip not found -- falling back to DISM" -Severity 2
+                Write-DATLogEntry -Value "[BIOS] No trusted 7z.exe found -- falling back to DISM" -Severity 2
                 New-WindowsImage -ImagePath $wimFile -CapturePath $extractDir -Name "BIOS - $OEM $Model" -Description "BIOS $Version" -ErrorAction Stop | Out-Null
             }
         } else {
@@ -25716,11 +29637,19 @@ function Get-DATTelemetryConfig {
     }
 
     $configUrl = $global:DATConfigUrl
-    $localPath = Join-Path $global:ScriptDirectory 'Data\DATAPIConfig.json'
+    # The last-known-good copy is cached in the data directory (Settings); the copy shipped in the
+    # program directory's Data folder is read-only (a Gallery module folder is replaced by
+    # Update-Module) and is the fallback behind it.
+    $localPath = Join-Path (Get-DATSettingsDirectory) 'DATAPIConfig.json'
+    $shippedPath = Join-Path $global:ScriptDirectory 'Data\DATAPIConfig.json'
+    $localCandidates = @($localPath, $shippedPath)
 
     if ($LocalOnly) {
-        if (-not (Test-Path -LiteralPath $localPath)) { return $null }
-        try { return (Get-Content -LiteralPath $localPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
+        foreach ($candidate in $localCandidates) {
+            if (-not (Test-Path -LiteralPath $candidate)) { continue }
+            try { return (Get-Content -LiteralPath $candidate -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop) } catch { }
+        }
+        return $null
     }
 
     # 1. Prefer the remote copy. On success, cache it locally as the last-known-good fallback.
@@ -25745,18 +29674,19 @@ function Get-DATTelemetryConfig {
         Write-DATLogEntry -Value "[Telemetry] Failed to fetch remote config from $configUrl : $($_.Exception.Message) -- falling back to local copy" -Severity 2
     }
 
-    # 2. Fall back to the cached/bundled local copy so a GitHub outage cannot break the tool.
-    if (Test-Path -LiteralPath $localPath) {
+    # 2. Fall back to the cached, then the bundled, local copy so a GitHub outage cannot break the tool.
+    foreach ($candidate in $localCandidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
-            $localRaw = Get-Content -LiteralPath $localPath -Raw -ErrorAction Stop
+            $localRaw = Get-Content -LiteralPath $candidate -Raw -ErrorAction Stop
             $local = $localRaw | ConvertFrom-Json -ErrorAction Stop
             if ($null -ne $local -and -not [string]::IsNullOrEmpty($local.apiBaseUrl)) {
                 $script:DATTelemetryConfig = $local
-                Write-DATLogEntry -Value "[Telemetry] Using local fallback config: $localPath (apiBaseUrl: $($local.apiBaseUrl))" -Severity 2
+                Write-DATLogEntry -Value "[Telemetry] Using local fallback config: $candidate (apiBaseUrl: $($local.apiBaseUrl))" -Severity 2
                 return $script:DATTelemetryConfig
             }
         } catch {
-            Write-DATLogEntry -Value "[Telemetry] Local fallback config unreadable ($localPath): $($_.Exception.Message)" -Severity 2
+            Write-DATLogEntry -Value "[Telemetry] Local fallback config unreadable ($candidate): $($_.Exception.Message)" -Severity 2
         }
     }
 
@@ -26435,10 +30365,7 @@ function Get-DATHPSoftPaqManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'HPSoftPaqManifest.json')
 }
 
@@ -26450,10 +30377,7 @@ function Get-DATDellLatestManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'DellLatestManifest.json')
 }
 
@@ -26595,29 +30519,84 @@ function Get-DATLatestDriverCadence {
     return $v
 }
 
+function ConvertTo-DATCadenceDate {
+    <#
+    .SYNOPSIS
+        Reads a Latest Drivers manifest timestamp (lastChecked) as a local [datetime], or $null.
+    .DESCRIPTION
+        The manifests store it as ISO 8601 (Get-Date -Format 'o'). PowerShell 7's ConvertFrom-Json
+        turns that into a [datetime], and passing it on as "$($entry.lastChecked)" gave the invariant
+        text 11/12/2026, which the cadence gate then parsed in the machine's culture. Day-first
+        cultures (en-AU, en-GB) read 12 November as 11 December, so the cadence restarted from the
+        wrong date and blocked builds weeks past the "next eligible" date the log showed. A
+        [datetime] is used as it is, and text is parsed as invariant or ISO, never in the culture.
+    #>
+    [CmdletBinding()]
+    [OutputType([datetime])]
+    param ([AllowNull()][object]$Value)
+
+    if ($null -eq $Value) { return $null }
+    $date = $null
+    if ($Value -is [datetime]) {
+        $date = [datetime]$Value
+    } elseif ($Value -is [System.DateTimeOffset]) {
+        $date = $Value.LocalDateTime
+    } else {
+        $text = "$Value".Trim()
+        if ([string]::IsNullOrEmpty($text)) { return $null }
+        $parsed = [datetime]::MinValue
+        if (-not [datetime]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) { return $null }
+        $date = $parsed
+    }
+    if ($date.Kind -eq [System.DateTimeKind]::Utc) { $date = $date.ToLocalTime() }
+    return $date
+}
+
+function Get-DATLatestCadenceNextDue {
+    <#
+    .SYNOPSIS
+        The date a Latest Drivers package can next be rebuilt: the last check plus the cadence.
+        $null when the timestamp is missing or unreadable, or the cadence is Off or unknown.
+    .DESCRIPTION
+        The cadence gate and the "next eligible" date it logs both come from here, so the log can
+        no longer name one date while the gate applies another.
+    #>
+    [CmdletBinding()]
+    [OutputType([datetime])]
+    param (
+        [AllowNull()][object]$LastActivity,
+        [AllowEmptyString()][AllowNull()][string]$Cadence
+    )
+    $last = ConvertTo-DATCadenceDate -Value $LastActivity
+    if ($null -eq $last) { return $null }
+    switch ($Cadence) {
+        'Daily'   { return $last.AddDays(1) }
+        'Weekly'  { return $last.AddDays(7) }
+        'Monthly' { return $last.AddMonths(1) }
+        default   { return $null }
+    }
+}
+
 function Test-DATLatestCadenceElapsed {
     <#
     .SYNOPSIS
         Returns $true when the cadence window has elapsed since $LastActivity, i.e. a rebuild
         evaluation is due. Returns $true for cadence 'Off' or a missing/unparseable timestamp.
+    .DESCRIPTION
+        $LastActivity is the manifest's lastChecked as read from JSON: an ISO string (Windows
+        PowerShell) or a [datetime] (PowerShell 7). Pass it as it is, not inside a string.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param (
-        [AllowEmptyString()][AllowNull()][string]$LastActivity,
+        [AllowNull()][object]$LastActivity,
         [AllowEmptyString()][AllowNull()][string]$Cadence
     )
     if ([string]::IsNullOrWhiteSpace($Cadence) -or $Cadence -eq 'Off') { return $true }
-    if ([string]::IsNullOrWhiteSpace($LastActivity)) { return $true }
-    $last = [datetime]::MinValue
-    if (-not [datetime]::TryParse($LastActivity, [ref]$last)) { return $true }
-    $now = Get-Date
-    switch ($Cadence) {
-        'Daily'   { return ($now -ge $last.AddDays(1)) }
-        'Weekly'  { return ($now -ge $last.AddDays(7)) }
-        'Monthly' { return ($now -ge $last.AddMonths(1)) }
-        default   { return $true }
-    }
+    $nextDue = Get-DATLatestCadenceNextDue -LastActivity $LastActivity -Cadence $Cadence
+    if ($null -eq $nextDue) { return $true }
+    return ((Get-Date) -ge $nextDue)
 }
 
 function Test-DATLatestPackagePresent {
@@ -26676,10 +30655,7 @@ function Get-DATLenovoLatestManifestPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'LenovoLatestManifest.json')
 }
 
@@ -26984,13 +30960,24 @@ function Get-DATPackageHash {
     if (-not (Test-Path -LiteralPath $FilePath)) { return $null }
 
     # Self-contained -- uses only .NET types so it runs in a bare runspace with no module import.
+    # The file is opened with FileShare.Delete as well, so cleanup can still remove the WIM if a
+    # timed-out read is abandoned and its handle outlives this call (#914). The hash is read in
+    # 4 MB chunks rather than one blocking ComputeHash($stream): a timeout cancels the loop at the
+    # next chunk, and the finally then closes the handle instead of holding it until a multi-GB
+    # read completes.
     $hashScript = {
-        param($Path)
+        param($Path, $Token)
         $sha256 = [System.Security.Cryptography.SHA256]::Create()
-        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
         try {
-            $hashBytes = $sha256.ComputeHash($stream)
-            return [BitConverter]::ToString($hashBytes).Replace('-', '')
+            $buffer = [byte[]]::new(4194304)
+            while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if ($Token.IsCancellationRequested) { return $null }
+                [void]$sha256.TransformBlock($buffer, 0, $read, $null, 0)
+            }
+            [void]$sha256.TransformFinalBlock([byte[]]::new(0), 0, 0)
+            return [BitConverter]::ToString($sha256.Hash).Replace('-', '')
         } finally {
             $stream.Close()
             $sha256.Dispose()
@@ -27000,7 +30987,7 @@ function Get-DATPackageHash {
     # No timeout requested -- compute inline (legacy behaviour).
     if ($TimeoutSeconds -le 0) {
         try {
-            return (& $hashScript $FilePath)
+            return (& $hashScript $FilePath ([System.Threading.CancellationToken]::None))
         } catch {
             Write-DATLogEntry -Value "[Telemetry] SHA256 hash failed for $FilePath`: $($_.Exception.Message)" -Severity 2
             return $null
@@ -27015,17 +31002,21 @@ function Get-DATPackageHash {
     # until the wedged pipeline actually returns, so a stuck native read (AV real-time scan lock,
     # a lingering wimlib/dismhost handle on a freshly written WIM) would hold the caller for the
     # full duration of the stall on top of the timeout, defeating the guard entirely (#874). We
-    # instead issue an asynchronous BeginStop and leave the runspace to be reclaimed by GC once
-    # the native I/O finally releases; the build proceeds immediately.
+    # instead cancel the read loop and issue an asynchronous BeginStop, leaving the runspace to be
+    # reclaimed by GC once the native I/O finally releases; the build proceeds immediately.
     $ps = [System.Management.Automation.PowerShell]::Create()
+    $cts = [System.Threading.CancellationTokenSource]::new()
     $timedOut = $false
     try {
-        [void]$ps.AddScript($hashScript).AddArgument($FilePath)
+        [void]$ps.AddScript($hashScript).AddArgument($FilePath).AddArgument($cts.Token)
         $async = $ps.BeginInvoke()
         if (-not $async.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))) {
             $timedOut = $true
             Write-DATLogEntry -Value "[Telemetry] SHA256 hash timed out after ${TimeoutSeconds}s for $FilePath -- skipping hash" -Severity 2
-            # Non-blocking abandon: request an async stop and return at once. Do not wait on it.
+            # Non-blocking abandon: cancel, so the read loop stops at the next chunk and its finally
+            # closes the handle, request an async stop as a backstop, and return at once. Never wait:
+            # a wedged native read would block the caller again (#874).
+            try { $cts.Cancel() } catch {}
             try { [void]$ps.BeginStop($null, $null) } catch {}
             return $null
         }
@@ -27035,9 +31026,13 @@ function Get-DATPackageHash {
         Write-DATLogEntry -Value "[Telemetry] SHA256 hash failed for $FilePath`: $($_.Exception.Message)" -Severity 2
         return $null
     } finally {
-        # Only dispose on the completed/failed paths. On the timeout path Dispose() would block
-        # on the still-wedged pipeline, so the abandoned runspace is left for GC to reclaim.
-        if (-not $timedOut) { try { $ps.Dispose() } catch {} }
+        # Only dispose on the completed/failed paths. On the timeout path Dispose() would block on
+        # the still-wedged pipeline, and the abandoned read still holds the cancellation token, so
+        # both are left for GC to reclaim.
+        if (-not $timedOut) {
+            try { $ps.Dispose() } catch {}
+            try { $cts.Dispose() } catch {}
+        }
     }
 }
 
@@ -27207,10 +31202,7 @@ function Get-DATDriverManifestSentPath {
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    $settingsDir = Join-Path $global:ScriptDirectory 'Settings'
-    if (-not (Test-Path -LiteralPath $settingsDir)) {
-        try { New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null } catch {}
-    }
+    $settingsDir = Get-DATSettingsDirectory
     return (Join-Path $settingsDir 'DriverManifestSent.json')
 }
 
@@ -28759,7 +32751,13 @@ function Get-DATDriverPackModel {
     $windowsVersion = "$($osParts[0]) $major"
 
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($entry in @(Get-DATDriverCatalog)) {
+    $catalog = @(Get-DATDriverCatalog)
+    # The pack each Surface model uses for this release, when the catalog says which it is
+    $surfacePacks = @{}
+    if ($OEM -eq 'Microsoft') {
+        foreach ($pack in @(Get-DATSurfacePackSelection -Catalog $catalog -OS $OS)) { $surfacePacks["$($pack.Model)|$($pack.Architecture)"] = $pack }
+    }
+    foreach ($entry in $catalog) {
         if ($entry.Manufacturer -ne $OEM) { continue }
         # A reference row (HPReference, LenovoReference) has no driver pack to read: it is built from
         # the OEM's driver list. Left out, the explorer lists exactly what it did before the catalog
@@ -28775,7 +32773,11 @@ function Get-DATDriverPackModel {
         $osInfo = Get-DATCatalogEntryOSInfo -Entry $entry
         if ([string]::IsNullOrEmpty($osInfo.OS) -and [string]::IsNullOrEmpty($entry.DownloadURL)) { continue }
 
-        if ([string]::IsNullOrEmpty($osInfo.Build) -or $entry.Manufacturer -eq 'Dell') {
+        $surfacePack = $surfacePacks["$("$($entry.DisplayName)".Trim())|$Architecture"]
+        if ($surfacePack) {
+            if (-not [object]::ReferenceEquals($surfacePack.Entry, $entry)) { continue }
+            $rowBuild = $surfacePack.WindowsBuild
+        } elseif ([string]::IsNullOrEmpty($osInfo.Build) -or $entry.Manufacturer -eq 'Dell') {
             # Dell and Fujitsu packs cover every build. Any other generic entry is no evidence of
             # support for a specific build, so it is only offered when the OS names no build.
             if ($entry.Manufacturer -notin @('Dell', 'Fujitsu') -and $selectedBuild) { continue }
@@ -28797,6 +32799,7 @@ function Get-DATDriverPackModel {
             Version      = "$($entry.Version)"
             ReleaseDate  = "$($entry.ReleaseDate)"
             DownloadURL  = "$($entry.DownloadURL)"
+            PackNote     = if ($entry.Manufacturer -eq 'Microsoft') { Get-DATSurfacePackNote -MinimumWindowsBuild "$($entry.MinimumWindowsBuild)" -OS $OS } else { '' }
         })
     }
 
@@ -29193,7 +33196,7 @@ function Expand-DATDriverPackageInf {
     if (-not (Test-Path -LiteralPath $Destination)) { New-Item -Path $Destination -ItemType Directory -Force | Out-Null }
 
     $wimlib = Join-Path (Join-Path $global:ToolsDirectory 'Wimlib') 'wimlib-imagex.exe'
-    if (Test-Path -LiteralPath $wimlib) {
+    if ((Test-Path -LiteralPath $wimlib) -and (Test-DATWimlibTrusted -WimlibExe $wimlib)) {
         $listing = @(& $wimlib dir $WimPath 1 2>&1 | ForEach-Object { "$_" })
         if ($LASTEXITCODE -eq 0) {
             $infFiles = @($listing | Where-Object { $_ -match '(?i)\.inf$' })
@@ -29323,6 +33326,417 @@ function Read-DATConfigMgrDriverPackage {
 
 #endregion Driver Pack Explorer
 
+#region Data Directory
+
+function Copy-DATDataFolder {
+    <#
+    .SYNOPSIS
+        Copies a folder tree into another without overwriting anything newer.
+    .DESCRIPTION
+        A file is copied when it is missing from -Destination, or when the copy in -Source was
+        changed more recently than the one already there. A destination file that is newer, or
+        exactly as old, is never overwritten -- so state the tool has already written in the data
+        directory always wins over an older install's copy. Nothing in -Source is changed or
+        removed.
+
+        Junctions and symbolic links are never followed or copied: the source can be a folder an
+        ordinary user could write to (a ZIP extracted to C:\Temp), and following a link planted
+        there would copy whatever it points at into the data directory.
+
+        Returns Copied, Skipped (destination newer or same age), Links (links not followed) and
+        Failed counts, with Errors holding one message per failure.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Source,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Destination
+    )
+
+    $result = [pscustomobject]@{ Copied = 0; Skipped = 0; Links = 0; Failed = 0; Errors = @() }
+    $reparse = [System.IO.FileAttributes]::ReparsePoint
+    if ([string]::IsNullOrWhiteSpace($Source) -or [string]::IsNullOrWhiteSpace($Destination)) { return $result }
+
+    $sourceItem = Get-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
+    if ($null -eq $sourceItem -or -not $sourceItem.PSIsContainer) { return $result }
+    if (($sourceItem.Attributes -band $reparse) -ne 0) { $result.Links++; return $result }
+
+    $sourceRoot = $sourceItem.FullName.TrimEnd('\', '/')
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($sourceRoot)
+    while ($pending.Count -gt 0) {
+        $folder = $pending.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+            if (($item.Attributes -band $reparse) -ne 0) { $result.Links++; continue }
+            if ($item.PSIsContainer) { $pending.Push($item.FullName); continue }
+
+            $relative = $item.FullName.Substring($sourceRoot.Length).TrimStart('\', '/')
+            $target = Join-Path -Path $Destination -ChildPath $relative
+            try {
+                $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                if ($null -ne $existing -and $item.LastWriteTimeUtc -le $existing.LastWriteTimeUtc) {
+                    $result.Skipped++
+                    continue
+                }
+                $targetFolder = Split-Path -Path $target -Parent
+                if (-not (Test-Path -LiteralPath $targetFolder)) {
+                    New-Item -Path $targetFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                }
+                Copy-Item -LiteralPath $item.FullName -Destination $target -Force -ErrorAction Stop
+                $result.Copied++
+            } catch {
+                $result.Failed++
+                $result.Errors += "$($item.FullName): $($_.Exception.Message)"
+            }
+        }
+    }
+    return $result
+}
+
+function Invoke-DATDataMigration {
+    <#
+    .SYNOPSIS
+        Copies the state of an older install into the data directory, once.
+    .DESCRIPTION
+        Before the data directory existed, the tool wrote Settings, Logs, Tools and Backup beside
+        its own files. This copies those folders from each -SourceDirectory into -DataDirectory
+        with Copy-DATDataFolder, so nothing newer in the data directory is overwritten and nothing
+        in the old folder is changed or removed: the old install keeps working and can be deleted
+        by hand once the administrator is happy.
+
+        Temp, Downloads and Packages are not copied. Temp and Downloads are caches the tool
+        rebuilds, and Packages can hold many gigabytes that package sources may still point at.
+        They are left where they are and listed in the result and the log.
+
+        The TempStoragePath and BackupPath settings are cleared when they name exactly the old
+        install's Temp or Backup folder. The UI saved the default it displayed as a setting, so
+        that value means "the default location" rather than a choice; clearing it moves the
+        default to the data directory. Any other value is a real choice and is left alone.
+
+        A DataMigration.json record in the data directory marks the migration done; it is not
+        repeated unless -Force is given. Returns the outcome, including Messages (each with a
+        Severity) for the caller to log.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyCollection()][AllowEmptyString()][string[]]$SourceDirectory = @(),
+        [Parameter(Mandatory)][AllowEmptyString()][string]$DataDirectory,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath,
+        [switch]$Force
+    )
+
+    if ([string]::IsNullOrWhiteSpace($DataDirectory)) { throw 'Invoke-DATDataMigration needs the data directory to copy into.' }
+
+    $markerPath = Join-Path -Path $DataDirectory -ChildPath 'DataMigration.json'
+    $outcome = [pscustomobject]@{
+        Status        = 'NothingToMigrate'
+        Sources       = @()
+        Copied        = 0
+        Skipped       = 0
+        Failed        = 0
+        LeftInPlace   = @()
+        ClearedValues = @()
+        MarkerPath    = $markerPath
+        Messages      = New-Object System.Collections.Generic.List[object]
+    }
+    $note = { param ([string]$Text, [int]$Severity = 1) $outcome.Messages.Add([pscustomobject]@{ Text = "[Data Migration] $Text"; Severity = $Severity }) }
+
+    if ((Test-Path -LiteralPath $markerPath) -and -not $Force) {
+        $outcome.Status = 'AlreadyDone'
+        return $outcome
+    }
+
+    $normalise = {
+        param ([string]$Path)
+        try { return ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\', '/') } catch { return $Path.TrimEnd('\', '/') }
+    }
+    $dataFull = & $normalise $DataDirectory
+    $sources = New-Object System.Collections.Generic.List[string]
+    foreach ($candidate in @($SourceDirectory)) {
+        if ([string]::IsNullOrWhiteSpace($candidate) -or -not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+        $full = & $normalise $candidate
+        # Never migrate the data directory into itself, nor a folder inside it
+        if ($full -ieq $dataFull -or $full.StartsWith("$dataFull\", [System.StringComparison]::OrdinalIgnoreCase) -or
+            $full.StartsWith("$dataFull/", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (@($sources | Where-Object { $_ -ieq $full }).Count -gt 0) { continue }
+        $sources.Add($full)
+    }
+
+    foreach ($source in $sources) {
+        $found = $false
+        foreach ($folder in @('Settings', 'Logs', 'Tools', 'Backup')) {
+            $from = Join-Path -Path $source -ChildPath $folder
+            if (-not (Test-Path -LiteralPath $from -PathType Container)) { continue }
+            $found = $true
+            $to = Join-Path -Path $DataDirectory -ChildPath $folder
+            $copy = Copy-DATDataFolder -Source $from -Destination $to
+            $outcome.Copied += $copy.Copied
+            $outcome.Skipped += $copy.Skipped
+            $outcome.Failed += $copy.Failed
+            & $note "$from -> ${to}: $($copy.Copied) copied, $($copy.Skipped) kept (the data directory copy is newer or the same)$(if ($copy.Links -gt 0) { ", $($copy.Links) link(s) not followed" })"
+            foreach ($err in @($copy.Errors)) { & $note "Could not copy $err" 2 }
+        }
+        foreach ($folder in @('Temp', 'Downloads', 'Packages')) {
+            $left = Join-Path -Path $source -ChildPath $folder
+            if (Test-Path -LiteralPath $left -PathType Container) {
+                $found = $true
+                $outcome.LeftInPlace += $left
+                & $note "$left was left in place, not copied: the tool now uses the data directory. Move or delete it by hand when it is no longer needed." 1
+            }
+        }
+        if ($found) { $outcome.Sources += $source }
+    }
+
+    # Settings that only hold the old default location
+    if ($outcome.Sources.Count -gt 0 -and -not [string]::IsNullOrEmpty($RegistryPath) -and (Test-Path -Path $RegistryPath -ErrorAction SilentlyContinue)) {
+        $reg = Get-ItemProperty -Path $RegistryPath -ErrorAction SilentlyContinue
+        foreach ($setting in @(@{ Name = 'TempStoragePath'; Folder = 'Temp' }, @{ Name = 'BackupPath'; Folder = 'Backup' })) {
+            $value = [string]$reg.($setting.Name)
+            if ([string]::IsNullOrWhiteSpace($value)) { continue }
+            $valueFull = & $normalise $value
+            foreach ($source in $outcome.Sources) {
+                if ($valueFull -ieq (Join-Path -Path $source -ChildPath $setting.Folder)) {
+                    try {
+                        Remove-ItemProperty -Path $RegistryPath -Name $setting.Name -ErrorAction Stop
+                        $outcome.ClearedValues += $setting.Name
+                        & $note "$($setting.Name) named the old install's default folder ($value) and was cleared, so the default in the data directory is used" 1
+                    } catch {
+                        & $note "Could not clear $($setting.Name) ($value): $($_.Exception.Message)" 2
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    if ($outcome.Sources.Count -gt 0) {
+        $outcome.Status = if ($outcome.Failed -gt 0) { 'CompletedWithErrors' } else { 'Completed' }
+    }
+
+    try {
+        if (-not (Test-Path -LiteralPath $DataDirectory)) { New-Item -Path $DataDirectory -ItemType Directory -Force | Out-Null }
+        [pscustomobject]@{
+            Status        = $outcome.Status
+            CompletedUtc  = (Get-Date).ToUniversalTime().ToString('o')
+            Sources       = @($outcome.Sources)
+            Copied        = $outcome.Copied
+            Skipped       = $outcome.Skipped
+            Failed        = $outcome.Failed
+            LeftInPlace   = @($outcome.LeftInPlace)
+            ClearedValues = @($outcome.ClearedValues)
+        } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $markerPath -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        & $note "Could not record the migration in ${markerPath}: $($_.Exception.Message). It will run again at the next start." 2
+    }
+
+    if ($outcome.Sources.Count -gt 0) {
+        & $note "Finished ($($outcome.Status)): $($outcome.Copied) file(s) copied, $($outcome.Skipped) kept, $($outcome.Failed) failed. The old folders were not changed." $(if ($outcome.Failed -gt 0) { 2 } else { 1 })
+    }
+    return $outcome
+}
+
+function Initialize-DATDataDirectory {
+    <#
+    .SYNOPSIS
+        Creates and protects the data directory, and moves an older install's state into it once.
+    .DESCRIPTION
+        Runs at every module import. The data directory holds the Settings the SYSTEM scheduled
+        build reads and the Tools it runs, so only SYSTEM and administrators may write to it:
+
+          - A new data directory is created with inheritance switched off: SYSTEM and
+            Administrators get Full Control, Users get Read & Execute (New-DATProtectedDirectory
+            -GrantUsersRead). ProgramData itself lets every user create folders, so inheriting
+            from it would let any user drop files the scheduled build trusts.
+          - An existing one owned by anyone but SYSTEM, Administrators or TrustedInstaller was
+            not made by the tool (a standard user can create it first). It is renamed aside and
+            a fresh one created, so nothing planted in it is used. Write access for anyone else
+            on an existing one is removed.
+          - Settings (which can hold the Teams webhook and the Intune app secret) is closed to
+            Users entirely.
+          - A parent folder owned by an untrusted account is reported: its owner could rename
+            the data directory away.
+
+        All of this needs an elevated token. Unelevated (a plain Import-Module, a test run), the
+        data directory is not created; the paths are still set, so the tool reads what an
+        elevated run created.
+
+        Shipped tools are seeded from the program directory's Tools folder at every start (newer
+        files only), so a standalone build that ships a new curl or wimlib gets it into use.
+        The one-time migration (Invoke-DATDataMigration) reads the program directory and the
+        install folders the launcher recorded (InstallDirectory, PreviousInstallDirectory).
+
+        Messages are collected and logged at the end, once the Logs folder exists and the old
+        log has been migrated. Returns a summary object; never throws.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [AllowEmptyString()][string]$DataDirectory = $global:DataDirectory,
+        [AllowEmptyString()][string]$ProgramDirectory = $global:ScriptDirectory,
+        [AllowEmptyString()][string]$RegistryPath = $global:RegPath,
+        [switch]$SkipMigration
+    )
+
+    $summary = [pscustomobject]@{
+        DataDirectory = $DataDirectory
+        Ready         = $false
+        Created       = $false
+        Protected     = $false
+        Migration     = $null
+        Messages      = New-Object System.Collections.Generic.List[object]
+    }
+    $note = { param ([string]$Text, [int]$Severity = 1) $summary.Messages.Add([pscustomobject]@{ Text = "[Data Directory] $Text"; Severity = $Severity }) }
+
+    try {
+        if ([string]::IsNullOrEmpty($DataDirectory)) {
+            & $note 'No data directory could be resolved (ProgramData is not set)' 3
+            return $summary
+        }
+
+        # Not $isWindows: PowerShell 7 has a read-only $IsWindows, and names are case-insensitive
+        $onWindows = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+        # Elevated on Windows; anywhere else (a non-Windows test host) there is no split token
+        $elevated = (-not $onWindows) -or (Test-DATProcessElevated)
+        if (-not $elevated) {
+            # Unelevated: never create it (it would be owned by this user) and never migrate
+            $summary.Ready = (Test-Path -LiteralPath $DataDirectory)
+            return $summary
+        }
+
+        # As Get-DATExtractWorkRoot: SYSTEM, Administrators, TrustedInstaller, and the elevated
+        # account running the tool (the owner of what it creates when the "default owner" policy
+        # names the creator rather than the Administrators group)
+        $trustedOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        if ($onWindows) {
+            try { $trustedOwners += [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { }
+        }
+
+        if ($onWindows -and (Test-Path -LiteralPath $DataDirectory)) {
+            $ownerSid = $null
+            try { $ownerSid = (Get-Acl -LiteralPath $DataDirectory -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+            # Another administrator who ran the tool first owns it legitimately: only an owner
+            # confirmed NOT to be a local administrator is treated as a squatter. One whose
+            # membership cannot be confirmed (domain controller unreachable) is reported only.
+            $ownerCheck = $null
+            if ($null -ne $ownerSid -and $trustedOwners -notcontains $ownerSid) {
+                $ownerCheck = Test-DATLocalAdministratorPrincipal -Sid $ownerSid
+                if (-not $ownerCheck.IsAdmin -and -not $ownerCheck.Resolved) {
+                    & $note "'$DataDirectory' is owned by $ownerSid, which could not be confirmed as a local administrator ($($ownerCheck.Reason)). It is used as it is; make SYSTEM or Administrators its owner if that account is not an administrator." 2
+                }
+            }
+            if ($null -ne $ownerCheck -and -not $ownerCheck.IsAdmin -and $ownerCheck.Resolved) {
+                $aside = "$DataDirectory.untrusted-$(Get-Date -Format 'yyyyMMddHHmmss')"
+                try {
+                    Rename-Item -LiteralPath $DataDirectory -NewName (Split-Path -Path $aside -Leaf) -ErrorAction Stop
+                    & $note "'$DataDirectory' was owned by $ownerSid, not by SYSTEM or Administrators, so it was not made by the tool. It was renamed to '$aside' and nothing in it is used; delete it once checked." 3
+                } catch {
+                    & $note "'$DataDirectory' is owned by $ownerSid, not by SYSTEM or Administrators, and could not be renamed aside: $($_.Exception.Message). Its contents cannot be trusted -- remove it by hand." 3
+                }
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $DataDirectory)) {
+            $parent = Split-Path -Path $DataDirectory -Parent
+            if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path -LiteralPath $parent)) {
+                New-Item -Path $parent -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            }
+            New-Item -Path $DataDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            $summary.Created = $true
+            if ($onWindows) {
+                $summary.Protected = New-DATProtectedDirectory -Path $DataDirectory -Context 'Data directory' -GrantUsersRead -Quiet
+            }
+            & $note "Created '$DataDirectory'$(if ($summary.Protected) { ' (SYSTEM and Administrators: full control, Users: read)' })" 1
+        } elseif ($onWindows) {
+            $exposure = @()
+            try { $exposure = @(Get-DATNonAdminWriteAccess -Path $DataDirectory) } catch { $exposure = @([pscustomobject]@{ Identity = 'unknown (the permissions could not be read)' }) }
+            if ($exposure.Count -gt 0) {
+                $summary.Protected = New-DATProtectedDirectory -Path $DataDirectory -Context 'Data directory' -GrantUsersRead -Quiet
+                & $note "'$DataDirectory' could be changed by $(($exposure | ForEach-Object { $_.Identity }) -join ', '); permissions reset: $($summary.Protected)" 2
+            } else {
+                $summary.Protected = $true
+            }
+        }
+        if ($onWindows -and -not $summary.Protected) {
+            & $note "Could not restrict permissions on '$DataDirectory'. Settings and tools kept there could be changed by other accounts." 3
+        }
+
+        if ($onWindows) {
+            $parent = Split-Path -Path $DataDirectory -Parent
+            try {
+                $parentOwner = (Get-Acl -LiteralPath $parent -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                if ($trustedOwners -notcontains $parentOwner) {
+                    & $note "'$parent' is owned by $parentOwner. Its owner could rename the data directory away; make SYSTEM or Administrators its owner." 2
+                }
+            } catch { }
+        }
+
+        # Settings can hold secrets, so it is closed to Users; the others inherit the root's ACL
+        $paths = Get-DATApplicationPath -ProgramDirectory $ProgramDirectory -DataDirectory $DataDirectory
+        if (-not (Test-Path -LiteralPath $paths.SettingsDirectory)) {
+            New-Item -Path $paths.SettingsDirectory -ItemType Directory -Force | Out-Null
+            if ($onWindows) { [void](New-DATProtectedDirectory -Path $paths.SettingsDirectory -Context 'Settings' -Quiet) }
+        }
+        foreach ($dir in @($paths.LogDirectory, $paths.TempDirectory, $paths.ToolsDirectory)) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
+        }
+
+        if (-not $SkipMigration) {
+            $previous = @()
+            if (-not [string]::IsNullOrEmpty($RegistryPath)) {
+                $reg = Get-ItemProperty -Path $RegistryPath -ErrorAction SilentlyContinue
+                if ($reg) { $previous = @([string]$reg.InstallDirectory, [string]$reg.PreviousInstallDirectory) }
+            }
+            $summary.Migration = Invoke-DATDataMigration -SourceDirectory (@($ProgramDirectory) + $previous) -DataDirectory $DataDirectory -RegistryPath $RegistryPath
+            foreach ($m in $summary.Migration.Messages) { $summary.Messages.Add($m) }
+        }
+
+        # Shipped tools (standalone build): seed new or newer files at every start
+        if (-not [string]::IsNullOrEmpty($ProgramDirectory)) {
+            $shippedTools = Join-Path -Path $ProgramDirectory -ChildPath 'Tools'
+            if ((Test-Path -LiteralPath $shippedTools -PathType Container) -and
+                ($shippedTools.TrimEnd('\', '/') -ine $paths.ToolsDirectory.TrimEnd('\', '/'))) {
+                $toolCopy = Copy-DATDataFolder -Source $shippedTools -Destination $paths.ToolsDirectory
+                if ($toolCopy.Copied -gt 0 -or $toolCopy.Failed -gt 0) {
+                    & $note "Shipped tools from '$shippedTools': $($toolCopy.Copied) file(s) updated in '$($paths.ToolsDirectory)', $($toolCopy.Failed) failed" $(if ($toolCopy.Failed -gt 0) { 2 } else { 1 })
+                }
+            }
+
+            # The desktop shortcut of a module install shows this copy of the icon, because the
+            # module's own folder is versioned and removed by a later Update-Module clean-up
+            $shippedIcon = Join-Path -Path $ProgramDirectory -ChildPath 'Branding\DATLogo.ico'
+            $dataIcon = Join-Path -Path $DataDirectory -ChildPath 'DATLogo.ico'
+            $shippedIconItem = Get-Item -LiteralPath $shippedIcon -ErrorAction SilentlyContinue
+            if ($null -ne $shippedIconItem) {
+                $dataIconItem = Get-Item -LiteralPath $dataIcon -ErrorAction SilentlyContinue
+                if ($null -eq $dataIconItem -or $shippedIconItem.LastWriteTimeUtc -gt $dataIconItem.LastWriteTimeUtc) {
+                    try { Copy-Item -LiteralPath $shippedIcon -Destination $dataIcon -Force -ErrorAction Stop } catch { }
+                }
+            }
+        }
+
+        $summary.Ready = $true
+    } catch {
+        & $note "Could not prepare '$DataDirectory': $($_.Exception.Message)" 3
+    } finally {
+        foreach ($m in $summary.Messages) {
+            try { Write-DATLogEntry -Value $m.Text -Severity ([string]$m.Severity) } catch { }
+        }
+    }
+    return $summary
+}
+
+# Create the data directory now that every function it uses is defined (see "Program and data
+# directories" near the top). A failure here is logged and never stops the module loading.
+$script:DATDataDirectoryState = $null
+try {
+    $script:DATDataDirectoryState = Initialize-DATDataDirectory
+} catch {
+    Write-Warning "Driver Automation Tool data directory could not be prepared: $($_.Exception.Message)"
+}
+
+#endregion Data Directory
+
 #region Security Scanning
 
 # Checks run on downloaded content before it is packaged: a Microsoft Defender scan of the download
@@ -29342,28 +33756,25 @@ $script:DATSecurityDefaults = [ordered]@{
     CveSourceOem                 = $true
     CveSourceNvd                 = $true
     CveSourceKev                 = $true
-    CveWarnSeverity              = 'Medium'
-    CveHoldSeverity              = 'Never'
-    CveHoldOnKev                 = $false
     ReportEnabled                = $true
-    TeamsFindings                = $false
 }
+# The CVE check reports the CVEs each update addresses and is never a gate, so the warn and hold
+# settings it once had (CveWarnSeverity, CveHoldSeverity, CveHoldOnKev, TeamsFindings) are gone. A
+# value still saved in the registry or a BuildConfig is ignored as an unknown setting.
 
 # Allowed values for the settings that are not switches
 $script:DATSecurityChoices = @{
     DefenderThreatAction = @('StopItem', 'StopBuild')
-    CveWarnSeverity      = @('Low', 'Medium', 'High', 'Critical')
-    CveHoldSeverity      = @('Medium', 'High', 'Critical', 'Never')
 }
-
-# Ranks used to compare severities. Unknown is a finding with no score and no vendor rating.
-$script:DATSeverityRank = @{ None = 0; Unknown = 0; Low = 1; Medium = 2; High = 3; Critical = 4; Never = 99 }
 
 # Override for the current build (set by Start-DATModelProcessing), results for the current build,
 # and the flag a threat sets when the policy is to stop the whole build.
 $script:DATSecuritySettingsOverride = $null
 $script:DATSecurityResults = [System.Collections.Generic.List[object]]::new()
 $script:DATSecurityStopBuild = $false
+# The current item's result from the Defender scan of its downloads, waiting for the CVE check
+# after extraction (Invoke-DATDownloadDefenderScan, then Invoke-DATSecurityScanStep)
+$script:DATPendingSecurityResult = $null
 
 # Links an INF driver to its NVD CPE product, for the direct NVD lookup used when the DAT advisory
 # feed is not available. An entry matches an INF whose Class matches Class and whose Provider matches
@@ -29535,8 +33946,11 @@ function Get-DATNvdApiKey {
 }
 
 function Get-DATSecurityDataDirectory {
-    # Cache for advisory data (DAT feed, NVD, CISA KEV); kept outside Temp so it survives temp cleanup
-    $dir = Join-Path $global:ScriptDirectory 'Data\Security'
+    # Cache for advisory data (DAT feed, NVD, CISA KEV); kept outside Temp so it survives temp cleanup.
+    # It lives in the data directory, not the program directory, which is read-only shipped content
+    # (and a versioned module folder on a PowerShell Gallery install).
+    $dataRoot = if ([string]::IsNullOrEmpty($global:DataDirectory)) { Get-DATDefaultDataDirectory } else { $global:DataDirectory }
+    $dir = Join-Path $dataRoot 'Security'
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
     return $dir
 }
@@ -29730,16 +34144,19 @@ function Invoke-DATDefenderScan {
         Defender ignores exclusions, scans inside archives, takes no action and lists detections in its
         output, so the build decides what to do. A scan error is retried once; it is reported as Error,
         never as a threat. Status is Clean, ThreatFound, Error or Skipped (Defender unavailable).
+        -DefenderStatus takes Get-DATDefenderStatus's answer when the caller already has it, so a scan
+        of many downloads asks Defender for its state once.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param (
         [Parameter(Mandatory)][string]$Path,
-        [int]$TimeoutMinutes = 120
+        [int]$TimeoutMinutes = 120,
+        $DefenderStatus = $null
     )
 
     $started = Get-Date
-    $status = Get-DATDefenderStatus
+    $status = if ($null -ne $DefenderStatus) { $DefenderStatus } else { Get-DATDefenderStatus }
     if (-not $status.Available) {
         return [pscustomobject]@{ Status = 'Skipped'; ThreatCount = 0; Threats = @(); ExitCode = $null; Message = $status.Message; DurationSeconds = 0 }
     }
@@ -29873,6 +34290,45 @@ function Test-DATVersionInRange {
     }
     # Inside every bound given (a range with no bounds covers every version)
     return $true
+}
+
+function Test-DATVersionRangeBounded {
+    # True when an advisory range gives at least one version bound. NVD lists some CVEs for every
+    # version of a product, with none: those say nothing about a particular driver version.
+    param ([Parameter(Mandatory)]$Range)
+    foreach ($name in @('StartIncluding', 'StartExcluding', 'EndIncluding', 'EndExcluding')) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$Range.$name)) { return $true }
+    }
+    return $false
+}
+
+function Get-DATVersionPastRangeEnd {
+    <#
+    .SYNOPSIS
+        The version that fixed an advisory range, when Version is at or past it: EndExcluding when
+        Version is that version or later, EndIncluding when Version is later. '' when Version is not
+        past the range's end (or the range has no end), $null when the versions cannot be compared.
+    #>
+    [CmdletBinding()]
+    param (
+        [AllowEmptyString()][string]$Version,
+        [Parameter(Mandatory)]$Range
+    )
+    $endExcluding = [string]$Range.EndExcluding
+    $endIncluding = [string]$Range.EndIncluding
+    if (-not [string]::IsNullOrWhiteSpace($endExcluding)) {
+        $c = Compare-DATDriverVersion -Version $Version -Reference $endExcluding
+        if ($null -eq $c) { return $null }
+        if ($c -ge 0) { return $endExcluding.Trim() }
+        return ''
+    }
+    if (-not [string]::IsNullOrWhiteSpace($endIncluding)) {
+        $c = Compare-DATDriverVersion -Version $Version -Reference $endIncluding
+        if ($null -eq $c) { return $null }
+        if ($c -gt 0) { return "after $($endIncluding.Trim())" }
+        return ''
+    }
+    return ''
 }
 
 function Get-DATDriverInventory {
@@ -30227,11 +34683,15 @@ function Find-DATCveMatches {
     <#
     .SYNOPSIS
         Matches advisories against a driver inventory or a BIOS version and returns one finding per
-        advisory and affected component version.
+        advisory and component version, with Status Affected, Addressed or Unverified.
     .DESCRIPTION
-        A version inside an advisory range is affected. A version that cannot be compared (or
-        converted) is reported with Low confidence, which never warns or holds. KEV marks a finding when
-        the advisory says so or one of its CVEs is in the KEV set.
+        Affected: the version is inside an advisory range, so the package still has the
+        vulnerability. Addressed: the version is at or past the version that fixed it (FixedVersion,
+        or the end of every range), so the package carries the fix. Unverified: the version cannot be
+        compared or converted, or the advisory gives no version bounds (NVD lists some CVEs for every
+        version of a product); these are Low confidence and never warn or hold. A version before a
+        range's start is not reported: the vulnerability came later. KEV marks a finding when the
+        advisory says so or one of its CVEs is in the KEV set.
     #>
     [CmdletBinding()]
     [OutputType([object[]])]
@@ -30269,16 +34729,24 @@ function Find-DATCveMatches {
             $checked = if ("$($adv.Kind)" -eq 'BIOS') { $t.Version } else { ConvertTo-DATProductVersion -Version $t.Version -Transform ([string]$adv.Transform) }
             $affected = $false
             $unknown = [string]::IsNullOrEmpty($checked)
+            # The fix this version is past, for an advisory it is not affected by
+            $fixedIn = ''
             if (-not $unknown) {
                 $ranges = @($adv.Ranges | Where-Object { $_ })
                 if ($ranges.Count -eq 0 -and $adv.FixedVersion) { $ranges = @([pscustomobject]@{ EndExcluding = [string]$adv.FixedVersion }) }
                 foreach ($r in $ranges) {
+                    # No bounds would put every version in range; that is not evidence about this one
+                    if (-not (Test-DATVersionRangeBounded -Range $r)) { $unknown = $true; continue }
                     $inRange = Test-DATVersionInRange -Version $checked -Range $r
-                    if ($null -eq $inRange) { $unknown = $true }
-                    elseif ($inRange) { $affected = $true; break }
+                    if ($null -eq $inRange) { $unknown = $true; continue }
+                    if ($inRange) { $affected = $true; break }
+                    $pastEnd = Get-DATVersionPastRangeEnd -Version $checked -Range $r
+                    if ($null -eq $pastEnd) { $unknown = $true }
+                    elseif ($pastEnd -and -not $fixedIn) { $fixedIn = $pastEnd }
                 }
             }
-            if (-not $affected -and -not $unknown) { continue }
+            $status = if ($affected) { 'Affected' } elseif ($unknown) { 'Unverified' } elseif ($fixedIn) { 'Addressed' } else { '' }
+            if (-not $status) { continue }
 
             $kev = [bool]$adv.Kev
             if (-not $kev -and $KevSet) { foreach ($c in @($adv.Cves) + @($adv.Id)) { if ($c -and $KevSet.Contains([string]$c)) { $kev = $true; break } } }
@@ -30287,19 +34755,20 @@ function Find-DATCveMatches {
             $severity = if ($score -gt 0) { Get-DATCvssSeverity -Score $score }
                         elseif ("$($adv.Severity)" -in @('Low', 'Medium', 'High', 'Critical')) { [string]$adv.Severity }
                         else { 'Unknown' }
-            $confidence = if ($affected) { if ($adv.Confidence) { [string]$adv.Confidence } else { 'High' } } else { 'Low' }
+            $confidence = if ($status -eq 'Unverified') { 'Low' } elseif ($adv.Confidence) { [string]$adv.Confidence } else { 'High' }
 
             $key = "$($adv.Id)|$($t.Component)|$($t.Version)"
             if ($findings.Contains($key)) { continue }
             $findings[$key] = [pscustomobject]@{
                 Id           = [string]$adv.Id
+                Status       = $status
                 Source       = [string]$adv.Source
                 Kind         = if ($adv.Kind) { [string]$adv.Kind } else { 'Driver' }
                 Component    = $t.Component
                 Inf          = $t.Inf
                 InfCount     = $t.Count
                 Version      = $t.Version
-                FixedVersion = [string]$adv.FixedVersion
+                FixedVersion = if ($adv.FixedVersion) { [string]$adv.FixedVersion } else { $fixedIn }
                 Score        = $score
                 CvssVersion  = [string]$adv.CvssVersion
                 ScoreSource  = [string]$adv.ScoreSource
@@ -30319,29 +34788,21 @@ function Find-DATCveMatches {
 function Get-DATCveFindingOutcome {
     <#
     .SYNOPSIS
-        Applies the warn / hold policy to one finding: Info, Warn or Hold.
+        The outcome of one finding: Addressed or Info.
     .DESCRIPTION
-        Low confidence is always Info. A KEV-listed finding is held when that setting is on. At or above
-        the hold severity, a High-confidence finding is held and a Medium-confidence one warns. At or
-        above the warn severity it warns. Anything else is Info.
+        The CVE check reports the CVEs each driver and BIOS update addresses. It is not a gate: a
+        finding never holds a package or warns on a build, whatever its severity or KEV listing. The
+        Microsoft Defender scan is the gate. A CVE the package's version is past the fix for is
+        Addressed; anything else -- still affecting the version, or unverified -- is Info, logged for
+        reference only. NVD matches are often by product name with no version bounds, so treating
+        them as a reason to stop a build stopped healthy ones.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param (
-        [Parameter(Mandatory)]$Finding,
-        [Parameter(Mandatory)]$Settings
+        [Parameter(Mandatory)]$Finding
     )
-    if ("$($Finding.Confidence)" -eq 'Low') { return 'Info' }
-    if ($Finding.Kev -and $Settings.CveHoldOnKev) { return 'Hold' }
-    $rank = $script:DATSeverityRank["$($Finding.Severity)"]
-    if ($null -eq $rank) { $rank = 0 }
-    $holdRank = $script:DATSeverityRank["$($Settings.CveHoldSeverity)"]
-    $warnRank = $script:DATSeverityRank["$($Settings.CveWarnSeverity)"]
-    if ($rank -gt 0 -and $rank -ge $holdRank) {
-        if ("$($Finding.Confidence)" -eq 'High') { return 'Hold' }
-        return 'Warn'
-    }
-    if ($rank -gt 0 -and $rank -ge $warnRank) { return 'Warn' }
+    if ("$($Finding.Status)" -eq 'Addressed') { return 'Addressed' }
     return 'Info'
 }
 
@@ -30349,7 +34810,8 @@ function Invoke-DATCveCheck {
     <#
     .SYNOPSIS
         Checks an extracted driver package (Path) or a BIOS version against known vulnerabilities and
-        returns the findings and the outcome: Clean, Info, Warn or Hold.
+        returns the findings and the outcome: Clean, or Info when something matched that the version
+        does not address. It reports; it never holds or warns (Get-DATCveFindingOutcome).
     .DESCRIPTION
         Advisories come from the DAT advisory feed when it is published (OEM bulletins, and NVD through
         the maintained mapping table). Without the feed, drivers are checked directly against NVD for
@@ -30404,23 +34866,45 @@ function Invoke-DATCveCheck {
 
     $findings = @(Find-DATCveMatches -Inventory $inventory -Advisories $advisories.ToArray() -KevSet $kevSet `
         -BiosOEM $BiosOEM -BiosModel $BiosModel -BiosVersion $BiosVersion)
-    $order = @{ Clean = 0; Info = 1; Warn = 2; Hold = 3 }
+    # An addressed CVE is good news, so it leaves the outcome Clean. Anything else is Info.
+    $order = @{ Clean = 0; Addressed = 0; Info = 1 }
     $outcome = 'Clean'
     foreach ($f in $findings) {
-        $f.Outcome = Get-DATCveFindingOutcome -Finding $f -Settings $Settings
+        $f.Outcome = Get-DATCveFindingOutcome -Finding $f
         if ($order[$f.Outcome] -gt $order[$outcome]) { $outcome = $f.Outcome }
     }
+    # What the update addresses first, then what still matches its version, then unverified; the
+    # most severe first within each
     $severityOrder = @{ Critical = 0; High = 1; Medium = 2; Low = 3; Unknown = 4; None = 5 }
-    $findings = @($findings | Sort-Object -Property @{ Expression = { $order[$_.Outcome] }; Descending = $true }, @{ Expression = { $severityOrder[$_.Severity] } }, Id)
+    $groupOrder = @{ Addressed = 0; Info = 1 }
+    $findings = @($findings | Sort-Object -Property @{ Expression = { if ($_.Status -eq 'Unverified') { 2 } else { $groupOrder[$_.Outcome] } } },
+        @{ Expression = { $severityOrder[$_.Severity] } }, @{ Expression = { -[double]$_.Score } }, Id)
 
     return [pscustomobject]@{
         Outcome        = $outcome
         Findings       = $findings
+        AddressedCount = @($findings | Where-Object { $_.Status -eq 'Addressed' } | ForEach-Object { $_.Id } | Sort-Object -Unique).Count
         ComponentCount = if ($isBios) { 1 } else { @($inventory).Count }
         AdvisoryCount  = $advisories.Count
         SourcesUsed    = $sourcesUsed.ToArray()
         Notes          = $notes.ToArray()
     }
+}
+
+function Format-DATCveFindingList {
+    # "CVE-2024-1 (High, Intel Graphics Driver, fixed in 31.0.101.5000), ..." for the first Max
+    # distinct CVEs, then "and N more"
+    param ([object[]]$Findings = @(), [int]$Max = 10, [switch]$WithFix)
+    $byId = @($Findings | Group-Object -Property Id | ForEach-Object { $_.Group[0] })
+    $parts = @($byId | Select-Object -First $Max | ForEach-Object {
+        $detail = @($_.Severity, $_.Component)
+        if ($WithFix -and $_.FixedVersion) { $detail += "fixed in $($_.FixedVersion)" -replace 'fixed in after ', 'fixed after ' }
+        if ($_.Kev) { $detail += 'KEV-listed' }
+        "$($_.Id) ($((@($detail | Where-Object { $_ })) -join ', '))"
+    })
+    $text = $parts -join '; '
+    if ($byId.Count -gt $Max) { $text += "; and $($byId.Count - $Max) more" }
+    return $text
 }
 
 #endregion Security -- CVE check
@@ -30440,11 +34924,12 @@ function Initialize-DATSecurityScan {
     $script:DATSecuritySettingsOverride = if ($Override) { ConvertTo-DATSecurityOverride -InputObject $Override } else { $null }
     $script:DATSecurityResults = [System.Collections.Generic.List[object]]::new()
     $script:DATSecurityStopBuild = $false
+    $script:DATPendingSecurityResult = $null
     Publish-DATSecurityResultSummary
 
     $s = Get-DATSecuritySettings
     $overrideNote = if ($script:DATSecuritySettingsOverride -and $script:DATSecuritySettingsOverride.Count -gt 0) { " (build override: $(@($script:DATSecuritySettingsOverride.Keys) -join ', '))" } else { '' }
-    Write-DATLogEntry -Value "[Security] Defender scan: $(if ($s.DefenderScanEnabled) { "on, on threat: $($s.DefenderThreatAction)" } else { 'off' }); CVE check: $(if ($s.CveCheckEnabled) { "on, warn from $($s.CveWarnSeverity), hold from $($s.CveHoldSeverity), hold if KEV-listed: $($s.CveHoldOnKev)" } else { 'off' })$overrideNote" -Severity 1
+    Write-DATLogEntry -Value "[Security] Defender scan: $(if ($s.DefenderScanEnabled) { "on, on threat: $($s.DefenderThreatAction)" } else { 'off' }); CVE check: $(if ($s.CveCheckEnabled) { 'on, reports the CVEs each update addresses' } else { 'off' })$overrideNote" -Severity 1
 
     if ($s.DefenderScanEnabled) {
         $status = Get-DATDefenderStatus
@@ -30478,11 +34963,11 @@ function Publish-DATSecurityResultSummary {
                 ScanSeconds  = if ($_.Defender) { [int]$_.Defender.DurationSeconds } else { 0 }
                 Cve          = if ($_.Cve) { 'Checked' } else { 'Off' }
                 Components   = if ($_.Cve) { [int]$_.Cve.ComponentCount } else { 0 }
-                Warn         = @($findings | Where-Object { $_.Outcome -eq 'Warn' }).Count
-                Hold         = @($findings | Where-Object { $_.Outcome -eq 'Hold' }).Count
                 Info         = @($findings | Where-Object { $_.Outcome -eq 'Info' }).Count
-                Findings     = @($findings | Where-Object { $_.Outcome -in @('Warn', 'Hold') } | Select-Object -First 5 | ForEach-Object {
-                    "$($_.Outcome): $($_.Id) $($_.Severity) -- $($_.Component) $($_.Version)"
+                # CVEs the package's versions carry the fix for, and the first few, for Build Progress
+                Addressed    = @($findings | Where-Object { $_.Status -eq 'Addressed' } | ForEach-Object { $_.Id } | Sort-Object -Unique).Count
+                AddressedIds = @($findings | Where-Object { $_.Status -eq 'Addressed' } | Group-Object -Property Id | Select-Object -First 15 | ForEach-Object {
+                    $f = $_.Group[0]; "$($f.Id) ($($f.Severity), $($f.Component))"
                 })
             }
         })
@@ -30510,16 +34995,178 @@ function Write-DATSecurityReport {
     }
 }
 
+function New-DATSecurityResult {
+    # One item's security result, as Get-DATSecurityScanResults and the report hold it
+    param (
+        [AllowEmptyString()][string]$OEM = '',
+        [AllowEmptyString()][string]$Model = '',
+        [AllowEmptyString()][string]$OS = '',
+        [string]$Kind = 'Driver',
+        [AllowEmptyString()][string]$Version = ''
+    )
+    return [pscustomobject]@{
+        OEM       = $OEM
+        Model     = $Model
+        OS        = $OS
+        Kind      = $Kind
+        Version   = $Version
+        Defender  = $null
+        Cve       = $null
+        Outcome   = 'Clean'
+        Timestamp = (Get-Date).ToUniversalTime().ToString('o')
+    }
+}
+
+function Merge-DATDefenderScanResult {
+    <#
+    .SYNOPSIS
+        Combines Defender scans of several paths into one result for the item: ThreatFound if any
+        found a threat, else Error if any did not complete, else Skipped if any was skipped, else
+        Clean. Threats and scan time are added up.
+    #>
+    param ([object[]]$Scans = @())
+    $scans = @($Scans | Where-Object { $null -ne $_ })
+    if ($scans.Count -eq 0) { return $null }
+    if ($scans.Count -eq 1) { return $scans[0] }
+    $status = 'Clean'
+    foreach ($candidate in @('ThreatFound', 'Error', 'Skipped')) {
+        if (@($scans | Where-Object { $_.Status -eq $candidate }).Count -gt 0) { $status = $candidate; break }
+    }
+    $threats = @($scans | ForEach-Object { @($_.Threats) } | Where-Object { $null -ne $_ })
+    $message = switch ($status) {
+        'Clean' { 'No threats found' }
+        'ThreatFound' { "$($threats.Count) threat(s) found: " + (($threats | ForEach-Object { $_.Name }) -join ', ') }
+        default { @($scans | Where-Object { $_.Status -eq $status } | ForEach-Object { $_.Message })[0] }
+    }
+    $exit = @($scans | Where-Object { $_.Status -eq $status } | ForEach-Object { $_.ExitCode })[0]
+    return [pscustomobject]@{
+        Status          = $status
+        ThreatCount     = [int](($scans | Measure-Object -Property ThreatCount -Sum).Sum)
+        Threats         = $threats
+        ExitCode        = $exit
+        Message         = $message
+        DurationSeconds = [int](($scans | Measure-Object -Property DurationSeconds -Sum).Sum)
+    }
+}
+
+function Stop-DATSecurityThreatItem {
+    <#
+    .SYNOPSIS
+        Stops an item Microsoft Defender found a threat in: logs each detection, deletes what was
+        downloaded and extracted so nothing infected is packaged or left for a later run, flags the
+        build to stop under the StopBuild policy, records the result and throws.
+    #>
+    param (
+        [Parameter(Mandatory)]$Result,
+        [Parameter(Mandatory)]$Scan,
+        [Parameter(Mandatory)][string]$Label,
+        [string[]]$RemovePaths = @(),
+        [Parameter(Mandatory)]$Settings,
+        [switch]$AddResult
+    )
+    $Result.Defender = $Scan
+    $Result.Outcome = 'Threat'
+    foreach ($t in @($Scan.Threats)) {
+        Write-DATLogEntry -Value "[Security] Defender detected $($t.Name) in $Label`: $(@($t.Resources) -join '; ')" -Severity 3
+    }
+    foreach ($p in @($RemovePaths)) {
+        if (-not [string]::IsNullOrEmpty($p) -and (Test-Path -LiteralPath $p)) {
+            Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($Settings.DefenderThreatAction -eq 'StopBuild') { $script:DATSecurityStopBuild = $true }
+    if ($AddResult) { $script:DATSecurityResults.Add($Result) }
+    if ([object]::ReferenceEquals($script:DATPendingSecurityResult, $Result)) { $script:DATPendingSecurityResult = $null }
+    Publish-DATSecurityResultSummary
+    if ($Settings.ReportEnabled) { Write-DATSecurityReport }
+    $stopText = if ($Settings.DefenderThreatAction -eq 'StopBuild') { 'The build is stopped.' } else { 'The item was stopped.' }
+    $msg = "Microsoft Defender found $($Scan.ThreatCount) threat(s) in $Label ($((@($Scan.Threats) | ForEach-Object { $_.Name }) -join ', ')). The download was deleted. $stopText"
+    Write-DATLogEntry -Value "[Error] - $msg" -Severity 3 -UpdateUI
+    throw $msg
+}
+
+function Invoke-DATDownloadDefenderScan {
+    <#
+    .SYNOPSIS
+        Scans an item's downloads with Microsoft Defender before anything is extracted or run from them.
+    .DESCRIPTION
+        Driver packs, Dell DUPs, HP SoftPaqs and Lenovo packages are programs that the tool runs to
+        unpack them, so they are scanned as downloaded, before the first one runs. Each path (a file,
+        or a folder such as custom drivers) is scanned and the results are combined into the item's
+        Defender result. That result is recorded at once, so Build Progress shows it, and the item's
+        CVE check (Invoke-DATSecurityScanStep) completes it after extraction.
+        A threat stops the item: the downloads (Paths) and CleanupPaths are deleted and the method
+        throws. ScanOnlyPaths are scanned but never deleted: the admin's own custom drivers.
+        -Append adds to the scan already recorded for the same item (custom drivers scanned when the
+        Latest Drivers downloads were). Returns the Defender result, or $null when the scan is off or
+        there is nothing to scan.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param (
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Paths,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$OEM,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Model,
+        [AllowEmptyString()][string]$OS = '',
+        [ValidateSet('Driver', 'BIOS')][string]$Kind = 'Driver',
+        [string[]]$CleanupPaths = @(),
+        [string[]]$ScanOnlyPaths = @(),
+        [switch]$Append
+    )
+
+    $s = Get-DATSecuritySettings
+    if (-not $s.DefenderScanEnabled) { return $null }
+    $downloads = @($Paths | Where-Object { -not [string]::IsNullOrEmpty($_) -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
+    $kept = @($ScanOnlyPaths | Where-Object { -not [string]::IsNullOrEmpty($_) -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
+    $targets = @($downloads) + @($kept)
+    if ($targets.Count -eq 0) { return $null }
+    $label = if ($Kind -eq 'BIOS') { "$OEM $Model BIOS" } else { "$OEM $Model" }
+
+    Set-DATRegistryValue -Name 'RunningMode' -Value 'DefenderScan' -Type String
+    Set-DATRegistryValue -Name 'RunningMessage' -Value "Scanning the downloads with Microsoft Defender before extracting them: $label..." -Type String
+    $defender = Get-DATDefenderStatus
+    $scans = @(foreach ($target in $targets) { Invoke-DATDefenderScan -Path $target -DefenderStatus $defender })
+
+    $pending = $script:DATPendingSecurityResult
+    $samePending = $null -ne $pending -and $pending.Kind -eq $Kind -and $pending.OEM -eq $OEM -and $pending.Model -eq $Model
+    if ($Append -and $samePending) {
+        $result = $pending
+        if ($null -ne $result.Defender) { $scans = @($result.Defender) + $scans }
+    } else {
+        $result = New-DATSecurityResult -OEM $OEM -Model $Model -OS $OS -Kind $Kind
+        $script:DATSecurityResults.Add($result)
+        $script:DATPendingSecurityResult = $result
+    }
+    $scan = Merge-DATDefenderScanResult -Scans $scans
+    $result.Defender = $scan
+    $what = if ($targets.Count -eq 1) { Split-Path -Path $targets[0] -Leaf } else { "$($targets.Count) downloads" }
+
+    switch ($scan.Status) {
+        'Clean' { Write-DATLogEntry -Value "[Security] Defender scan of $label before extraction ($what): no threats found ($($scan.DurationSeconds)s)" -Severity 1 }
+        'Skipped' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label skipped: $($scan.Message)" -Severity 2 }
+        'Error' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label did not complete: $($scan.Message). The downloads were not scanned." -Severity 2 -UpdateUI }
+        'ThreatFound' {
+            Stop-DATSecurityThreatItem -Result $result -Scan $scan -Label $label -RemovePaths (@($downloads) + @($CleanupPaths)) -Settings $s
+        }
+    }
+    Publish-DATSecurityResultSummary
+    return $scan
+}
+
 function Invoke-DATSecurityScanStep {
     <#
     .SYNOPSIS
         Runs the security checks on one downloaded item before it is packaged and acts on the result.
     .DESCRIPTION
-        1. Defender scan of Path (the extracted driver folder, or the BIOS download). A threat stops
-           the item: the download and the extracted files are deleted, and the method throws. When the
-           policy is StopBuild, the rest of the build is also stopped after this model.
+        1. Defender: when the item's downloads were scanned before extraction
+           (Invoke-DATDownloadDefenderScan), that result is used. Otherwise Path is scanned here: the
+           BIOS download, or extracted drivers that reached packaging without that scan. A threat
+           stops the item: the download and the extracted files are deleted, and the method throws.
+           When the policy is StopBuild, the rest of the build is also stopped after this model.
         2. CVE check of the drivers in Path, or of the BIOS version. The outcome (Clean, Info, Warn,
            Hold) is returned; Start-DATModelProcessing holds the package from distribution on Hold.
+           The log lists the CVEs the package's versions carry the fix for, and separately any that
+           still affect it.
         Each result is kept for the build (Get-DATSecurityScanResults) and written to the report.
     #>
     [CmdletBinding()]
@@ -30536,21 +35183,22 @@ function Invoke-DATSecurityScanStep {
     )
 
     $s = Get-DATSecuritySettings
-    $result = [pscustomobject]@{
-        OEM       = $OEM
-        Model     = $Model
-        OS        = $OS
-        Kind      = $Kind
-        Version   = $BiosVersion
-        Defender  = $null
-        Cve       = $null
-        Outcome   = 'Clean'
-        Timestamp = (Get-Date).ToUniversalTime().ToString('o')
+    # The result the Defender scan of this item's downloads started, if it ran
+    $pending = $script:DATPendingSecurityResult
+    $script:DATPendingSecurityResult = $null
+    $preScanned = $null -ne $pending -and $pending.Kind -eq $Kind -and $pending.OEM -eq $OEM -and $pending.Model -eq $Model
+    if ($preScanned) {
+        $result = $pending
+        $result.OS = $OS
+        $result.Version = $BiosVersion
+    } else {
+        $result = New-DATSecurityResult -OEM $OEM -Model $Model -OS $OS -Kind $Kind -Version $BiosVersion
     }
     if (-not $s.DefenderScanEnabled -and -not $s.CveCheckEnabled) { return $result }
     $label = if ($Kind -eq 'BIOS') { "$OEM $Model BIOS" } else { "$OEM $Model" }
 
-    if ($s.DefenderScanEnabled) {
+    # Downloads scanned before extraction are not scanned again here
+    if ($s.DefenderScanEnabled -and -not $preScanned) {
         Set-DATRegistryValue -Name 'RunningMode' -Value 'DefenderScan' -Type String
         Set-DATRegistryValue -Name 'RunningMessage' -Value "Scanning with Microsoft Defender: $label..." -Type String
         $scan = Invoke-DATDefenderScan -Path $Path
@@ -30560,25 +35208,8 @@ function Invoke-DATSecurityScanStep {
             'Skipped' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label skipped: $($scan.Message)" -Severity 2 }
             'Error' { Write-DATLogEntry -Value "[Warning] - Defender scan of $label did not complete: $($scan.Message). The item was not scanned." -Severity 2 -UpdateUI }
             'ThreatFound' {
-                $result.Outcome = 'Threat'
-                foreach ($t in @($scan.Threats)) {
-                    Write-DATLogEntry -Value "[Security] Defender detected $($t.Name) in $label`: $(@($t.Resources) -join '; ')" -Severity 3
-                }
-                # Stop the item: delete what was downloaded and extracted so nothing infected is packaged
-                # or left for a later run to pick up.
-                foreach ($p in @($DownloadPaths) + @($WorkDirectory, $Path)) {
-                    if (-not [string]::IsNullOrEmpty($p) -and (Test-Path -LiteralPath $p)) {
-                        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
-                    }
-                }
-                if ($s.DefenderThreatAction -eq 'StopBuild') { $script:DATSecurityStopBuild = $true }
-                $script:DATSecurityResults.Add($result)
-                Publish-DATSecurityResultSummary
-                if ($s.ReportEnabled) { Write-DATSecurityReport }
-                $stopText = if ($s.DefenderThreatAction -eq 'StopBuild') { 'The build is stopped.' } else { 'The item was stopped.' }
-                $msg = "Microsoft Defender found $($scan.ThreatCount) threat(s) in $label ($((@($scan.Threats) | ForEach-Object { $_.Name }) -join ', ')). The download was deleted. $stopText"
-                Write-DATLogEntry -Value "[Error] - $msg" -Severity 3 -UpdateUI
-                throw $msg
+                Stop-DATSecurityThreatItem -Result $result -Scan $scan -Label $label -Settings $s -AddResult `
+                    -RemovePaths (@($DownloadPaths) + @($WorkDirectory, $Path))
             }
         }
     }
@@ -30596,19 +35227,35 @@ function Invoke-DATSecurityScanStep {
             $result.Outcome = $cve.Outcome
             foreach ($n in @($cve.Notes)) { Write-DATLogEntry -Value "[Security] CVE check: $n" -Severity 1 }
             $sources = if (@($cve.SourcesUsed).Count -gt 0) { @($cve.SourcesUsed) -join ', ' } else { 'no sources' }
-            Write-DATLogEntry -Value "[Security] CVE check of $label`: $($cve.ComponentCount) component(s), $($cve.AdvisoryCount) advisory record(s) from $sources -- $(@($cve.Findings).Count) finding(s), outcome $($cve.Outcome)" -Severity 1
-            foreach ($f in @($cve.Findings)) {
-                $sev = if ($f.Outcome -eq 'Hold') { 3 } elseif ($f.Outcome -eq 'Warn') { 2 } else { 1 }
-                $scoreText = if ($f.Score -gt 0) { "CVSS $($f.CvssVersion) $($f.Score) ($($f.ScoreSource))" } else { 'no CVSS score' }
-                $kevText = if ($f.Kev) { ', KEV-listed' } else { '' }
-                Write-DATLogEntry -Value "[Security] $($f.Outcome): $($f.Id) $($f.Severity) -- $scoreText$kevText, $($f.Confidence) confidence -- $($f.Component) $($f.Version) $($f.Url)" -Severity $sev
+            $allFindings = @($cve.Findings)
+            $addressed = @($allFindings | Where-Object { $_.Status -eq 'Addressed' })
+            $affecting = @($allFindings | Where-Object { $_.Status -eq 'Affected' })
+            $unverified = @($allFindings | Where-Object { $_.Status -eq 'Unverified' })
+            $affectingIds = @($affecting | ForEach-Object { $_.Id } | Sort-Object -Unique).Count
+            $what = if ($Kind -eq 'BIOS') { "BIOS $BiosVersion" } else { 'the driver versions in this package' }
+            Write-DATLogEntry -Value "[Security] CVE check of $label`: $($cve.ComponentCount) component(s) against $($cve.AdvisoryCount) advisory record(s) from $sources -- $([int]$cve.AddressedCount) CVE(s) addressed by $what" -Severity 1
+            # What the update fixes, said as such, so a list of CVE numbers is not read as what it ships
+            if ($addressed.Count -gt 0) {
+                Write-DATLogEntry -Value "[Security] CVEs addressed by $what ($([int]$cve.AddressedCount)): $(Format-DATCveFindingList -Findings $addressed -Max 10 -WithFix). The full list is in DATSecurityReport.json." -Severity 1
+            }
+            # Advisories that still list this version: information only. The CVE check reports; it
+            # never stops or warns on a build (the Defender scan is the gate).
+            if ($affectingIds -gt 0) {
+                Write-DATLogEntry -Value "[Security] For reference, $affectingIds advisory record(s) still list $what as affected (information only; it does not stop or warn on the build): $(Format-DATCveFindingList -Findings $affecting -Max 10 -WithFix). The details are in DATSecurityReport.json." -Severity 1
+            }
+            if ($unverified.Count -gt 0) {
+                $ids = @($unverified | ForEach-Object { $_.Id } | Sort-Object -Unique)
+                $shown = ($ids | Select-Object -First 10) -join ', '
+                if ($ids.Count -gt 10) { $shown += ", and $($ids.Count - 10) more" }
+                Write-DATLogEntry -Value "[Security] $($ids.Count) advisory record(s) give no version range that can be compared with $what, so they are not counted as affecting or addressed: $shown" -Severity 1
             }
         } catch {
             Write-DATLogEntry -Value "[Warning] - CVE check of $label could not complete: $($_.Exception.Message)" -Severity 2
         }
     }
 
-    $script:DATSecurityResults.Add($result)
+    # A result started by the download scan is already in the list
+    if (-not $preScanned) { $script:DATSecurityResults.Add($result) }
     Publish-DATSecurityResultSummary
     if ($s.ReportEnabled) { Write-DATSecurityReport }
     return $result
@@ -30634,21 +35281,6 @@ function Get-DATSecurityScanResults {
         ([string]::IsNullOrEmpty($Model) -or $_.Model -eq $Model) -and
         ([string]::IsNullOrEmpty($Kind) -or $_.Kind -eq $Kind)
     })
-}
-
-function Get-DATSecurityHoldSummary {
-    # One line naming the findings that hold an item, for logs, the failures report and Teams
-    param ([object[]]$Results = @(), [switch]$Detailed)
-    $held = @($Results | Where-Object { $_.Cve } | ForEach-Object { @($_.Cve.Findings) } | Where-Object { $_.Outcome -eq 'Hold' })
-    if ($held.Count -eq 0) { return '' }
-    $ids = @($held | ForEach-Object { $_.Id } | Sort-Object -Unique)
-    if (-not $Detailed) { return "$($ids.Count) finding(s) at or above the hold level" }
-    $parts = @($held | Group-Object -Property Id | ForEach-Object {
-        $f = $_.Group[0]
-        $kev = if ($f.Kev) { ', KEV' } else { '' }
-        "$($f.Id) ($($f.Severity)$kev, $($f.Component) $($f.Version))"
-    })
-    return ($parts -join '; ')
 }
 
 function Test-DATSecurityStopBuild {

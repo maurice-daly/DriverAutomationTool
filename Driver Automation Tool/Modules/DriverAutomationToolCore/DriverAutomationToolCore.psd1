@@ -1,9 +1,9 @@
 @{
     RootModule        = 'DriverAutomationToolCore.psm1'
-    ModuleVersion     = '10.5.0.0'
+    ModuleVersion     = '10.5.9.0'
     GUID              = 'a3e0e746-8e3a-4c5b-b8d0-3b2e4f6a9c1d'
     Author            = 'Maurice Daly'
-    CompanyName       = 'MSEndpointMgr'
+    CompanyName       = 'Maurice Daly'
     Copyright         = '(c) Maurice Daly. All rights reserved. Licensed under the PolyForm Shield License 1.0.0.'
     Description       = 'Core functions for Driver Automation Tool'
     PowerShellVersion = '5.1'
@@ -68,6 +68,9 @@
         'Set-DATIntuneAppOSTarget',
         'Get-DATIntuneAppAssignmentTargetKeys',
         'Remove-DATIntuneAppAssignmentTargets',
+        'Remove-DATSupersededIntuneAssignments',
+        'Find-DATSupersededIntuneAssignments',
+        'Get-DATPackageStamp',
         'New-DATIntuneWin32App',
         'Get-DATIntuneAuthStatus',
         'New-DATIntuneToastScript',
@@ -78,6 +81,8 @@
         'New-DATIntuneWinPackage',
         'Get-DATIntuneWinEncryptionInfo',
         'Invoke-DATIntuneWin32AppUpload',
+        'Get-DATIntunePendingApproval',
+        'Complete-DATIntunePendingApproval',
         'Invoke-DATIntunePackageCreation',
         'Invoke-DATToastTestPackageCreation',
         'New-DATToastTestScript',
@@ -87,6 +92,7 @@
         'ConvertFrom-DATCustomToastTextsJson',
         'Wait-DATBuildPause',
         'Get-DATInstallProgressFunctions',
+        'Get-DATACPowerFunctions',
         'Get-DATAutopilotProvisioningFunctions',
         'Get-DATDriverFolderInfo',
         'Test-DATFolderOverlap',
@@ -163,11 +169,16 @@
         'Repair-DATCatalogSurfaceSku',
         'Find-DATBiosPackage',
         'Find-DATDriverCatalogVersion',
+        'Get-DATSurfacePackSelection',
+        'Get-DATSurfacePackNote',
         'Get-DATFlash64W',
         'ConvertTo-DATDellBiosLogoAction',
         'Invoke-DATBiosPackaging',
         'Start-DATBiosDownload',
         'Test-DATFileSignature',
+        'Test-DATExternalToolTrusted',
+        'Test-DATWimlibTrusted',
+        'Get-DAT7ZipPath',
         'Test-DATSafeContentRoot',
         'Remove-DATContentItem',
         'Expand-DATArchiveSafely',
@@ -194,6 +205,26 @@
         'Get-DATInterruptedRunReport',
         'Get-DATAvailableUpdate',
         'Update-DATApplication',
+        'Get-DATDefaultDataDirectory',
+        'Get-DATApplicationPath',
+        'Set-DATApplicationPath',
+        'Get-DATSettingsDirectory',
+        'Get-DATInstallInfo',
+        'Get-DATModuleLaunchCommand',
+        'Get-DATWindowsPowerShellModulePath',
+        'Get-DATWindowsPowerShellModulePathScript',
+        'Start-DATWindowsPowerShell',
+        'Get-DATGalleryModuleVersion',
+        'Get-DATGalleryInstallTarget',
+        'Start-DATGalleryModuleInstall',
+        'Complete-DATGalleryModuleInstall',
+        'Install-DATGalleryModule',
+        'Get-DATGalleryMigrationState',
+        'Set-DATGalleryMigrationReminder',
+        'Update-DATScheduledBuildLaunch',
+        'Update-DATDesktopShortcutLaunch',
+        'Initialize-DATDataDirectory',
+        'Invoke-DATDataMigration',
         'Repair-DATBiosPackageNames',
         'Remove-DATBiosDuplicatePackages',
         'Repair-DATDriverPackageNames',
@@ -216,9 +247,4 @@
     VariablesToExport = '*'
     CmdletsToExport   = @()
     AliasesToExport    = @()
-    PrivateData       = @{
-        PSData = @{
-            LicenseUri = 'https://polyformproject.org/licenses/shield/1.0.0'
-        }
-    }
 }

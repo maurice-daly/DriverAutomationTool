@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.0" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.9" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -1529,6 +1529,13 @@
                                 <StackPanel x:Name="zone_ReferenceModels" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
                                     <Border x:Name="pill_ReferenceModels" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
                                             ToolTip="New: HP and Lenovo models that have no SCCM driver pack are now listed when the DAT API is the catalog source. They are built from the OEM's individual drivers whatever the build type. Select one to see its driver source in Package Details.">
+                                        <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                    </Border>
+                                </StackPanel>
+                                <!-- Surface models are rows in the grid too, so this marker is also on the page title -->
+                                <StackPanel x:Name="zone_SurfaceReleases" Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+                                    <Border x:Name="pill_SurfaceReleases" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,12" VerticalAlignment="Center"
+                                            ToolTip="New: a Surface model is listed for every Windows release its driver pack covers, such as 25H2 and 26H2 for a 24H2 pack, when the DAT API catalog says which those are. Select one to see its pack in Package Details.">
                                         <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
@@ -2141,7 +2148,7 @@
 
                                                     <Separator/>
 
-                                                    <MenuItem x:Name="ctx_ForcePackageUpdate" Header="Force Existing Package Update">
+                                                    <MenuItem x:Name="ctx_ForcePackageUpdate" Header="Force Rebuild of Current Version">
                                                         <MenuItem.Icon>
                                                             <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                                        Foreground="{DynamicResource AccentColor}"/>
@@ -2595,7 +2602,7 @@
                                     </StackPanel>
                                     <Button x:Name="btn_Build" Grid.Column="2"
                                             Style="{StaticResource RoundedButton}"
-                                            IsEnabled="False" Height="36">
+                                            IsEnabled="False" Height="36" ToolTipService.ShowOnDisabled="True">
                                         <TextBlock><Run Text="&#xE768;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Build Package"/></TextBlock>
                                     </Button>
                                     <Button x:Name="btn_Schedule" Grid.Column="3"
@@ -2926,19 +2933,14 @@
                                                                 <CheckBox x:Name="chk_WizDefender" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
                                                                           AutomationProperties.Name="Scan with Microsoft Defender"/>
                                                             </Grid>
-                                                            <Grid Margin="0,0,0,12">
-                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                                <StackPanel>
-                                                                    <TextBlock Text="Check drivers and BIOS for known vulnerabilities" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
-                                                                    <TextBlock Text="Looks up each driver version in NVD and the CISA list of exploited vulnerabilities" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
-                                                                </StackPanel>
-                                                                <CheckBox x:Name="chk_WizCve" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
-                                                                          AutomationProperties.Name="Check for known vulnerabilities"/>
-                                                            </Grid>
                                                             <Grid>
                                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                                <TextBlock Text="If something is found" FontSize="13" Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                                                                <ComboBox x:Name="cmb_WizCvePolicy" Grid.Column="1" Height="32" MinWidth="300"/>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="List the CVEs each update addresses" FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                                    <TextBlock Text="Looks up each driver and BIOS version in NVD and the CISA list of exploited vulnerabilities. A report only: it never stops a build" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                                                                </StackPanel>
+                                                                <CheckBox x:Name="chk_WizCve" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                                                          AutomationProperties.Name="List the CVEs each update addresses"/>
                                                             </Grid>
                                                         </StackPanel>
                                                     </Border>
@@ -3235,7 +3237,7 @@
                                             <StackPanel x:Name="panel_BPQueue" Margin="0,0,0,16"/>
                                             <TextBlock Text="Completed" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
                                             <StackPanel x:Name="panel_BPCompleted" Margin="0,0,0,16"/>
-                                            <TextBlock Text="Security checks for this build" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                                            <TextBlock x:Name="txt_BPRulesTitle" Text="Security checks for this build" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
                                             <StackPanel x:Name="panel_BPRules"/>
                                         </StackPanel>
                                     </ScrollViewer>
@@ -6180,8 +6182,14 @@
 
                                             <!-- Button Text Customization -->
                                             <StackPanel x:Name="panel_ToastButtonText" Margin="0,12,0,0">
-                                                <TextBlock Text="Button Text" FontSize="11" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,4"/>
+                                                <StackPanel x:Name="zone_ACPowerContinue" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                    <TextBlock Text="Button Text" FontSize="11" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center"/>
+                                                    <Border x:Name="pill_ACPowerContinue" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                            ToolTip="The BIOS AC Power notification now has a Continue button. Choose BIOS AC Power under Preview Type to see it and set its text.">
+                                                        <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                    </Border>
+                                                </StackPanel>
                                                 <Grid Margin="0,0,0,6">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>
@@ -6199,6 +6207,11 @@
                                                         <TextBox x:Name="txt_CustomDismissBtn" Style="{StaticResource RoundedTextBox}" Height="34"/>
                                                     </StackPanel>
                                                 </Grid>
+                                                <!-- BIOS AC Power only: what the Continue button does -->
+                                                <StackPanel x:Name="panel_ToastACPowerNote" Visibility="Collapsed" Margin="0,4,0,0">
+                                                    <TextBlock Text="On battery, this notification appears before a Dell, HP or Lenovo BIOS update, and the install waits up to 10 minutes. Continue turns on once the charger is connected and installs the update straight away. Close, or no answer, leaves the update to try again the next time it runs, as before. Rebuild BIOS packages for this to apply."
+                                                               FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" LineHeight="16"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>
@@ -6278,6 +6291,55 @@
                                                 <TextBlock x:Name="txt_BrandingDarkValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
                                                            VerticalAlignment="Center" Margin="0,0,6,0"/>
                                                 <TextBlock x:Name="txt_BrandingDarkValidationText" FontSize="11"
+                                                           VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <!-- Company logo for the install progress notification's icon tile -->
+                                            <StackPanel x:Name="zone_ProgressLogo" Orientation="Horizontal" Background="Transparent" Margin="0,12,0,4">
+                                                <TextBlock Text="Progress notification logo (optional)" FontSize="11" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center"/>
+                                                <Border x:Name="pill_ProgressLogo" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Your company logo, shown on a white tile in the installation progress notification. When none is chosen, the custom Intune package icon is used, then the Driver Automation Tool logo. PNG or JPG; a square image of at least 64 x 64 pixels works best. It is built into each package, so rebuild packages to change it."
+                                                       FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,8" LineHeight="16"/>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <!-- The tile as the notification draws it: 40 x 40, white, the logo inset by 5 -->
+                                                <Border Grid.Column="0" Width="40" Height="40" CornerRadius="10" Background="White"
+                                                        BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <TextBlock x:Name="txt_ProgressLogoPlaceholder" Text="&#xEB9F;" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                                                   Foreground="{DynamicResource InputPlaceholder}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        <Image x:Name="img_ProgressLogoPreview" Stretch="Uniform" Margin="5" Visibility="Collapsed"
+                                                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBox x:Name="txt_ProgressLogoPath" Grid.Column="1"
+                                                         Style="{StaticResource RoundedTextBox}" Height="34"
+                                                         IsReadOnly="True"/>
+                                                <Button x:Name="btn_BrowseProgressLogo" Grid.Column="2"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand">
+                                                    <TextBlock FontSize="11"><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
+                                                </Button>
+                                                <Button x:Name="btn_ClearProgressLogo" Grid.Column="3"
+                                                        Style="{StaticResource RoundedButton}" Height="30" Margin="6,0,0,0"
+                                                        Cursor="Hand" ToolTip="Use the package icon or the Driver Automation Tool logo">
+                                                    <TextBlock FontSize="11"><Run Text="&#xE711;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Clear"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+
+                                            <StackPanel x:Name="panel_ProgressLogoValidation" Orientation="Horizontal" Margin="0,0,0,0" Visibility="Collapsed">
+                                                <TextBlock x:Name="txt_ProgressLogoValidationIcon" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <TextBlock x:Name="txt_ProgressLogoValidationText" FontSize="11"
                                                            VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             </StackPanel>
 
@@ -6460,10 +6522,62 @@
                                                                 <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
                                                             </Border>
                                                         </StackPanel>
-                                                        <TextBlock Text="BIOS update will be prestaged but no restart will be initiated. The user will be notified to restart at their convenience. On a required ConfigMgr deployment, ConfigMgr can still restart the device."
+                                                        <TextBlock Text="BIOS update will be prestaged but no restart will be initiated. The user will be notified to restart at their convenience, until the restart deadline below. On a required ConfigMgr deployment, ConfigMgr can still restart the device."
                                                                    FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                                     </StackPanel>
                                                 </Grid>
+
+                                                <!-- BIOS restart deadline -->
+                                                <Grid Margin="0,16,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <CheckBox x:Name="chk_BIOSRestartDeadline"
+                                                              Style="{StaticResource ToggleSwitch}" IsChecked="True"
+                                                              VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                        <StackPanel x:Name="zone_BIOSRestartDeadline" Orientation="Horizontal" Background="Transparent">
+                                                            <TextBlock Text="BIOS Restart Deadline" VerticalAlignment="Center"
+                                                                       FontSize="13" Foreground="{DynamicResource WindowForeground}"/>
+                                                            <Border x:Name="pill_BIOSRestartDeadline" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="BitLocker stays suspended from the BIOS update until the device restarts. If the device has not restarted this many hours after the update was staged, it is restarted, with the restart delay as the countdown. The restart waits for a maintenance window: the Intune maintenance window set in DAT, and any ConfigMgr maintenance window for all deployments. This also covers a restart that was cancelled, held back by Focus Assist, or skipped during Autopilot provisioning."
+                                                                   FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <Grid x:Name="panel_RestartDeadlineRow" Margin="0,12,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="210"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="60"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Restart deadline (hours):"
+                                                               FontSize="12" Foreground="{DynamicResource WindowForeground}"
+                                                               VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                                    <Button x:Name="btn_RestartDeadlineDown" Grid.Column="1" Width="32" Height="32"
+                                                            Style="{StaticResource SecondaryButton}" Padding="0">
+                                                        <TextBlock Text="&#xE738;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                                    </Button>
+                                                    <TextBox x:Name="txt_BIOSRestartDeadline" Grid.Column="2" Height="32"
+                                                             Text="24" TextAlignment="Center" VerticalContentAlignment="Center"
+                                                             FontSize="13" FontWeight="SemiBold" Margin="6,0"
+                                                             Background="{DynamicResource InputBackground}"
+                                                             Foreground="{DynamicResource WindowForeground}"
+                                                             BorderBrush="{DynamicResource CardBorder}"
+                                                             BorderThickness="1" MaxLength="3"
+                                                             ToolTip="Hours a staged BIOS update may wait for a restart before the device is restarted"/>
+                                                    <Button x:Name="btn_RestartDeadlineUp" Grid.Column="3" Width="32" Height="32"
+                                                            Style="{StaticResource SecondaryButton}" Padding="0">
+                                                        <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                                    </Button>
+                                                </Grid>
+                                                <TextBlock Text="1 to 168 hours (7 days)" FontSize="11"
+                                                           Foreground="{DynamicResource InputPlaceholder}" Margin="0,4,0,0"/>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>
@@ -7542,6 +7656,51 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Tips -->
+                                    <Border Tag="General" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <StackPanel x:Name="zone_FeatureTips" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,6">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE82F;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Tips"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_FeatureTips" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
+                                                Speech bubbles point out features that are easy to miss, such as saved profiles and right-click menus. Each one shows once, the first time you click where it would help.
+                                            </TextBlock>
+
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox x:Name="chk_ShowFeatureTips" Grid.Column="0"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          IsChecked="True"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,12,0"
+                                                          AutomationProperties.Name="Show tips"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="Show tips" FontSize="13"
+                                                               Foreground="{DynamicResource WindowForeground}"/>
+                                                    <TextBlock x:Name="txt_FeatureTipsStatus" Text="Tips you have already read stay hidden."
+                                                               FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <Button x:Name="btn_ResetFeatureTips" Grid.Column="2"
+                                                        Style="{StaticResource SecondaryButton}" Height="34"
+                                                        Margin="12,0,0,0" Cursor="Hand" VerticalAlignment="Center"
+                                                        ToolTip="Show every tip again, including the ones you have read">
+                                                    <TextBlock><Run Text="&#xE72C;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Show All Again"/></TextBlock>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- Storage Paths -->
                                     <Border Tag="Storage" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                         <StackPanel>
@@ -7565,7 +7724,7 @@
                                                     <TextBlock><Run Text="&#xED25;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Browse"/></TextBlock>
                                                 </Button>
                                             </Grid>
-                                            <!-- Long path warning (path over 120 chars while Windows long-path support is off) -->
+                                            <!-- Long path warning: shown while Windows long-path support is off (text set by Update-DATTempPathAdvisories) -->
                                             <Border x:Name="panel_TempPathWarning" Margin="0,8,0,0" Visibility="Collapsed"
                                                     Background="{DynamicResource StatusWarningBackground}" CornerRadius="8"
                                                     BorderBrush="{DynamicResource StatusWarning}" BorderThickness="1"
@@ -8307,7 +8466,7 @@
                                                        Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,6"/>
                                             <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="20"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,8">
-                                                Select the engine used to download driver and BIOS packages. CURL + .NET HttpClient (Fallback) uses curl for its resume support and automatic retry, falling back to the native .NET HttpClient if curl is unavailable. .NET HttpClient downloads natively without curl -- useful if curl retries or times out in your environment.
+                                                Select the engine used to download driver and BIOS packages. CURL + .NET HttpClient (Fallback) uses curl for its resume support and automatic retry, falling back to the native .NET HttpClient if curl is unavailable. .NET HttpClient downloads natively without curl -- useful if curl retries or times out in your environment. With it, the drivers in a Dell or Lenovo Latest Drivers package download one at a time.
                                             </TextBlock>
                                             <ComboBox x:Name="cmb_DownloadEngine" Height="34" Width="Auto" MinWidth="220"
                                                       HorizontalAlignment="Left" Margin="0,0,0,14">
@@ -8462,12 +8621,12 @@
                                                     <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
                                                 </Border>
                                             </StackPanel>
-                                            <TextBlock Text="Checks the drivers and BIOS in each package against published vulnerabilities. Severity is the CVSS base score (Low 0.1-3.9, Medium 4.0-6.9, High 7.0-8.9, Critical 9.0+). A held package is built but not distributed or uploaded: it is kept in the Held folder of the package path for review. Matches that rely on name similarity alone are shown for information and never hold a build."
+                                            <TextBlock Text="For your information: as each driver and BIOS update is packaged, DAT reports the CVEs (published vulnerabilities) that the update addresses, so you can see what deploying it fixes. The list goes to the build log, the Build Progress window and the security report. It is a report only and never stops or holds a build; the Microsoft Defender scan above is the check that can stop one."
                                                        FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap" LineHeight="18"/>
 
                                             <CheckBox x:Name="chk_SecCveCheck" Margin="0,0,0,12"
                                                       Foreground="{DynamicResource WindowForeground}" FontSize="12"
-                                                      Content="Check drivers and BIOS for known vulnerabilities"/>
+                                                      Content="Report the CVEs each driver and BIOS update addresses"/>
 
                                             <TextBlock Text="Sources" FontSize="12" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
@@ -8477,40 +8636,9 @@
                                             <CheckBox x:Name="chk_SecSourceNvd" Margin="0,0,0,6"
                                                       Foreground="{DynamicResource WindowForeground}" FontSize="12"
                                                       Content="NIST National Vulnerability Database (NVD)"/>
-                                            <CheckBox x:Name="chk_SecSourceKev" Margin="0,0,0,12"
+                                            <CheckBox x:Name="chk_SecSourceKev" Margin="0,0,0,14"
                                                       Foreground="{DynamicResource WindowForeground}" FontSize="12"
                                                       Content="CISA Known Exploited Vulnerabilities (KEV)"/>
-
-                                            <Grid Margin="0,0,0,12">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                    <ColumnDefinition Width="24"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Grid.Column="0">
-                                                    <TextBlock Text="Warn from" FontSize="12" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
-                                                    <ComboBox x:Name="cmb_SecWarnSeverity" Height="34" MinWidth="140">
-                                                        <ComboBoxItem Content="Low" Tag="Low"/>
-                                                        <ComboBoxItem Content="Medium" Tag="Medium" IsSelected="True"/>
-                                                        <ComboBoxItem Content="High" Tag="High"/>
-                                                        <ComboBoxItem Content="Critical" Tag="Critical"/>
-                                                    </ComboBox>
-                                                </StackPanel>
-                                                <StackPanel Grid.Column="2">
-                                                    <TextBlock Text="Hold for review from" FontSize="12" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
-                                                    <ComboBox x:Name="cmb_SecHoldSeverity" Height="34" MinWidth="140">
-                                                        <ComboBoxItem Content="Medium" Tag="Medium"/>
-                                                        <ComboBoxItem Content="High" Tag="High"/>
-                                                        <ComboBoxItem Content="Critical" Tag="Critical"/>
-                                                        <ComboBoxItem Content="Never hold" Tag="Never" IsSelected="True"/>
-                                                    </ComboBox>
-                                                </StackPanel>
-                                            </Grid>
-                                            <CheckBox x:Name="chk_SecHoldOnKev" Margin="0,0,0,14"
-                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
-                                                      Content="Always hold when a vulnerability is listed in CISA KEV (exploited in the wild)"/>
 
                                             <TextBlock Text="NVD API key (optional)" FontSize="12" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,6"/>
@@ -8561,12 +8689,9 @@
                                             </TextBlock>
                                             <TextBlock Text="Results are written to DATSecurityReport.json in the log folder, and each finding to the log."
                                                        FontSize="12" Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12" TextWrapping="Wrap"/>
-                                            <CheckBox x:Name="chk_SecReport" Margin="0,0,0,8"
+                                            <CheckBox x:Name="chk_SecReport"
                                                       Foreground="{DynamicResource WindowForeground}" FontSize="12"
                                                       Content="Write security results to the build report"/>
-                                            <CheckBox x:Name="chk_SecTeamsFindings"
-                                                      Foreground="{DynamicResource WindowForeground}" FontSize="12"
-                                                      Content="Name each finding in Teams notifications (otherwise only the count)"/>
                                         </StackPanel>
                                     </Border>
 
@@ -9848,7 +9973,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.0" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.9" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -9857,6 +9982,44 @@
                                             updates for Dell, HP, Lenovo, Microsoft, and Acer devices. Supports
                                             Configuration Manager, Intune, and standalone deployments.
                                         </TextBlock>
+
+                                        <!-- Installation: how this copy was installed and where its settings, logs and downloads are kept -->
+                                        <StackPanel x:Name="zone_InstallInfo" Background="Transparent" Margin="0,0,0,16">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                <TextBlock Text="Installation" FontSize="13" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
+                                                <Border x:Name="pill_InstallInfo" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock x:Name="txt_AboutInstallType" Text="Standalone" FontSize="12" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,2"/>
+                                            <TextBlock x:Name="txt_AboutDataFolder" Text="" FontSize="12" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource InputPlaceholder}"
+                                                       ToolTip="Settings, logs, downloads, tools and backups are kept here for every install type, so they survive updates."/>
+                                            <Button x:Name="btn_OpenDataFolder" Style="{StaticResource RoundedButton}"
+                                                    HorizontalAlignment="Left" Height="32" Margin="0,8,0,0">
+                                                <TextBlock><Run Text="&#xE838;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Open Data Folder"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
+
+                                        <!-- PowerShell Gallery: a downloaded copy can move to the Gallery module; a Gallery install updates from the Gallery -->
+                                        <StackPanel x:Name="zone_GalleryMigration" Background="Transparent" Margin="0,0,0,16">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                <TextBlock Text="PowerShell Gallery" FontSize="13" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
+                                                <Border x:Name="pill_GalleryMigration" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock x:Name="txt_GalleryStatus" Text="" FontSize="12" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource InputPlaceholder}"/>
+                                            <Button x:Name="btn_MigrateToGallery" Style="{StaticResource RoundedButton}"
+                                                    HorizontalAlignment="Left" Height="32" Margin="0,8,0,0" Visibility="Collapsed"
+                                                    ToolTip="Install the tool from the PowerShell Gallery for all users and carry your settings over.">
+                                                <TextBlock><Run Text="&#xE896;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Move to the Gallery Version"/></TextBlock>
+                                            </Button>
+                                        </StackPanel>
 
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                             <TextBlock FontSize="13" Foreground="{DynamicResource InputPlaceholder}"
@@ -9911,6 +10074,25 @@
                                                    FontSize="12" Foreground="{DynamicResource InputPlaceholder}"
                                                    Margin="0,6,0,0" TextWrapping="Wrap"
                                                    Visibility="Collapsed"/>
+                                        <!-- PowerShell Gallery installs are updated by PowerShellGet, not in place -->
+                                        <Border x:Name="pnl_ModuleUpdate" Visibility="Collapsed" Margin="0,8,0,0" Padding="12,10"
+                                                CornerRadius="6" BorderThickness="1"
+                                                Background="{DynamicResource InputBackground}" BorderBrush="{DynamicResource InputBorder}">
+                                            <StackPanel>
+                                                <TextBlock x:Name="txt_ModuleUpdateMessage" FontSize="12" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource WindowForeground}"
+                                                           Text="This copy was installed from the PowerShell Gallery. To update it, run this command in an elevated PowerShell, then restart the tool:"/>
+                                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                    <TextBox x:Name="txt_ModuleUpdateCommand" Style="{StaticResource RoundedTextBox}"
+                                                             IsReadOnly="True" Height="32" MinWidth="280" FontFamily="Consolas"
+                                                             Text="Update-Module DriverAutomationTool"/>
+                                                    <Button x:Name="btn_CopyModuleUpdateCommand" Style="{StaticResource RoundedButton}"
+                                                            Height="32" Margin="8,0,0,0" ToolTip="Copy the command to the clipboard">
+                                                        <TextBlock><Run Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Copy"/></TextBlock>
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </Border>
 
@@ -10096,6 +10278,54 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                 </Border>
             </Grid>
 
+            <!-- Feature tips: a speech bubble that points at something easy to miss (Show-DATFeatureTip fills
+                 and places it). The Canvas has no background, so clicks outside the bubble reach the page,
+                 and it comes before the modal overlays, so they cover it. -->
+            <Canvas x:Name="layer_FeatureTips" Grid.Row="0" Grid.RowSpan="2">
+                <Grid x:Name="bubble_FeatureTip" Width="330" Visibility="Collapsed">
+                    <!-- The shadow has a border of its own: an effect on the text's border would blur the text -->
+                    <Border Background="{DynamicResource CardBackground}" CornerRadius="{StaticResource CardRadius}">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.45" Color="Black"/>
+                        </Border.Effect>
+                    </Border>
+                    <Border Background="{DynamicResource CardBackground}"
+                            BorderBrush="{DynamicResource AccentColor}" BorderThickness="1.5"
+                            CornerRadius="{StaticResource CardRadius}" Padding="18,16,18,14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="&#xE82F;" FontFamily="Segoe MDL2 Assets" FontSize="15"
+                                           Foreground="{DynamicResource AccentTextColor}" VerticalAlignment="Top" Margin="0,2,8,0"/>
+                                <TextBlock x:Name="txt_FeatureTipTitle" Grid.Column="1" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource WindowForeground}"/>
+                            </Grid>
+                            <TextBlock x:Name="txt_FeatureTipText" FontSize="12" LineHeight="18" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12"/>
+                            <Grid>
+                                <Button x:Name="btn_FeatureTipsOff" Style="{StaticResource LinkButton}" Content="Turn off tips"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-2,0,0,0"
+                                        ToolTip="Show no more tips. Turn them back on in Common Settings, General."/>
+                                <Button x:Name="btn_FeatureTipClose" Style="{StaticResource RoundedButton}" Content="Got it"
+                                        HorizontalAlignment="Right" Height="32"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <!-- The tail: a square turned on its corner. Set-DATFeatureTipPlacement puts it on the edge
+                         facing the anchor and draws only its two outer sides. -->
+                    <Border x:Name="tail_FeatureTip" Width="14" Height="14" IsHitTestVisible="False"
+                            Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource AccentColor}"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <RotateTransform Angle="45"/>
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+            </Canvas>
+
             <!-- License Modal Overlay -->
             <Grid x:Name="overlay_License" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed">
                 <Border Background="#80000000"/>
@@ -10269,8 +10499,8 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                         <TextBox x:Name="txt_ScheduleConfigPath"
                                  Style="{StaticResource RoundedTextBox}"
                                  IsReadOnly="True" Height="36" Margin="0,0,0,4"/>
-                        <TextBlock Text="Uses Settings\BuildConfig.json by default."
-                                   Foreground="{DynamicResource InputPlaceholder}"
+                        <TextBlock Text="Uses Settings\BuildConfig.json in the data folder by default."
+                                   Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap"
                                    FontSize="11" Margin="0,0,0,16"/>
 
                         <!-- Info banner -->
@@ -10279,7 +10509,7 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                             <TextBlock TextWrapping="Wrap" FontSize="11"
                                        Foreground="{DynamicResource WindowForeground}">
                                 <Run FontWeight="SemiBold" Text="Note:"/>
-                                <Run Text="The scheduled task runs as SYSTEM with elevated privileges. Models from Settings\BuildConfig.json will be used."/>
+                                <Run Text="The scheduled task runs as SYSTEM with elevated privileges. Models from Settings\BuildConfig.json in the data folder will be used."/>
                             </TextBlock>
                         </Border>
 

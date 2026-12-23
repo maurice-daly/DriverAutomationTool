@@ -1,7 +1,7 @@
 <#
     Driver Automation Tool - Driver Install Script
     Author: Maurice Daly
-    Organization: MSEndpointMgr
+    Organization: Maurice Daly
     Required Notice: Copyright (c) Maurice Daly. All rights reserved.
     License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
     OEM: {{OEM}}
@@ -83,6 +83,23 @@ function Write-CMTraceLog {
     }
 }
 
+function Set-DATPackageStampMarker {
+    # Records the build stamp of this package next to its version marker. The requirement rule of
+    # every other version of the package reads it and reports "Not applicable" when the version
+    # installed here is newer, so two versions left assigned together cannot reinstall each other.
+    # PackageStampVersion ties the stamp to this version: an older install script that does not
+    # write a stamp leaves this one behind, and it must not count for that other version.
+    param([Parameter(Mandatory)][string]$RegPath)
+    $stamp = '{{PackageStamp}}'
+    if ($stamp -match '^\d{14}$') {
+        Set-ItemProperty -Path $RegPath -Name 'PackageStamp' -Value $stamp -Force
+        Set-ItemProperty -Path $RegPath -Name 'PackageStampVersion' -Value '{{Version}}' -Force
+    } else {
+        Remove-ItemProperty -Path $RegPath -Name 'PackageStamp' -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $RegPath -Name 'PackageStampVersion' -ErrorAction SilentlyContinue
+    }
+}
+
 function Set-DATInstallStatus {
     <#
         Records a machine-readable status record alongside the version marker so custom
@@ -136,6 +153,8 @@ function Set-DATInstallStatus {
                                     ($null -ne (Get-ItemProperty -Path $toastStateKey -Name 'SnoozeUntil'   -ErrorAction SilentlyContinue).SnoozeUntil)
                 Remove-ItemProperty -Path $toastStateKey -Name 'DeferralCount' -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $toastStateKey -Name 'SnoozeUntil'   -Force -ErrorAction SilentlyContinue
+                # Start of the current run of unseen prompts (see the toast gate)
+                Remove-ItemProperty -Path $toastStateKey -Name 'UnseenSince'   -Force -ErrorAction SilentlyContinue
                 if ($hadDeferralState) {
                     Write-CMTraceLog "Cleared toast deferral state (DeferralCount/SnoozeUntil) under '$toastStateKey' after '$Result' -- reset for the next update cycle"
                 }
@@ -839,7 +858,9 @@ function Invoke-DATDriverRollback {
     } else {
         Remove-ItemProperty -Path $RegPath -Name 'Version' -ErrorAction SilentlyContinue
     }
-    foreach ($valueName in @('PreviousVersion', 'PendingReboot', 'PendingRebootBootTime', 'RollbackManifest', 'RollbackManifestSha256')) {
+    # The build stamp belonged to the version rolled back from: drop it, so the install-loop guard
+    # does not hold back the version the device is now on
+    foreach ($valueName in @('PreviousVersion', 'PendingReboot', 'PendingRebootBootTime', 'RollbackManifest', 'RollbackManifestSha256', 'PackageStamp', 'PackageStampVersion')) {
         Remove-ItemProperty -Path $RegPath -Name $valueName -ErrorAction SilentlyContinue
     }
     Set-ItemProperty -Path $RegPath -Name 'InstalledDate' -Value (Get-Date -Format 'o') -Force
@@ -1112,6 +1133,7 @@ try {
         Set-ItemProperty -Path $VersionRegPath -Name 'Version' -Value '{{Version}}' -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'InstalledDate' -Value (Get-Date -Format 'o') -Force
         Set-ItemProperty -Path $VersionRegPath -Name 'OS' -Value '{{OS}}' -Force
+        Set-DATPackageStampMarker -RegPath $VersionRegPath
         if ($previousVersion) {
             Set-ItemProperty -Path $VersionRegPath -Name 'PreviousVersion' -Value $previousVersion -Force
         }
