@@ -15852,12 +15852,18 @@ function Add-DATDellDriverPackCoverage {
         package lacks, or a new row is added when the driver had none of its own. On Pro Micro
         Plus QBM1250 the Intel Bluetooth T33YW has no ibtpci.inf, which the driver pack's C9M9C has.
         An ID of a device in another Dell model (Test-DATDellOtherModelHardwareId) does not count.
-        Returns Added (Identifier, PackDriver, Dir, Uncovered) and NewRows.
+        A pack driver that the report links to a newer Dell release in the package is replaced and
+        not added, unless one of the IDs the newer lacks has this model's SUBSYS; the IDs are noted
+        on the newer release's row.
+        Returns Added (Identifier, PackDriver, Dir, Uncovered), NewRows and Replaced (Identifier,
+        ReplacedBy, Uncovered).
     #>
     param ([object[]]$Rows = @(), [object[]]$PackDrivers = @(), [object[]]$Components = @(), [Parameter(Mandatory)][string]$StagingDirectory, [string[]]$SystemIds = @())
     $covered = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($c in @($Components)) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { if ($h) { [void]$covered.Add("$h".ToUpperInvariant()) } } } }
     $added = [System.Collections.Generic.List[object]]::new(); $newRows = [System.Collections.Generic.List[object]]::new()
+    $replaced = [System.Collections.Generic.List[object]]::new()
+    $packaged = [System.Collections.Generic.HashSet[string]]::new([string[]]@($Components | ForEach-Object { "$($_.Identifier)" } | Where-Object { $_ }), [System.StringComparer]::OrdinalIgnoreCase)
     $columns = @(@(if (@($Rows).Count) { @($Rows)[0].PSObject.Properties.Name }) + @('Category', 'Driver', 'Result', 'Included_Id', 'Included_Version', 'Included_ReleaseDate', 'Included_File', 'DriverPack_Id', 'DriverPack_Version', 'DriverPack_ReleaseDate', 'DriverPack_Type', 'Note') | Select-Object -Unique)
     # Newest first: when two pack drivers have the same hardware the package lacks, the newer is
     # taken and the older is then covered (Tom 2026-12-23: the older go, as long as a driver remains)
@@ -15866,6 +15872,25 @@ function Add-DATDellDriverPackCoverage {
         if (-not $pd.Dir -or -not (Test-Path -LiteralPath $pd.Dir)) { continue }
         $uncovered = @(@($pd.Infs | ForEach-Object { $_.HardwareIds }) | Where-Object { $_ } | Sort-Object -Unique | Where-Object { -not (Test-DATDellOtherModelHardwareId -Id $_ -SystemIds $SystemIds) -and -not (Test-DATHardwareIdCovered -Id $_ -Covered $covered) })
         if ($uncovered.Count -eq 0) { continue }
+        # Replaced: the report links this pack driver to a newer Dell release of the model that is in
+        # the package. It is not added for the IDs the newer release dropped, as both would then be in
+        # the package and it is unclear which one Windows picks (Tom 2026-12-23); the dropped IDs are
+        # noted on the row. An ID with this model's own SUBSYS is a device of the model, so the pack
+        # driver is still added then. On Precision 7680 the chipset TH1TK had 55 IDs (Lakefield,
+        # Panther Lake) that the newer C3XRM dropped.
+        $ownIds = @($uncovered | Where-Object { "$_" -match 'SUBSYS_([0-9A-F]{4})1028' -and $SystemIds -contains $Matches[1] })
+        $replacedBy = @($Rows | Where-Object {
+                $inc = "$($_.Included_Id)"
+                $inc -and $inc -ne "$($pd.Identifier)" -and $packaged.Contains($inc) -and "$($_.Result)" -notlike '*left out*' -and
+                @("$($_.DriverPack_Id)" -split '\s*/\s*') -contains "$($pd.Identifier)"
+            }) | Select-Object -First 1
+        if ($replacedBy -and $ownIds.Count -eq 0) {
+            $drop = "The driver pack's $($pd.Identifier) $($pd.Version) is replaced by $($replacedBy.Included_Id) $($replacedBy.Included_Version), which has no driver for $($uncovered.Count) of its hardware IDs ($((@($uncovered | Select-Object -First 3)) -join ', ')$(if ($uncovered.Count -gt 3) { ', ...' })): none of them is a device of this model (SUBSYS), so the older driver is not added"
+            $replacedBy.Note = (@("$($replacedBy.Note)" -split '; ' | Where-Object { $_ }) + @($drop)) -join '; '
+            Write-DATLogEntry -Value "[Dell Support] $drop" -Severity 1
+            $replaced.Add([pscustomobject]@{ Identifier = "$($pd.Identifier)"; ReplacedBy = "$($replacedBy.Included_Id)"; Uncovered = $uncovered })
+            continue
+        }
         $dest = Join-Path $StagingDirectory "DriverPack_$($pd.Identifier)"
         if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $pd.Dir -Destination $dest -Recurse -Force }
         # Windows ranks a more specific ID above a newer version: an ID of this driver that the package
@@ -15888,7 +15913,7 @@ function Add-DATDellDriverPackCoverage {
         $row.Note = (@($note) + @("$($row.Note)" -split '; ' | Where-Object { $_ -and $_ -ne 'Check whether a device needs it' })) -join '; '
         $added.Add([pscustomobject]@{ Identifier = "$($pd.Identifier)"; PackDriver = $pd; Dir = $dest; Uncovered = $uncovered; MoreSpecific = $moreSpecific })
     }
-    [pscustomobject]@{ Added = @($added); NewRows = @($newRows) }
+    [pscustomobject]@{ Added = @($added); NewRows = @($newRows); Replaced = @($replaced) }
 }
 
 function Select-DATDellSameInfRelease {
