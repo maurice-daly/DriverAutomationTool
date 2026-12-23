@@ -15541,24 +15541,36 @@ function Get-DATInfHardwareId {
         description = install section, hardware ID, compatible IDs. Sections for other
         architectures (NTx86, NTarm64) are skipped, and %strings% are expanded from [Strings].
         Windows chooses a driver for a device by these IDs, so they say whether one driver covers
-        the devices of another.
+        the devices of another. Plain string methods (IndexOf, Split) do the work, and a line is
+        scanned character by character only when a quote comes before its first ;, as INF files
+        such as Intel's graphics driver have tens of thousands of lines.
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$Path)
 
     $sections = @{}
     $current = $null
-    foreach ($raw in @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)) {
-        # A comment starts at a ; outside quotes
-        $line = $raw; $inQuote = $false
-        for ($i = 0; $i -lt $line.Length; $i++) {
-            if ($line[$i] -eq '"') { $inQuote = -not $inQuote }
-            elseif ($line[$i] -eq ';' -and -not $inQuote) { $line = $line.Substring(0, $i); break }
+    $lines = try { [IO.File]::ReadAllLines($Path) } catch { @() }
+    foreach ($raw in $lines) {
+        # A comment starts at a ; outside quotes: only a line with a quote before its first ; needs the scan
+        $line = $raw
+        $semi = $line.IndexOf(';')
+        if ($semi -ge 0) {
+            $quote = $line.IndexOf('"')
+            if ($quote -lt 0 -or $quote -gt $semi) {
+                $line = $line.Substring(0, $semi)
+            } else {
+                $inQuote = $false
+                for ($i = 0; $i -lt $line.Length; $i++) {
+                    if ($line[$i] -eq '"') { $inQuote = -not $inQuote }
+                    elseif ($line[$i] -eq ';' -and -not $inQuote) { $line = $line.Substring(0, $i); break }
+                }
+            }
         }
         $line = $line.Trim()
-        if (-not $line) { continue }
-        if ($line -match '^\[(.+)\]$') {
-            $current = $Matches[1].Trim().ToLowerInvariant()
+        if ($line.Length -eq 0) { continue }
+        if ($line.Length -gt 2 -and $line[0] -eq '[' -and $line[$line.Length - 1] -eq ']') {
+            $current = $line.Substring(1, $line.Length - 2).Trim().ToLowerInvariant()
             if (-not $sections.ContainsKey($current)) { $sections[$current] = [System.Collections.Generic.List[string]]::new() }
             continue
         }
@@ -15573,31 +15585,39 @@ function Get-DATInfHardwareId {
             }
         }
     }
-    $expand = {
-        param([string]$s)
-        [regex]::Replace($s, '%([^%]+)%', { param($m) $k = $m.Groups[1].Value.ToLowerInvariant(); if ($strings.ContainsKey($k)) { $strings[$k] } else { $m.Value } }).Trim().Trim('"')
-    }
+    $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $k = $m.Groups[1].Value.ToLowerInvariant(); if ($strings.ContainsKey($k)) { $strings[$k] } else { $m.Value } }
+    $percent = [regex]'%([^%]+)%'
     $version = ''; $date = ''
     foreach ($l in @($sections['version'])) {
         if ($l -match '^DriverVer\s*=\s*(.+)$') {
-            $parts = @((& $expand $Matches[1]) -split ',' | ForEach-Object { $_.Trim() })
+            $v = $Matches[1]; if ($v.IndexOf('%') -ge 0) { $v = $percent.Replace($v, $evaluator) }
+            $parts = @($v.Trim().Trim('"') -split ',' | ForEach-Object { $_.Trim() })
             $date = $parts[0]; if ($parts.Count -gt 1) { $version = $parts[1] }
         }
     }
     $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($l in @($sections['manufacturer'])) {
         if ($l -notmatch '=(.+)$') { continue }
-        $parts = @($Matches[1] -split ',' | ForEach-Object { (& $expand $_) } | Where-Object { $_ })
+        $parts = @(foreach ($p in $Matches[1].Split(',')) {
+                if ($p.IndexOf('%') -ge 0) { $p = $percent.Replace($p, $evaluator) }
+                $p = $p.Trim().Trim('"'); if ($p) { $p }
+            })
         if ($parts.Count -eq 0) { continue }
         $models = @($parts[0])
         foreach ($decoration in @($parts | Select-Object -Skip 1)) {
             if ($decoration -match '^NT(amd64)?(\.|$)' -and $decoration -notmatch '^NT(x86|arm|arm64|ia64)') { $models += "$($parts[0]).$decoration" }
         }
         foreach ($m in $models) {
-            foreach ($ml in @($sections[$m.ToLowerInvariant()])) {
-                if ($ml -notmatch '=(.+)$') { continue }
-                foreach ($id in @($Matches[1] -split ',' | Select-Object -Skip 1)) {
-                    $id = & $expand $id
+            $section = $sections[$m.ToLowerInvariant()]
+            if ($null -eq $section) { continue }
+            foreach ($ml in $section) {
+                $eq = $ml.IndexOf('=')
+                if ($eq -lt 0 -or $eq -eq $ml.Length - 1) { continue }
+                $fields = $ml.Substring($eq + 1).Split(',')
+                for ($j = 1; $j -lt $fields.Length; $j++) {
+                    $id = $fields[$j]
+                    if ($id.IndexOf('%') -ge 0) { $id = $percent.Replace($id, $evaluator) }
+                    $id = $id.Trim().Trim('"')
                     if ($id) { [void]$ids.Add($id.ToUpperInvariant()) }
                 }
             }

@@ -207,6 +207,32 @@ $i = Get-DATInfHardwareId -Path $inf
 Assert-That ($i.Version -eq '2603.9.4.0' -and $i.Date -eq '01/13/2026') 'the version and date are read'
 Assert-That (($i.HardwareIds -join ',') -eq 'PCI\CC_078000,PCI\VEN_8086&DEV_51E0,PCI\VEN_8086&DEV_7E70,SWC\3C4852D6-D47B-4F46-B05E-B5EDC1AA440E') 'the x64 IDs, compatible IDs and expanded %strings%, not the arm64 section'
 
+Write-Host 'Comments and quotes in an INF: only a quote before the first ; needs the character scan'
+$inf2 = Join-Path $infDir 'quotes.inf'
+@'
+; a comment line, with "quotes" ; and more
+[Version] ; the version section
+DriverVer=%DrvDate%,%DrvVer%
+
+[Manufacturer]
+%Mfg%=Models,NTamd64
+
+[Models.NTamd64] ; x64 models
+"Name ""with"" ; a semicolon" = Inst, PCI\VEN_1234&DEV_0001 ; a trailing comment
+Plain name = Inst, PCI\VEN_1234&DEV_0002;no space before the comment
+Quoted after = Inst, "PCI\VEN_1234&DEV_0003" ; "quoted" comment
+Empty =
+[]
+
+[Strings]
+Mfg = "Test"
+DrvDate = "12/01/2026"
+DrvVer = "1.2.3.4"
+'@ | Set-Content -LiteralPath $inf2 -Encoding UTF8
+$q = Get-DATInfHardwareId -Path $inf2
+Assert-That ($q.Version -eq '1.2.3.4' -and $q.Date -eq '12/01/2026') 'the version and date come from %strings%'
+Assert-That (($q.HardwareIds -join ',') -eq 'PCI\VEN_1234&DEV_0001,PCI\VEN_1234&DEV_0002,PCI\VEN_1234&DEV_0003') 'a ; inside quotes is not a comment, one outside is, with or without a space'
+
 Write-Host 'Hardware IDs in the report'
 $old = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2433.6.3.0'; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_51E0', 'PCI\VEN_8086&DEV_D270') }
 $new = [pscustomobject]@{ Inf = 'heci.inf'; Version = '2603.9.4.0'; Date = ''; HardwareIds = @('PCI\VEN_8086&DEV_51E0', 'PCI\VEN_8086&DEV_7E70') }
