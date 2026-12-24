@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage', 'Get-DATInfRank', 'Compare-DATInfRank'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -488,6 +488,28 @@ try {
     Assert-That (@($ex.Added).Count -eq 1 -and @($ex.Added[0].MoreSpecific).Count -eq 0) 'the same ID as the package''s driver is no warning: the newer wins it'
     $cr = @(ConvertTo-DATDellReportRow -Rows @($cov.NewRows))
     Assert-That (@($cov.NewRows).Count -eq 1 -and $cr[0].Included -eq 'Yes' -and $cr[0].Included_Source -eq 'Driver pack' -and $cr[0].Note -like '*IBTPCI\PCIDEVICE*') 'without a newer release it gets a row of its own'
+    # Latitude 7450: DEV_7D60 with the model's SUBSYS in the support page's 6F6N1 8724, in the driver pack's T43TD 8860
+    $gfxOld = @([pscustomobject]@{ Identifier = '6F6N1'; FileName = 'GFX.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '32.0.101.8724'; Date = '07/01/2026'; Class = 'Display'; HardwareIds = @('PCI\VEN_8086&DEV_7D60&SUBSYS_0CC11028', 'PCI\VEN_8086&DEV_7D55') }) })
+    $packGfx = { param($ver, $date, $class = 'Display') @([pscustomobject]@{ Identifier = 'T43TD'; Dir = $gpDir; Name = 'Video: iigd_dch.inf'; Category = 'Video'; Version = '2525.8.1.0'; ReleaseDate = ''; Type = 'DRVR'
+                Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = $ver; Date = $date; Class = $class; HardwareIds = @('PCI\VEN_8086&DEV_7D60&SUBSYS_0CC11028', 'PCI\VEN_8086&DEV_7D60&SUBSYS_0CB21028') }) }) }
+    $nw = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '09/01/2026') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S7') -SystemIds @('0CC1')
+    Assert-That (@($nw.Added).Count -eq 1 -and @($nw.Added[0].Uncovered) -contains 'PCI\VEN_8086&DEV_7D60&SUBSYS_0CC11028' -and $nw.NewRows[0].Note -like '*only an older driver*') 'an own ID the package has only in an older driver brings in the newer pack driver (7D60 on Latitude 7450)'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '09/01/2026') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S8') -SystemIds @('0D12')).Added).Count -eq 0) 'not when the IDs are another model''s'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8600' '05/01/2026') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S9') -SystemIds @('0CC1')).Added).Count -eq 0) 'not when the pack''s driver is older'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '07/01/2026') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S10') -SystemIds @('0CC1')).Added).Count -eq 1) 'the same date: the higher version decides'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '1.0.0.1' '09/01/2026') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S11') -SystemIds @('0CC1')).Added).Count -eq 1) 'the date comes before the version, as Windows ranks'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '09/01/2026' 'Extension') -Components $gfxOld -StagingDirectory (Join-Path $cvDir 'S12') -SystemIds @('0CC1')).Added).Count -eq 0) 'an extension INF does not compete with the driver'
+    # OptiPlex 7000: the older Intel ME WR6M5 had only two iCLS software components the package lacks
+    $me = @([pscustomobject]@{ Identifier = 'WR6M5'; Dir = $btDir; Name = 'Chipset: iclsClient.inf'; Category = 'Chipset'; Version = '2412.5.6.0'; ReleaseDate = ''; Type = 'DRVR'
+            Infs = @([pscustomobject]@{ Inf = 'iclsClient.inf'; Version = '1.74.210.0'; Date = '01/01/2024'; Class = 'SoftwareComponent'; HardwareIds = @('SWC\86B43EA6-26B1-469D-97EE-FB3C3B89F161', 'SWC\A3C034FB-7B7A-4A23-9218-A458760ACD60') }) })
+    $sw = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $me -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S13')
+    Assert-That (@($sw.Added).Count -eq 0 -and @($sw.SkippedSoftwareComponents).Count -eq 1 -and $sw.SkippedSoftwareComponents[0].Identifier -eq 'WR6M5') 'software components alone bring in no pack driver (WR6M5 on OptiPlex 7000)'
+    $me[0].Infs += [pscustomobject]@{ Inf = 'heci.inf'; Version = '2433.6.3.0'; Date = '01/01/2024'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_D270') }
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $me -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S14')).Added).Count -eq 1) 'with a device ID as well it is added (DEV_D270)'
+    $extInf = Join-Path $cvDir 'ext.inf'
+    Set-Content -LiteralPath $extInf -Value @('[Version]', 'Class = Extension', 'DriverVer = 09/21/2026,03.04.1009.0', '[Manufacturer]', '%M% = Dev,NTamd64', '[Dev.NTamd64]', 'x = y, PCI\VEN_8086&DEV_647D', '[Strings]', 'M = "Intel"')
+    $pi = Get-DATInfHardwareId -Path $extInf
+    Assert-That ($pi.Class -eq 'Extension' -and $pi.Version -eq '03.04.1009.0' -and $pi.HardwareIds -contains 'PCI\VEN_8086&DEV_647D') 'the INF parser gives the class (Intel PMT''s PMTProvider_ext.inf is an extension INF)'
 } finally { Remove-Item -LiteralPath $cvDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 $buildText = Get-Content -Raw -LiteralPath $psm1
