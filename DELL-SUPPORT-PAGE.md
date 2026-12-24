@@ -460,7 +460,7 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Configuration Manager and report](#configuration-manager-and-report-dell-pro-14-plus-pb14250) | Dell Pro 14 Plus PB14250 | 27 drivers; the renamed graphics pair led to the same INF rule |
 | [Report, OptiPlex 7080](#report-optiplex-7080) | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
 | [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
-| [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 11 new models, 4 run again | No device of a model left without a driver; on the QBM1250, as on the MB16250, one graphics device gets an older driver than the driver pack's |
+| [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | No device of a model left without a driver; on four models one graphics device gets an older driver than the driver pack's |
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
 in `Tests/DellDownloadChecks.Tests.ps1`, the curl resume in `Tests/CurlResume.Tests.ps1` and the
@@ -785,7 +785,7 @@ duplicates: they are the same release in the driver pack and in the package (Cir
 ### Reports, the night of 23–24 December
 
 <details>
-<summary>Eleven models not tried before and four run again, 23–24 December 2026</summary>
+<summary>Seventeen models not tried before and four run again, 23–24 December 2026</summary>
 
 Windows 11 26H2, *Download Only*, one model at a time in the lab's job queue, in a Windows Server
 2025 VM. Both CSV files of each model were checked as for the [QBM1250 and Precision
@@ -813,6 +813,12 @@ No ID with the model's own SystemID was left without a driver.
 | Precision 7680, again | 0C41 | 13 | 29 | 33,228 | – |
 | Dell Pro 14 Plus PB14255 (AMD) | 0D5C, 0D5D, 0D5E, 0D5F, 0D60, 0D68, 0D69, 0D6A | 17 | 17 | 52,855 | – |
 | OptiPlex Micro 7020 | 0C79, 0C7A, 0C7B, 0C7C | 13 | 24 | 67,719 | – |
+| Latitude 3540 | 0C1C, 0C1E | 36 | 32 | 65,166 | – |
+| Latitude 7450 | 0CC1, 0CC2, 0CC3, 0CC5 | 23 | 29 | 27,894 | – |
+| Precision 5690 | 0CC8 | 29 | 30 | 30,691 | T43TD (Intel graphics) |
+| Dell Pro 16 Plus PB16250 | 0CDD, 0CF5, 0CF6 | 28 | 36 | 53,844 | W8X2C (Intel graphics) |
+| Latitude 5550 | 0CB9, 0CBC | 58 | 38 | 49,441 | – |
+| Dell Pro Max 16 MC16250 | 0CF1 | 26 | 35 | 35,383 | T43TD (Intel graphics), 3F7YR (Intel chipset) |
 
 The Latitude 5430 again got D4RPV and 051CR from the driver pack. On the QBM1250 the rules added after
 its first report now leave out Realtek 31M22 and MediaTek JVK5J, and its hardware ID report is smaller
@@ -822,14 +828,15 @@ its first report now leave out Realtek 31M22 and MediaTek JVK5J, and its hardwar
 |---|---|
 | **An older Intel ME is added next to the newer**, on seven models: D4RPV 2435 (Latitude 7430, 7330, 5430, Precision 7670), WR6M5 2412 (OptiPlex 7000), 3XG3X 2345 (Precision 7560) and M9F9W 2514 (Latitude 7340), next to M6WYJ 2613. They share 8 INF files with M6WYJ and have 2 to 5 IDs M6WYJ lacks: `PCI\VEN_8086&DEV_D270`, which the newer `heci.inf` no longer lists, and software components (`SWC\…`) of iCLS and DAL. 170 to 177 of their 172 to 182 IDs are in M6WYJ | Not changed: the pack driver is not linked to M6WYJ by name, so the [replaced rule](#the-driver-pack-no-driver-disappears) does not apply. Two Intel ME releases are packaged, and Windows picks the newer for the shared IDs |
 | **An older Intel graphics driver is added**: 051CR 31.0.101.4953 (2023) on the Latitude 7330 and 5430, next to T4V0G 32.0.101.7092, for 20 IDs (display audio `HDAUDIO\…DEV_2819` and older PCI IDs). 6 INF files are shared, 269 of 289 IDs in T4V0G | As for Intel ME |
-| **Dell Pro 14 Plus: W8X2C added** (driver pack, Intel graphics 32.0.101.8860) next to G3KPN, as the package has no driver for 8 IDs, among them `DEV_B640&SUBSYS_0CE81028`, the model's own. 4,533 of its 4,642 IDs are in G3KPN | Right: no release in the package has `DEV_B640` |
-| **`DEV_B640` gets an older driver than the driver pack's**, now on two models: on the QBM1250 `DEV_B640&SUBSYS_0D031028` and `SUBSYS_0D051028` are in the package only in the support page's 0FFPJ 32.0.101.8724, while the driver pack's W8X2C has 8860; on the [MB16250](#report-pro-max-16-plus-mb16250) only XR7M4 8132 has it, against T43TD 8860 | Not changed: an ID counts as covered when any package driver has it, whatever its version. Where the package lacks the ID (PB14250), the newer pack driver comes in; where it has an older one, it does not |
-| **DisplayLink: same IDs, different outcome.** The driver pack's DisplayLink 11.x has 413 IDs that DMD55 12.2 lacks (old USB 2 docks). On the Latitude 5440 the pack's M5JVX is linked to the DMD55 row and counts as replaced; on the Latitude 7430 the pack's 35FHC, named *docks: dlcdcncm.inf…*, is linked to nothing and is added, with a warning that 17 IDs are more specific | Not changed. Which happens depends on Dell's name in the driver pack |
+| **Dell Pro 14 Plus: W8X2C added** (driver pack, Intel graphics 32.0.101.8860) next to G3KPN, as the package has no driver for 8 IDs, among them `DEV_B640&SUBSYS_0CE81028`, the model's own. 4,533 of its 4,642 IDs are in G3KPN. The same on the Dell Pro 16 Plus PB16250 (W8X2C), the Precision 5690 and the Pro Max 16 MC16250 (T43TD 8860), where the support page's 8724 release was left out for the same INF files as a newer one | Right: no release in the package has `DEV_B640` |
+| **A graphics device gets an older driver than the driver pack's**, on four models: on the QBM1250 `DEV_B640&SUBSYS_0D031028` and `SUBSYS_0D051028` are in the package only in the support page's 0FFPJ 32.0.101.8724, while the driver pack's W8X2C has 8860; on the [MB16250](#report-pro-max-16-plus-mb16250) only XR7M4 8132 has `DEV_B640`, against T43TD 8860; on the Latitude 7450 `DEV_7D60&SUBSYS_0CC11028` to `0CC31028` get 6F6N1 8724 against T43TD 8860, and on the Latitude 5550 `DEV_7D60&SUBSYS_0CB91028` gets DRGDD 8724 against W8X2C 8860 | Not changed. The support page's older release stays because it has a driver pack ID the newer release lacks, and then that ID counts as covered, whatever the version. Where the support page's release was left out, the newer pack driver comes in (PB14250, PB16250, Precision 5690, MC16250) |
+| **DisplayLink: same IDs, different outcome.** The driver pack's DisplayLink 11.x has 413 IDs that DMD55 12.2 lacks (old USB 2 docks). On the Latitude 5440 the pack's M5JVX is linked to the DMD55 row and counts as replaced; on the Latitude 7430 the pack's 35FHC, named *docks: dlcdcncm.inf…*, is linked to nothing and is added, with a warning that 17 IDs are more specific | Not changed. Which happens depends on Dell's name in the driver pack. The same with the driver pack's Intel chipset 3F7YR 10.1.57.6: linked to 32HG9 on the Latitude 3540 and replaced, linked to nothing on the Pro Max 16 MC16250 and added, for one generic ID (`DEV_E35D`) |
 | Two Intel graphics releases in the package on the Latitude 5450 and 7350 (G3KPN 9150 with 6F6N1 or DRGDD 8724) and the Precision 7560 (T4V0G 7092 with R48XH 6647) | Kept, by the rule that an older release stays when it has a driver pack ID the newer lacks. On the 7350 the rule for covered releases left out two more (8DKDH, F409X) |
 | Dell Pro 14 Plus PB14255 (AMD): two Realtek Ethernet releases in the package, DCU and support page both listing them: 83PVJ *PCIe GBE Family Controller* 1168.28 (2025) and XGGCD *PCIe Ethernet Controller* 1168.31 (2026), the same INF files. 83PVJ has 3 IDs XGGCD lacks (`DEV_8127` and another maker's SUBSYS), all in the driver pack | Both kept, by the rule for driver pack IDs; for the model's own IDs Windows picks XGGCD. The AMD Radeon F94JX was left out as covered by 76XGG, and the driver pack's 6TGCM counts as replaced (12 IDs of other Dell models) |
 | Intel SST audio: the driver pack lists IDs such as `INTELAUDIO\CTLR_DEV_A0C8&LINKTYPE_02&DEVTYPE_00&VEN_8086&DEV_AE20`, which are not exactly in the package (Latitude 7430: 57, 5450: 8, Precision 7560: 6). The package's newer IntcDMic and IntcSST have the general form without `&DEV_AE20` | Covered, as Windows matches the general form. The hardware ID report says `No` for them, as the tool shortens only `SUBSYS` and `REV` |
 | OptiPlex 7000, Dell Watchdog Timer: the support page's RWM04 1.2.1.0 row says *Older release on support page - left out* and names KDC02 and D08XF as the package's newer releases, but KDC02 holds no driver and the package has the driver pack's RWM04 | The package is right, the row's note is not. On the OptiPlex Micro 7020 the driver pack's KDC02 is packaged, and the older T81N5 row also names D08XF, which the package does not have |
 | Latitude 5450, modem: the Dell Wireless 5825e row names three driver pack modems (5873G, 7WYTC, T5GHW), two of which are also on the 5826e and 5932e rows, so its pack ID count is 120 against 48 | The package is right, the count is not |
+| Dell Pro 16 Plus PB16250, Intel NPU: DCU lists F7XT7 32.0.100.5540 and 8PF4J 4512, and Dell names F7XT7 an older version of 8PF4J. The support page's W4VD6 32.0.100.4841 is packaged | Probably an older driver than DCU's F7XT7, by the version number. Dell's list of older versions decided, not the version |
 | Precision 7560, Intel RST: DCU's 88DXV and the support page's 8KYW6 have DUP version numbers that seem to put the older release first | The INF version (18.37.6.1010 against 18.37.0.1002) decides, and it is right |
 
 </details>
