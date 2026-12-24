@@ -458,16 +458,17 @@ $pkgComponents = @([pscustomobject]@{ Identifier = 'T33YW'; FileName = 'BT.EXE';
     [pscustomobject]@{ Identifier = '0FFPJ'; FileName = 'GFX.EXE'; Infs = @([pscustomobject]@{ Inf = 'iigd_dch_d.inf'; HardwareIds = @('PCI\VEN_8086&DEV_7D60') }) })
 $cvRows = @([pscustomobject][ordered]@{ Category = 'Network'; Driver = 'Intel Bluetooth'; Result = 'Same release'; Included_Id = 'T33YW'; Included_Version = '24.80.0.2'; Included_ReleaseDate = ''; Included_File = 'BT.EXE'; DriverPack_Id = 'C9M9C'; DriverPack_Version = '24.50.0.4'; DriverPack_ReleaseDate = ''; DriverPack_Type = 'DRVR'; Note = '' })
 try {
-    $rep = Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $packDrivers -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S0') -SystemIds @('0C2C')
-    Assert-That (@($rep.Added).Count -eq 0 -and @($rep.Replaced).Count -eq 1 -and $rep.Replaced[0].ReplacedBy -eq 'T33YW' -and -not (Test-Path -LiteralPath (Join-Path $cvDir 'S0\DriverPack_C9M9C'))) 'a pack driver the report links to a newer packaged release is replaced, not added (C9M9C by T33YW on QBM1250)'
-    Assert-That ($cvRows[0].Note -like '*C9M9C*replaced by T33YW*IBTPCI\PCIDEVICE*not added*' -and $cvRows[0].Result -eq 'Same release') 'the IDs the newer lacks are noted on the newer release''s row'
-    $cvRows[0].Note = ''
-    $ownBt = @([pscustomobject]@{ Identifier = 'C9M9C'; Dir = $btDir; Name = 'Network: ibtpci.inf'; Category = 'Network'; Version = '24.50.0.4'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; HardwareIds = @('PCI\VEN_8086&DEV_A876&SUBSYS_0C2C1028') }) })
-    $ow = Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $ownBt -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S5') -SystemIds @('0C2C')
-    Assert-That (@($ow.Added).Count -eq 1 -and @($ow.Replaced).Count -eq 0) 'it is still added when an ID the newer lacks has this model''s own SUBSYS'
-    $cvRows[0].Note = ''; $cvRows[0].Result = 'Same release'
-    $gone = [pscustomobject][ordered]@{ Category = 'Network'; Driver = 'Intel Bluetooth'; Result = 'No driver files (an application) - left out'; Included_Id = 'T33YW'; Included_Version = ''; Included_ReleaseDate = ''; Included_File = ''; DriverPack_Id = 'C9M9C'; DriverPack_Version = ''; DriverPack_ReleaseDate = ''; DriverPack_Type = 'DRVR'; Note = '' }
-    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @($gone) -PackDrivers $packDrivers -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S6')).Added | Where-Object Identifier -eq 'C9M9C').Count -eq 1) 'a release that was left out replaces nothing'
+    # Pro Micro Plus QBM1250: T33YW has ibtpci.inf newer than the driver pack's C9M9C, without IBTPCI\PCIDEVICE
+    $t33 = @([pscustomobject]@{ Identifier = 'T33YW'; FileName = 'BT.EXE'; Release = [pscustomobject]@{ Version = '24.80.0.2' }; Infs = @(
+                [pscustomobject]@{ Inf = 'ibtusb.inf'; Version = '24.80.0.2'; Date = '2026-09-01'; HardwareIds = @('USB\VID_8087&PID_0037') }
+                [pscustomobject]@{ Inf = 'ibtpci.inf'; Version = '24.80.0.2'; Date = '2026-09-01'; HardwareIds = @('IBTPDODEVICE\HCIH4') }) })
+    $c9 = @([pscustomobject]@{ Identifier = 'C9M9C'; Dir = $btDir; Name = 'Network: ibtpci.inf'; Category = 'Network'; Version = '24.50.0.4'; ReleaseDate = ''; Type = 'DRVR'
+            Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; Version = '24.50.0.4'; Date = '2026-05-08'; HardwareIds = @('IBTPCI\PCIDEVICE', 'IBTPDODEVICE\HCIH4') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $c9 -Components $t33 -StagingDirectory (Join-Path $cvDir 'S0') -SystemIds @('0D03')).Added).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $cvDir 'S0\DriverPack_C9M9C'))) 'an ID the package''s newer INF of the same name lacks was dropped on purpose: no pack driver for it (C9M9C on QBM1250)'
+    $c9[0].Infs[0].Date = '2026-10-01'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $c9 -Components $t33 -StagingDirectory (Join-Path $cvDir 'S0b') -SystemIds @('0D03')).Added).Count -eq 1) 'but it comes in when the pack''s INF of that name is the newer'
+    $ownBt = @([pscustomobject]@{ Identifier = 'C9M9C'; Dir = $btDir; Name = 'Network: ibtpci.inf'; Category = 'Network'; Version = '24.50.0.4'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'ibtpci.inf'; Version = '24.50.0.4'; Date = '2026-05-08'; HardwareIds = @('PCI\VEN_8086&DEV_A876&SUBSYS_0D031028') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows $cvRows -PackDrivers $ownBt -Components $t33 -StagingDirectory (Join-Path $cvDir 'S5') -SystemIds @('0D03')).Added).Count -eq 1) 'an ID with this model''s own SUBSYS that the package lacks brings the driver in, whatever INF names the package has'
     $cov = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $packDrivers -Components $pkgComponents -StagingDirectory $cvStage
     Assert-That (@($cov.Added).Count -eq 1 -and $cov.Added[0].Identifier -eq 'C9M9C' -and (Test-Path -LiteralPath (Join-Path $cvStage 'DriverPack_C9M9C\ibtpci.inf'))) 'a pack driver with hardware the package lacks is packaged from the pack'
     Assert-That (@($cov.Added | Where-Object Identifier -eq 'W8X2C').Count -eq 0) 'a pack driver whose hardware the package covers with a general ID is not'
@@ -508,9 +509,49 @@ try {
     $me = @([pscustomobject]@{ Identifier = 'WR6M5'; Dir = $btDir; Name = 'Chipset: iclsClient.inf'; Category = 'Chipset'; Version = '2412.5.6.0'; ReleaseDate = ''; Type = 'DRVR'
             Infs = @([pscustomobject]@{ Inf = 'iclsClient.inf'; Version = '1.74.210.0'; Date = '01/01/2024'; Class = 'SoftwareComponent'; HardwareIds = @('SWC\86B43EA6-26B1-469D-97EE-FB3C3B89F161', 'SWC\A3C034FB-7B7A-4A23-9218-A458760ACD60') }) })
     $sw = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $me -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S13')
-    Assert-That (@($sw.Added).Count -eq 0 -and @($sw.SkippedSoftwareComponents).Count -eq 1 -and $sw.SkippedSoftwareComponents[0].Identifier -eq 'WR6M5') 'software components alone bring in no pack driver (WR6M5 on OptiPlex 7000)'
+    Assert-That (@($sw.Added).Count -eq 0) 'software components alone bring in no pack driver (WR6M5 on OptiPlex 7000)'
     $me[0].Infs += [pscustomobject]@{ Inf = 'heci.inf'; Version = '2433.6.3.0'; Date = '01/01/2024'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_D270') }
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $me -Components $pkgComponents -StagingDirectory (Join-Path $cvDir 'S14')).Added).Count -eq 1) 'with a device ID as well it is added (DEV_D270)'
+    Write-Host 'The rule per hardware ID, as the dry run on 23 models gave it (dryrun4, 24 December 2026)'
+    $rel = { param($v) [pscustomobject]@{ Version = $v; ReleaseDate = '' } }
+    $qbm = @('0D03', '0E72', '0D05', '0E73', '0D1A')
+    $ffpj = { param([switch]$NoArc) [pscustomobject]@{ Identifier = '0FFPJ'; FileName = 'GFX.EXE'; Release = (& $rel '32.0.101.8724, A00'); Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '32.0.101.8724'; Date = '2026-04-16'; Class = 'Display'
+                    HardwareIds = @(@('PCI\VEN_8086&DEV_B640', 'PCI\VEN_8086&DEV_B640&SUBSYS_0CE11028') + @(if (-not $NoArc) { 'PCI\VEN_8086&DEV_5690' })) }) } }
+    $w8 = @([pscustomobject]@{ Identifier = 'W8X2C'; Dir = $gpDir; Name = 'Video: iigd_dch.inf'; Category = 'Video'; Version = '32.0.101.8860'; ReleaseDate = '2026-06-25'; Type = 'DRVR'
+            Infs = @([pscustomobject]@{ Inf = 'iigd_dch.inf'; Version = '32.0.101.8860'; Date = '2026-06-25'; Class = 'Display'; HardwareIds = @('PCI\VEN_8086&DEV_B640', 'PCI\VEN_8086&DEV_B640&SUBSYS_0D031028', 'PCI\VEN_8086&DEV_B640&SUBSYS_0CE11028') }) })
+    $q = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $w8 -Components @(& $ffpj) -StagingDirectory (Join-Path $cvDir 'R1') -SystemIds $qbm
+    Assert-That (@($q.Added).Count -eq 1 -and $q.Added[0].Identifier -eq 'W8X2C' -and (@($q.Added[0].OwnNewer) -join ',') -eq 'PCI\VEN_8086&DEV_B640&SUBSYS_0D031028') 'QBM1250: W8X2C 8860 comes in for DEV_B640 with the model''s own SUBSYS, which the support page''s 0FFPJ has only in 8724'
+    Assert-That (@($q.Out).Count -eq 0) 'and 0FFPJ stays, as it is the only driver for the Arc DEV_5690'
+    $rowF = [pscustomobject][ordered]@{ Category = 'Video'; Driver = 'Intel Graphics'; Result = 'Only on support page - added'; Included_Id = '0FFPJ'; Included_Version = '32.0.101.8724, A00'; Included_ReleaseDate = ''; Included_File = 'GFX.EXE'; DriverPack_Id = ''; DriverPack_Version = ''; DriverPack_ReleaseDate = ''; DriverPack_Type = ''; Note = '' }
+    $qo = Add-DATDellDriverPackCoverage -Rows @($rowF) -PackDrivers $w8 -Components @(& $ffpj -NoArc) -StagingDirectory (Join-Path $cvDir 'R2') -SystemIds $qbm
+    Assert-That (@($qo.Out).Count -eq 1 -and $qo.Out[0].Identifier -eq '0FFPJ' -and $qo.Out[0].WonBy[0] -eq 'W8X2C' -and $rowF.Result -like '*left out' -and $rowF.Included_Id -eq 'W8X2C') 'a release that Windows picks for none of its IDs once the newer pack driver is in goes, and its row says which took them'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $w8 -Components @(& $ffpj) -StagingDirectory (Join-Path $cvDir 'R3') -SystemIds @('0CC1')).Added).Count -eq 0) 'an ID with another model''s SUBSYS draws nothing in (the same driver on a model without DEV_B640 of its own)'
+    # Latitude 5430: the old Intel ME D4RPV, whose device IDs the package's newer ME has, and the rest software components
+    $me5430 = @([pscustomobject]@{ Identifier = 'MENEW'; FileName = 'ME.EXE'; Release = (& $rel '2540.8.1.0'); Infs = @([pscustomobject]@{ Inf = 'heci.inf'; Version = '2540.8.1.0'; Date = '2026-05-01'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_02E0', 'PCI\VEN_8086&DEV_51E0') }) })
+    $d4 = @([pscustomobject]@{ Identifier = 'D4RPV'; Dir = $btDir; Name = 'Chipset: heci.inf'; Category = 'Chipset'; Version = '2228.3.1.0'; ReleaseDate = ''; Type = 'DRVR'; Infs = @(
+                [pscustomobject]@{ Inf = 'heci.inf'; Version = '2228.3.1.0'; Date = '2022-07-01'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_02E0') }
+                [pscustomobject]@{ Inf = 'DAL.inf'; Version = '1.0'; Date = '2022-07-01'; Class = 'SoftwareComponent'; HardwareIds = @('SWC\3C4852D6-D47B-4F46-B05E-B5EDC1AA440E') }
+                [pscustomobject]@{ Inf = 'iclsClient.inf'; Version = '1.0'; Date = '2022-07-01'; Class = 'SoftwareComponent'; HardwareIds = @('SWC\PROVIDER_INTEL_COMPONENT_ICLSCLIENT') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $d4 -Components $me5430 -StagingDirectory (Join-Path $cvDir 'R4') -SystemIds @('0B04', '0B05')).Added).Count -eq 0) 'Latitude 5430: the old Intel ME D4RPV is not drawn in by its iCLS and DAL software components'
+    # Pro Max 16 Plus MB16250: chipset TH1TK with LakeFieldSystem.inf, an INF the package does not have
+    $th = @([pscustomobject]@{ Identifier = 'TH1TK'; Dir = $btDir; Name = 'Chipset: LakeFieldSystem.inf'; Category = 'Chipset'; Version = '10.1.50.1'; ReleaseDate = ''; Type = 'DRVR'; Infs = @([pscustomobject]@{ Inf = 'LakeFieldSystem.inf'; Version = '10.1.50.1'; Date = '2024-01-01'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_9880', 'PCI\VEN_8086&DEV_9881') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $th -Components $me5430 -StagingDirectory (Join-Path $cvDir 'R5') -SystemIds @('0D12', '0E86')).Added).Count -eq 1) 'hardware no release of the package has in any form brings the pack driver in (TH1TK, which Tom accepts as a driver that need not be there)'
+    # OptiPlex 7000: Intel I225 G9GT7 (e2f68.inf, 2021) next to the package's PV0P0 (e2f.inf, 2023) with the same IDs
+    $nic = { param($id, $inf, $ver, $date) [pscustomobject]@{ Identifier = $id; FileName = "$id.EXE"; Release = (& $rel $ver); Infs = @([pscustomobject]@{ Inf = $inf; Version = $ver; Date = $date; Class = 'Net'; HardwareIds = @('PCI\VEN_8086&DEV_15F2&SUBSYS_00008086', 'PCI\VEN_8086&DEV_15F2') }) } }
+    $g9 = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $th -Components @((& $nic 'G9GT7' 'e2f68.inf' '1.0.2.14' '2021-06-15'), (& $nic 'PV0P0' 'e2f.inf' '1.1.4.38' '2023-02-09')) -StagingDirectory (Join-Path $cvDir 'R6') -SystemIds @('0AC1', '0AC2')
+    Assert-That ((@($g9.Out.Identifier) -join ',') -eq 'G9GT7' -and $g9.Out[0].WonBy[0] -eq 'PV0P0') 'a release that another one of the package beats for every ID goes as well (G9GT7 on OptiPlex 7000)'
+    $tie = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $th -Components @((& $nic 'G9GT7' 'e2f.inf' '1.1.4.38' '2023-02-09'), (& $nic 'PV0P0' 'e2f.inf' '1.1.4.38' '2023-02-09')) -StagingDirectory (Join-Path $cvDir 'R7')
+    Assert-That (@($tie.Out).Count -eq 0) 'on a tie both stay'
+    # Intel PMT FW278: intcpmt.inf is the driver; the newer PMTProvider_ext.inf of another release is an extension of it
+    $pmt = @([pscustomobject]@{ Identifier = 'FW278'; FileName = 'PMT.EXE'; Release = (& $rel '5.2.6.30002, A04'); Infs = @([pscustomobject]@{ Inf = 'intcpmt.inf'; Version = '3.2.0.22'; Date = '2026-02-16'; Class = 'System'; HardwareIds = @('PCI\VEN_8086&DEV_7D0D') }) }
+        [pscustomobject]@{ Identifier = 'DCD9F'; FileName = 'EXT.EXE'; Release = (& $rel '1'); Infs = @([pscustomobject]@{ Inf = 'PMTProvider_ext.inf'; Version = '03.04.1009.0'; Date = '2026-09-21'; Class = 'Extension'; HardwareIds = @('PCI\VEN_8086&DEV_7D0D') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $th -Components $pmt -StagingDirectory (Join-Path $cvDir 'R8') -SystemIds @('0CBD')).Out).Count -eq 0) 'an extension INF never beats the driver it extends, and a release of extension INFs never goes (FW278 and DCD9F, which the dry run without INF classes put out on 13 models)'
+    # OptiPlex 7080: the GT 730 card's own SUBSYS_33821028 is only in the support page's 5XFKM, whose nvhda.inf IDs HT0PP has newer
+    $gt = @([pscustomobject]@{ Identifier = '5XFKM'; FileName = 'GT730.EXE'; Release = (& $rel '30.0.14.7514, A00'); Infs = @(
+                [pscustomobject]@{ Inf = 'nvdd.inf'; Version = '30.0.14.7514'; Date = '2024-06-10'; Class = 'Display'; HardwareIds = @('PCI\VEN_10DE&DEV_1287&SUBSYS_33821028') }
+                [pscustomobject]@{ Inf = 'nvhda.inf'; Version = '1.3.38.60'; Date = '2021-05-03'; Class = 'MEDIA'; HardwareIds = @('HDAUDIO\FUNC_01&VEN_10DE&DEV_0040') }) }
+        [pscustomobject]@{ Identifier = 'HT0PP'; FileName = 'HDA.EXE'; Release = (& $rel '1.4.6.3'); Infs = @([pscustomobject]@{ Inf = 'nvhda.inf'; Version = '1.4.6.3'; Date = '2026-07-23'; Class = 'MEDIA'; HardwareIds = @('HDAUDIO\FUNC_01&VEN_10DE&DEV_0040') }) })
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $th -Components $gt -StagingDirectory (Join-Path $cvDir 'R9') -SystemIds @('09A4', '09A5')).Out).Count -eq 0) 'a release that is the only driver for an ID stays, also when the ID looks like another model''s (the GT 730 of OptiPlex 7080)'
     $extInf = Join-Path $cvDir 'ext.inf'
     Set-Content -LiteralPath $extInf -Value @('[Version]', 'Class = Extension', 'DriverVer = 09/21/2026,03.04.1009.0', '[Manufacturer]', '%M% = Dev,NTamd64', '[Dev.NTamd64]', 'x = y, PCI\VEN_8086&DEV_647D', '[Strings]', 'M = "Intel"')
     $pi = Get-DATInfHardwareId -Path $extInf
