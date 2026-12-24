@@ -15909,9 +15909,9 @@ function Add-DATDellDriverPackCoverage {
         not added, unless one of the IDs the newer lacks has this model's SUBSYS; the IDs are noted
         on the newer release's row.
         An ID with this model's SUBSYS that the package has only in an older driver (Get-DATInfRank:
-        date, then version; extension INFs left out) counts as one it lacks. A pack driver whose
-        missing IDs are all software components (SWC\) is not added: a component exists only when a
-        driver creates it.
+        date, then version; extension INFs left out), or only in extension INFs, counts as one it
+        lacks. A pack driver whose missing IDs are all software components (SWC\) is not added: a
+        component exists only when a driver creates it.
         Returns Added (Identifier, PackDriver, Dir, Uncovered), NewRows, Replaced (Identifier,
         ReplacedBy, Uncovered) and SkippedSoftwareComponents (Identifier, Uncovered).
     #>
@@ -15959,7 +15959,9 @@ function Add-DATDellDriverPackCoverage {
                     if (-not ("$h" -match 'SUBSYS_([0-9A-F]{4})1028' -and $SystemIds -contains $Matches[1])) { continue }
                     if ($uncovered -contains "$h") { continue }
                     $pkg = @(Get-DATHardwareIdForm -Id $h | ForEach-Object { $x = $null; if ($bestRank.TryGetValue("$_", [ref]$x)) { $x } })
-                    if ($pkg.Count -eq 0) { continue }
+                    # Covered only by extension INFs: the package has no driver of its own for the device
+                    # (Latitude 7450: DEV_7D60 with the model's SUBSYS only in 6F6N1's iigd_ext.inf)
+                    if ($pkg.Count -eq 0) { "$h".ToUpperInvariant(); continue }
                     $top = $pkg[0]; foreach ($x in $pkg) { if ((Compare-DATInfRank -A $x -B $top) -gt 0) { $top = $x } }
                     if ((Compare-DATInfRank -A $r -B $top) -gt 0) { "$h".ToUpperInvariant() }
                 }
