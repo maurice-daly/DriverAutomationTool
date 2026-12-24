@@ -203,8 +203,13 @@ flowchart TD
     Q -- "yes" --> X3["Left out: the older<br/>(Same INF files /<br/>Covered by a newer release)"]
     Q -- "no" --> V{"Every hardware ID<br/>of the driver pack<br/>has a driver?"}
     X3 --> V
-    V -- "no" --> DP2["From the driver pack:<br/>the pack driver for<br/>hardware the package lacks"]
-    V -- "yes" --> W["WIM / ConfigMgr /<br/>Intune package"]
+    V -- "no" --> SW
+    V -- "yes" --> OWN{"A device of the model<br/>(its SystemID in SUBSYS)<br/>with a newer driver<br/>in the pack?"}
+    OWN -- "yes" --> SW
+    OWN -- "no" --> W["WIM / ConfigMgr /<br/>Intune package"]
+    SW{"Lacks the package<br/>only software<br/>components (SWC)?"}
+    SW -- "yes" --> X4["Left out: the pack<br/>driver (only software<br/>components)"]
+    SW -- "no" --> DP2["From the driver pack:<br/>the pack driver for<br/>hardware the package lacks"]
     DP2 --> W
     D -.-> R
     R["Driver pack from<br/>DriverPackCatalog:<br/>the model's devices"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
@@ -220,6 +225,7 @@ flowchart TD
     X1 -.-> S
     X2 -.-> S
     X3 -.-> S
+    X4 -.-> S
 
     classDef neutral fill:#eaecee,stroke:#566573,stroke-width:2px,color:#111
     classDef source fill:#e8daef,stroke:#7d3c98,stroke-width:2px,color:#111
@@ -229,9 +235,9 @@ flowchart TD
     classDef report fill:#d6eaf8,stroke:#2874a6,stroke-width:2px,color:#111
     class A,E,P neutral
     class B,D,R source
-    class C,F,G,H,N,Q,V decision
+    class C,F,G,H,N,Q,V,OWN,SW decision
     class I,J,K,W,DP1,DP2 selected
-    class X1,X2,X3 leftout
+    class X1,X2,X3,X4 leftout
     class HW,S report
 ```
 
@@ -395,6 +401,21 @@ device is left without a driver. Three steps make sure of that, after extraction
    extracted pack (`From the driver pack - hardware the package lacks`). When two pack drivers have
    the same hardware, the newest is taken. When the added driver is more specific than the
    package's for an ID, so that Windows may choose it there, the row and the log warn.
+4. **A device of the model gets the newest driver.** An ID with the model's own SystemID in
+   `SUBSYS` that the package has only in an older driver counts as one the package lacks, and the
+   pack driver is added. Older and newer are ranked as Windows ranks two drivers that match a device
+   equally well: the INF date (`DriverVer`) first, then the version. Extension INFs
+   (`Class = Extension`) add to a device's driver and do not compete with it, so they are left out
+   of the comparison. The row's note says *for N of them, with this model's SUBSYS, the package had
+   only an older driver*. On the Latitude 7450 and 5550 the graphics `DEV_7D60` and on the Pro Max
+   16 Plus MB16250 and Pro Micro Plus QBM1250 `DEV_B640`, all with the model's SUBSYS, were in the
+   package only in an older support page release (32.0.101.8724 or 8132), while the driver pack had
+   T43TD or W8X2C (32.0.101.8860). The rule names no device: it holds for every vendor and model.
+5. **Software components alone bring in nothing.** A pack driver whose missing IDs are all
+   software components (`SWC\…`) is not added, and the log says so. A software component exists
+   only when a driver creates it (`AddComponent` in its INF): when the package's newer driver no
+   longer creates it, there is no device to drive. On the OptiPlex 7000 and Precision 7560 an older
+   Intel ME (WR6M5, 3XG3X) was added next to M6WYJ only for two iCLS components.
 
 Two kinds of hardware ID do not count:
 
@@ -840,6 +861,30 @@ its first report now leave out Realtek 31M22 and MediaTek JVK5J, and its hardwar
 | Precision 7560, Intel RST: DCU's 88DXV and the support page's 8KYW6 have DUP version numbers that seem to put the older release first | The INF version (18.37.6.1010 against 18.37.0.1002) decides, and it is right |
 
 </details>
+
+### Dry run of the pack rules, 23 models
+
+Before rules 4 and 5 were written, four candidate rules were run against the night's reports of 23
+models (the main and hardware ID CSV of each, and the `ComponentIDs` of every INF on disk). The
+question was which rule gives every device of the model its newest driver without bringing in old
+pack drivers or naming exceptions per hardware ID.
+
+| Rule | Result on the 23 models |
+|---|---|
+| The newest INF for every hardware ID, whichever model it belongs to | Worse: 3 to 11 old pack drivers more per model, such as the chipset TH1TK and 1XR6H for Lakefield IDs, old Wi-Fi drivers and DisplayLink M5JVX. |
+| The newest INF by INF file name | Worse: 45 more old drivers, as Intel renames its platform INF files between releases. The old Intel ME D4RPV stays anyway. |
+| **The newest for IDs with the model's own SUBSYS (rule 4)** | **Better:** adds only T43TD or W8X2C, on the Latitude 7450 and 5550, the MB16250 and the QBM1250, where the package had an older graphics driver for the model's own device. Nothing changes on the other 19. |
+| **No pack driver for software components alone (rule 5)** | **Better:** WR6M5 on the OptiPlex 7000 and 3XG3X on the Precision 7560 are no longer added. |
+
+Extension INFs first looked like a reason to add pack drivers (Intel PMT FW278 `intcpmt.inf`
+against DCD9F `PMTProvider_ext.inf`). They were false hits, and they are why extension INFs are left
+out of the comparison.
+
+The old Intel ME from the driver pack is still added on the Latitude 7430, 7330 and 5430 and the
+Precision 7670 (D4RPV, 2433.6.3.0) and on the Latitude 7340 (M9F9W, 2512.7.3.0), for
+`PCI\VEN_8086&DEV_D270`. That ID is in the pack's `heci.inf` and in no other driver of the package,
+and Dell's model catalog does not list it either, so rule 3 adds the whole release. Adding pack drivers per INF file instead of per
+release could narrow it to `heci.inf`. That is not done.
 
 ## Changes for merging
 
