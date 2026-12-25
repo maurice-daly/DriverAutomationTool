@@ -11,6 +11,7 @@ Branch: [`dell-support-page-drivers`](https://github.com/GeneralTgul/DriverAutom
   - [The report as a web page](#the-report-as-a-web-page)
 - [Known limitations](#known-limitations)
 - [How it works](#how-it-works)
+  - [With the toggle off](#with-the-toggle-off)
   - [Which product is the model](#which-product-is-the-model)
   - [Customer Kit Tool: files that are not Dell Update Packages](#customer-kit-tool-files-that-are-not-dell-update-packages)
   - [How the newest release is chosen](#how-the-newest-release-is-chosen)
@@ -259,14 +260,17 @@ newer INF of the same name) are listed with `Included` `No` in the hardware ID r
 ## How it works
 
 Colors: **purple** data sources, **yellow** decisions, **green** selected drivers and the package,
-**pink** left out, **light blue** report and comparison, **grey** start and processing.
+**pink** left out, **light blue** report and comparison, **grey** start and processing. With the toggle
+off the build goes straight from the download to the package. ◆ marks the
+[fixes](#with-the-toggle-off) that apply with the toggle off too.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs"]
+    A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs<br/>◆ by version number"]
     B --> C{"Dell: latest<br/>versions from Dell's<br/>support page?"}
-    C -- "off" --> P
+    C -- "off" --> P0["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Check the hash<br/>◆ or Dell's signature<br/>Extract"]
+    P0 --> W
     C -- "on" --> D["Edge reads Dell's<br/>support site: the product<br/>that is the model<br/>(by SystemIDs)<br/>and its driver list"]
     D --> E["Keep DRVR and UTIL,<br/>not Deploy packs (SM)"]
     E --> F{"A Dell Update<br/>Package (.exe)?"}
@@ -280,7 +284,7 @@ flowchart TD
     I --> P
     J --> P
     K --> P
-    P["Download from<br/>downloads.dell.com,<br/>check SHA256<br/>(or Dell's signature),<br/>extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
+    P["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Check SHA256<br/>◆ or Dell's signature<br/>Extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
     N -- "no" --> DP1["From the driver pack:<br/>its release there,<br/>if it has INF files"]
     N -- "yes" --> Q{"An older component<br/>with the same INF files,<br/>or covered by a newer one?"}
     DP1 --> Q
@@ -317,7 +321,7 @@ flowchart TD
     classDef selected fill:#d5f5e3,stroke:#1e8449,stroke-width:2px,color:#111
     classDef leftout fill:#fadbd8,stroke:#c0392b,stroke-width:2px,color:#111
     classDef report fill:#d6eaf8,stroke:#2874a6,stroke-width:2px,color:#111
-    class A,E,P neutral
+    class A,E,P,P0 neutral
     class B,D,R source
     class C,F,G,H,N,Q,V,OWN,SW decision
     class I,J,K,W,DP1,DP2 selected
@@ -359,6 +363,19 @@ components that worked, and its package is usually not published. This fix is in
 so it covers every Dell Latest Drivers build. Lenovo's Latest Drivers have the same check and are
 not changed here.
 
+### With the toggle off
+
+The build then takes the same path as upstream: the DCU selection, the download, the extraction and
+the package. The support page and the driver pack are not read, no driver is added or taken out by
+the rules above, no report is written, and the files of an earlier build are handled as upstream
+does. Lenovo builds never use the toggle. What differs from upstream is four fixes, which apply whatever the toggle says:
+
+- [curl resumes a download that stopped](#downloads), for every manufacturer.
+- [The version number picks the newest DUP](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)
+  in the DCU selection, before the release date.
+- An incomplete build is never taken as current (the paragraph above).
+- A DUP with no hash to check against is extracted only when it is signed by Dell.
+
 ### The driver pack and hardware IDs
 
 The pack is found in the DriverPackCatalog the tool already read for Model Selection, downloaded by
@@ -398,7 +415,8 @@ find a model. See [the tested models](#product-lookup-nine-models).
 Only Dell Update Packages (`.exe`) are taken, as every DCU component is one. Dell also types other
 files as `DRVR`: the Latitude 5430 lists *Dell Wireless 5820e/Intel XMM 7360 Customer Kit Tool*
 (499RV), a zip with a program in it. Such a file is left out by its format, for every model, and
-shown in the report. A file that is not an `.exe` is never run, even when its hash matches.
+shown in the report. With the toggle on, a file that is not an `.exe` is never run, even when its hash
+matches.
 
 Before this check, a [Latitude 5430 build](#file-that-is-not-a-dell-update-package-latitude-5430)
 stopped as incomplete on that file.
@@ -545,8 +563,8 @@ The version number now decides. The Latitude 5430 had the same fault with Realte
 
 ### Downloads
 
-The first two changes affect every Latest Drivers build, not only the support page option. Each is
-a separate block and can be dropped if upstream solves it another way:
+The first change is a fix that affects every download, also with the toggle off. It is a separate
+block and can be dropped if upstream solves it another way. The other two apply only with the toggle on:
 
 - **curl resumes a download that stopped.** curl's `--retry` does not retry an error in the middle
   of a transfer (exit code 56, the connection was reset), and the tool then deleted the partial
@@ -554,7 +572,8 @@ a separate block and can be dropped if upstream solves it another way:
   Plus took 21 minutes that way, against under 4 the next time. `Invoke-DATCurlResume` now runs
   curl again with `--continue-at -`, up to three times, before falling back to HttpClient. The hash
   is checked afterwards, as for any download.
-- **Files from an earlier build are kept** when *Clean temporary storage on exit* is turned off.
+- **Files from an earlier build are kept** in a Dell build when *Clean temporary storage on exit* is
+  turned off.
   The concurrent download used to delete them and download them again. A file whose size matches
   the server's is now kept (the hash is checked after the downloads, as for a new file; hashing
   every kept file first took longer than downloading them), and Dell DUPs that are no longer
@@ -1030,8 +1049,8 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 
 | File | Change |
 |---|---|
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that takes out older components a newer one covers, adds drivers from the driver pack and adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` and, with no hash to check against, signed by Dell |
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1`, outside the support page | `Invoke-DATCurlResume` and one call before the HttpClient fallback in the downloader, and in `Invoke-DATConcurrentDriverDownload` the files an earlier build left (see [Downloads](#downloads)). Both are general fixes and can be taken out if upstream fixes them another way |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that takes out older components a newer one covers, adds drivers from the driver pack and adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` (with the toggle on) and, with no hash to check against, signed by Dell |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1`, outside the support page | `Invoke-DATCurlResume` and one call before the HttpClient fallback in the downloader, and in `Invoke-DATConcurrentDriverDownload` the files an earlier build left, kept only in a Dell build with the toggle on (see [Downloads](#downloads)). The first is a general fix and can be taken out if upstream fixes it another way |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
@@ -1039,5 +1058,5 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts, every text encoded, nothing fetched, and written only with the toggle on. Offline |
 | `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
-| `Tests/KeptDownloads.Tests.ps1` | New: a file an earlier build left is kept when its size matches, and downloaded again when it does not. Offline |
+| `Tests/KeptDownloads.Tests.ps1` | New: with the toggle on, a file an earlier build left is kept when its size matches, and downloaded again when it does not. With it off, and for Lenovo, every file is downloaded again and nothing is removed. Offline |
 | `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |

@@ -13649,9 +13649,9 @@ function Invoke-DATConcurrentDriverDownload {
         failures are recorded via Add-DATDriverDownloadFailure. Downloads one at a time when
         MaxConcurrency is 1, Download Engine is .NET HttpClient, or system curl is unavailable.
     .PARAMETER Items
-        Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures),
-        A file already in DestinationDirectory whose size matches the server's is kept instead of
-        downloaded again.
+        Objects each exposing .Url (https), .FileName and .Name (display name for logs/failures).
+        In a Dell build with the support page on, a file already in DestinationDirectory whose size
+        matches the server's is kept instead of downloaded again.
     .PARAMETER OnDownloaded
         Runs for each file as soon as it has landed, called as & $OnDownloaded <item> <state>. A
         Driver Pack Explorer read uses it to extract and list each driver while the others are still
@@ -13733,6 +13733,8 @@ function Invoke-DATConcurrentDriverDownload {
         # ::new() and .ToArray(), not New-Object and @(): @() on an empty list New-Object made throws
         # "Argument types do not match" on both engines.
         $landedItems = [System.Collections.Generic.List[object]]::new()
+        # Files of an earlier build are only kept for a Dell build with the support page on
+        $keepMatching = ($OEM -eq 'Dell') -and ((Get-DATDellLatestDriverSource) -eq 'SupportPage')
         $startTime = Get-Date
 
         try {
@@ -13755,7 +13757,7 @@ function Invoke-DATConcurrentDriverDownload {
                         # is kept when its size matches the server's, as Invoke-DATContentDownload
                         # does, so only what changed is downloaded. The caller checks its hash, as for
                         # a new download: hashing here too took longer than downloading on DAT01.
-                        $remoteSize = [long](Get-DATRemoteFileSize -Url $it.Url)
+                        $remoteSize = if ($keepMatching) { [long](Get-DATRemoteFileSize -Url $it.Url) } else { 0 }
                         if ($remoteSize -gt 0 -and (Get-Item -LiteralPath $outFile).Length -eq $remoteSize) {
                             Write-DATLogEntry -Value "[$OEM] Already downloaded (size verified): $($it.Name)" -Severity 1
                             if ($OnDownloaded) { $landedItems.Add($it) }
@@ -14604,9 +14606,9 @@ function Invoke-DATDellLatestComponent {
 
     $dupFile = Join-Path $dupDir $dup.FileName
 
-    # A DUP is run to extract it, so only an .exe is: anything else is not a Dell Update Package
+    # With the support page on, only an .exe is run: anything else is not a Dell Update Package
     # (Merge-DATDellSupportPageComponent already leaves such support page files out)
-    if ([IO.Path]::GetExtension("$($dup.FileName)") -ne '.exe') {
+    if ((Get-DATDellLatestDriverSource) -eq 'SupportPage' -and [IO.Path]::GetExtension("$($dup.FileName)") -ne '.exe') {
         Write-DATLogEntry -Value "[Dell] $($dup.FileName) is not a Dell Update Package (.exe) -- not run. Skipping component." -Severity 3
         Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason 'Not a Dell Update Package (.exe), so it was not run'
         Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
@@ -17073,13 +17075,16 @@ function Invoke-DATDellLatestDriverPackage {
     # is above 1, otherwise sequentially. Returns the file names that landed on disk; per-driver
     # download failures are recorded inside the helper.
     $dellDownloadItems = @($selected | ForEach-Object { [pscustomobject]@{ Url = "$DellBaseURL/$($_.Path.TrimStart('/'))"; FileName = $_.FileName; Name = $_.Name } })
-    # A DUP of an earlier build that is no longer selected (a newer release replaced it) goes, so
-    # the folder holds one version of each driver when the temporary storage is kept between builds
-    $selectedNames = @($selected | ForEach-Object { "$($_.FileName)" })
-    $oldFiles = @(Get-ChildItem -LiteralPath $dupDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $selectedNames -notcontains $_.Name })
-    foreach ($old in $oldFiles) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
-    $oldDups = @($oldFiles | Where-Object { $_.Extension -ieq '.exe' })
-    if ($oldDups.Count) { Write-DATLogEntry -Value "[Dell] Removed $($oldDups.Count) DUP(s) of an earlier build that are no longer selected: $((@($oldDups | ForEach-Object Name)) -join ', ')" -Severity 1 }
+    # With the support page on, a DUP of an earlier build that is no longer selected (a newer release
+    # replaced it) goes, so the folder holds one version of each driver when the temporary storage is
+    # kept between builds
+    if ($merge) {
+        $selectedNames = @($selected | ForEach-Object { "$($_.FileName)" })
+        $oldFiles = @(Get-ChildItem -LiteralPath $dupDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $selectedNames -notcontains $_.Name })
+        foreach ($old in $oldFiles) { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue }
+        $oldDups = @($oldFiles | Where-Object { $_.Extension -ieq '.exe' })
+        if ($oldDups.Count) { Write-DATLogEntry -Value "[Dell] Removed $($oldDups.Count) DUP(s) of an earlier build that are no longer selected: $((@($oldDups | ForEach-Object Name)) -join ', ')" -Severity 1 }
+    }
 
     # Each DUP's check, extraction and bookkeeping is Invoke-DATDellLatestComponent. A build runs it
     # for every DUP once all the downloads are done. A Driver Pack Explorer read also runs it as each

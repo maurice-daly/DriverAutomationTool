@@ -19,6 +19,9 @@ foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Lan
 $script:failed = 0
 $script:DATDellFlashPublishers = @('Dell Technologies Inc*', 'Dell Inc*', 'Dell Computer Corporation')
 function Write-DATLogEntry { param($Value, $Severity, [switch]$UpdateUI) }
+# The toggle, Dell: latest versions from Dell's support page
+$script:Source = 'SupportPage'
+function Get-DATDellLatestDriverSource { $script:Source }
 function Assert-That([bool]$Condition, [string]$What) {
     if ($Condition) { Write-Host "  ok    $What" } else { Write-Host "  FAIL  $What" -ForegroundColor Red; $script:failed++ }
 }
@@ -134,6 +137,13 @@ try {
     & $runDup ([pscustomobject]@{ Name = 'Customer Kit Tool'; FileName = 'DW5820e CUSTKIT TOOL V1.8.zip'; Hash = 'aa'; HashAlgorithm = 'SHA256' })
     Assert-That ($script:Extracted -notcontains 'DW5820e CUSTKIT TOOL V1.8.zip') 'a file that is not an .exe is not run, even when its hash matches'
     Assert-That (@($script:Failures | Where-Object { $_ -like 'Customer Kit Tool|*Not a Dell Update Package*' }).Count -eq 1) 'and it is listed as a failure'
+
+    Write-Host 'With the toggle off'
+    $script:Source = 'DCU'; $script:Extracted.Clear()
+    & $runDup ([pscustomobject]@{ Name = 'Not an exe, hash matches'; FileName = 'F_TOOL.zip'; Hash = 'aa'; HashAlgorithm = 'SHA256' })
+    Assert-That ($script:Extracted -contains 'F_TOOL.zip') 'a file whose hash matches is handled as upstream does, whatever its format'
+    & $runDup ([pscustomobject]@{ Name = 'No hash, unsigned, toggle off'; FileName = 'G_NOHASH.EXE'; Hash = $null; HashAlgorithm = $null })
+    Assert-That ($script:Extracted -notcontains 'G_NOHASH.EXE') 'an unsigned DUP without a hash is still not extracted (a fix, always on)'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Variable -Name DellModelXML -Scope Global -ErrorAction SilentlyContinue

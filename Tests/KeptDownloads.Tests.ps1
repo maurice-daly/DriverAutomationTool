@@ -1,7 +1,8 @@
 <#
     Tests for the files an earlier build left behind, when "Clean temporary storage on exit" is
-    turned off: Invoke-DATConcurrentDriverDownload keeps a file whose size matches the server's
-    instead of downloading it again, and downloads one that does not.
+    turned off: in a Dell build with the support page on, Invoke-DATConcurrentDriverDownload keeps
+    a file whose size matches the server's instead of downloading it again, and downloads one that
+    does not. With the toggle off, and for Lenovo, every file is downloaded again, as upstream does.
     Plain PowerShell, no Pester needed. Runs in Windows PowerShell 5.1 and PowerShell 7:
         powershell -NoProfile -File .\Tests\KeptDownloads.Tests.ps1
     curl is never run: Start-Process is replaced by a stand-in that writes the file, so the test
@@ -31,6 +32,9 @@ function Add-DATDriverDownloadFailure { param($OEM, $Model, $Driver, $Reason) $s
 function Invoke-DATContentDownload { param($DownloadURL, $DownloadDestination) throw 'the sequential path was used' }
 # The server's sizes: 3 bytes ('new' or 'old'), unknown for NOSIZE.EXE
 function Get-DATRemoteFileSize { param($Url) if ($Url -like '*NOSIZE*') { 0 } else { 3 } }
+# The toggle, Dell: latest versions from Dell's support page
+$script:Source = 'SupportPage'
+function Get-DATDellLatestDriverSource { $script:Source }
 function Start-Sleep { param($Seconds) }
 # curl: writes 'new' to the --output file and has exited with 0
 function Start-Process {
@@ -71,6 +75,32 @@ try {
     Assert-That ($script:Fetched -contains 'STALE.EXE' -and [IO.File]::ReadAllText((Join-Path $dest 'STALE.EXE')) -eq 'new') 'a file of another size (a partial download) is downloaded again'
     Assert-That ($script:Fetched -contains 'NOSIZE.EXE' -and [IO.File]::ReadAllText((Join-Path $dest 'NOSIZE.EXE')) -eq 'new') 'a file whose size the server does not give is downloaded again'
     Assert-That ($script:Fetched -contains 'NEW.EXE' -and $names.Count -eq 4 -and $script:Failures.Count -eq 0) 'a new file is downloaded, and nothing failed'
+
+    foreach ($case in @(
+            @{ Source = 'DCU'; OEM = 'Dell'; What = 'Dell with the toggle off' }
+            @{ Source = 'SupportPage'; OEM = 'Lenovo'; What = 'Lenovo, also with the toggle on' })) {
+        Write-Host $case.What
+        $script:Source = $case.Source
+        $script:Fetched.Clear()
+        [IO.File]::WriteAllText((Join-Path $dest 'KEPT.EXE'), 'old')
+        $names = @(Invoke-DATConcurrentDriverDownload -Items @($items[0], $items[3]) -DestinationDirectory $dest -OEM $case.OEM -Model 'Test' -MaxConcurrency 4)
+        Assert-That ($script:Fetched -contains 'KEPT.EXE' -and [IO.File]::ReadAllText((Join-Path $dest 'KEPT.EXE')) -eq 'new' -and $names.Count -eq 2) 'a file of the same size is downloaded again, as upstream does'
+    }
+
+    Write-Host 'DUPs of an earlier build that are no longer selected'
+    $build = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-DATDellLatestDriverPackage' }, $false) | Select-Object -First 1
+    $removal = $build.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$merge' -and $n.Extent.Text -like '*$oldFiles*' }, $true)
+    Assert-That ($null -ne $removal) 'the removal is inside if ($merge), so only a support page build does it'
+    Assert-That (([regex]::Matches($build.Extent.Text, 'foreach \(\$old in')).Count -eq 1) 'and nowhere else in the build'
+    if ($removal) {
+        $dupDir = $dest
+        $selected = @([pscustomobject]@{ FileName = 'NEW.EXE' })
+        $run = [scriptblock]::Create($removal.Extent.Text)
+        $merge = $null; . $run
+        Assert-That (Test-Path -LiteralPath (Join-Path $dest 'KEPT.EXE')) 'with the toggle off nothing is removed'
+        $merge = [pscustomobject]@{ Selected = $selected }; . $run
+        Assert-That (-not (Test-Path -LiteralPath (Join-Path $dest 'KEPT.EXE')) -and (Test-Path -LiteralPath (Join-Path $dest 'NEW.EXE'))) 'with it on only the selected DUPs stay'
+    }
 } finally {
     $env:SystemRoot = $savedRoot
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
