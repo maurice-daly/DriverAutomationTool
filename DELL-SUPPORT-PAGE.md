@@ -80,6 +80,14 @@ a new port and profile. The log says why. Only when the second start fails too d
 
 ## Understanding the report
 
+The report is in English, whatever the language of Windows or the country. The tool starts Edge with
+`--lang=en-US` and asks the support site for English. The site has still answered in Swedish once
+(Latitude 7450, 25 December, five minutes after an English answer on the same computer), so the
+category and importance are taken from the page's codes, which are the same in every language. Driver
+names are the page's own text, and the log says when the page answered in another language. Which
+drivers are packaged does not depend on the language: releases are matched by ID, file name and
+version.
+
 Every build writes a CSV, named in the build log, with one row per driver:
 
 `C:\ProgramData\Driver Automation Tool\Logs\DellDriverSources\<model>_<OS>_<time>.csv`

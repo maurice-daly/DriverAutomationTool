@@ -14775,7 +14775,7 @@ function New-DATEdgeSession {
         $profileDir = Join-Path $env:TEMP ("DATEdge-" + [guid]::NewGuid().ToString('N'))
         $edgeArgs = @(
             "--remote-debugging-port=$port", "--user-data-dir=`"$profileDir`"",
-            '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+            '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--lang=en-US',
             '--window-position=-32000,-32000', '--window-size=1280,900', 'about:blank'
         )
         $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
@@ -14963,7 +14963,7 @@ function Get-DATDellSupportDriverList {
 (async () => {
   const unshift = t => t.replace(/[a-zA-Z]/g, c => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode((c.charCodeAt(0) - b + 23) % 26 + b); });
   const u = '/support/driver/en-us/dep/driverlist/packdriversbyproduct?productcode=' + encodeURIComponent($codeJs) + '&oscode=$osCode&initialload=true&dapPC=&dapOS=';
-  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*' }, credentials: 'include' });
+  const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*', 'Accept-Language': 'en-US,en;q=0.9' }, credentials: 'include' });
   const t = await r.text();
   if (r.status !== 200) return JSON.stringify({ status: r.status, error: t.substring(0, 300) });
   let j; try { j = JSON.parse(t); } catch (e) { j = JSON.parse(unshift(t)); }
@@ -14984,7 +14984,7 @@ function Get-DATDellSupportDriverList {
 (async () => {
   const want = $modelJs.toLowerCase().replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 10; i++) {
-    const r = await fetch('/support/productsmfe/en-us/api/catalog/autosuggest?language=en&country=us', { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }, credentials: 'include' });
+    const r = await fetch('/support/productsmfe/en-us/api/catalog/autosuggest?language=en&country=us', { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Accept-Language': 'en-US,en;q=0.9' }, credentials: 'include' });
     if (r.status === 200) {
       const all = await r.json();
       const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -15386,6 +15386,32 @@ function Test-DATDellLatestSetUnchanged {
     return ($incomplete -eq 0)
 }
 
+function Get-DATDellSupportEnglishText {
+    <#
+    .SYNOPSIS
+        The category and importance of a download on Dell's support page, in English.
+    .DESCRIPTION
+        The page can answer in the language of another country, also when its en-us address is
+        asked (seen in Swedish, 2026-12-25). Its codes (Cat, ImpId) are the same in every language,
+        so the English words are taken from them. A code not listed here keeps the page's text.
+        Translated is $true when the page's importance was not the English word.
+    #>
+    param ([object]$Download)
+    $categories = @{
+        AP = 'Application'; AU = 'Audio'; CM = 'Modem/Communications'; CS = 'Chipset'; DK = 'Docks/Stands'
+        IN = 'Mouse, Keyboard & Input Devices'; NI = 'Network, Ethernet & Wireless'; ST = 'Storage'
+        SY = 'Security'; VI = 'Video'; WC = 'Camera'
+    }
+    $importance = @{ '1' = 'Critical'; '2' = 'Recommended'; '3' = 'Optional' }
+    $category = $categories["$($Download.Cat)"]
+    $rating = $importance["$($Download.ImpId)"]
+    [pscustomobject]@{
+        Category   = if ($category) { $category } else { "$($Download.CatName)" }
+        Importance = if ($rating) { $rating } else { "$($Download.Imp)" }
+        Translated = [bool]($rating -and "$($Download.Imp)" -and "$($Download.Imp)" -ne $rating)
+    }
+}
+
 function Merge-DATDellSupportPageComponent {
     <#
     .SYNOPSIS
@@ -15419,8 +15445,11 @@ function Merge-DATDellSupportPageComponent {
 
     $notes = [System.Collections.Generic.List[string]]::new()
     $notDup = [System.Collections.Generic.List[object]]::new()
+    $otherLanguage = $false
     $support = foreach ($d in $SupportDrivers) {
         if ("$($d.Type)" -notin @('DRVR', 'UTIL') -or "$($d.Cat)" -eq 'SM') { continue }
+        $english = Get-DATDellSupportEnglishText -Download $d
+        if ($english.Translated) { $otherLanguage = $true }
         $file = $d.FileFrmtInfo
         if (-not $file -or [string]::IsNullOrEmpty("$($file.HttpFileLocation)")) { continue }
         $uri = [Uri]"$($file.HttpFileLocation)"
@@ -15430,7 +15459,7 @@ function Merge-DATDellSupportPageComponent {
         $fileName = [Uri]::UnescapeDataString([IO.Path]::GetFileName($uri.AbsolutePath))
         if ([IO.Path]::GetExtension($fileName) -ne '.exe') {
             $notDup.Add([pscustomobject]@{
-                Type = "$($d.Type)"; Category = "$($d.CatName)"; Name = "$($d.DriverName)"; Version = "$($d.DellVer)"
+                Type = "$($d.Type)"; Category = $english.Category; Name = "$($d.DriverName)"; Version = "$($d.DellVer)"
                 ReleaseDate = "$($d.ReleaseDateValue)"; Identifier = "$($d.DriverId)".ToUpperInvariant(); FileName = $fileName
             })
             continue
@@ -15448,14 +15477,14 @@ function Merge-DATDellSupportPageComponent {
             } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().ToUpperInvariant() } | Select-Object -Unique)
         [PSCustomObject]@{
             Type          = "$($d.Type)"
-            Category      = "$($d.CatName)"
+            Category      = $english.Category
             Name          = "$($d.DriverName)"
             Signature     = $null
             Version       = "$($d.DellVer)"
             VendorVersion = (("$($d.DellVer)" -split ',')[0]).Trim()
             ReleaseDate   = "$($d.ReleaseDateValue)"
             ReleaseSort   = $releaseSort
-            Criticality   = "$($d.Imp)"
+            Criticality   = $english.Importance
             Identifier    = "$($d.DriverId)".ToUpperInvariant()
             OlderIds      = $older
             Successor     = "$($d.Successor)".Trim().ToUpperInvariant()
@@ -15525,6 +15554,10 @@ function Merge-DATDellSupportPageComponent {
         })
     }
     $support = @($support | Where-Object { $listedOlder -notcontains $_ })
+
+    if ($otherLanguage) {
+        $notes.Add("Dell's support page answered in another language than English: categories and ratings are written in English from Dell's codes, the driver names are as the page wrote them")
+    }
 
     # 2. Links between the DCU selection and the page: release ID, Dell's older versions, file name
     $links = [System.Collections.Generic.List[object]]::new()

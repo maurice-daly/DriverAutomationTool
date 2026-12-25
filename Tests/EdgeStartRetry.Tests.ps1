@@ -30,6 +30,7 @@ function Start-Process {
         HasExited  = $false
         Port       = [regex]::Match($line, '--remote-debugging-port=(\d+)').Groups[1].Value
         ProfileDir = [regex]::Match($line, '--user-data-dir="([^"]+)"').Groups[1].Value
+        Line       = $line
     }
     New-Item -Path $start.ProfileDir -ItemType Directory -Force | Out-Null
     $script:Starts.Add($start)
@@ -90,6 +91,7 @@ try {
     $session = New-DATEdgeSession -StartTimeoutSec 5
     Assert-That ($script:Starts.Count -eq 1 -and $session.Socket.State -eq 'Open') 'it is started once and connected'
     Assert-That ($script:Log.Count -eq 0 -and $script:Stopped.Count -eq 0) 'nothing is logged or stopped'
+    Assert-That ($script:Starts[0].Line -like '*--lang=en-US*') 'it is started in English'
     Close-DATEdgeSession -Session $session
 
     Write-Host 'Edge does not answer the first time'

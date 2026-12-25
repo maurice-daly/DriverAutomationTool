@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage', 'Get-DATInfRank', 'Compare-DATInfRank'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Get-DATDellSupportEnglishText', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage', 'Get-DATInfRank', 'Compare-DATInfRank'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -29,6 +29,15 @@ function New-Dcu($Id, $Name, $Ver, $VendorVer, $Date, $File) {
         Path = "FOLDER2/2/$File"; FileName = $File }
 }
 function Get-InPackage($Merge) { @($Merge.Selected | ForEach-Object { "$($_.Identifier)".ToUpperInvariant() } | Sort-Object) -join ',' }
+
+Write-Host 'A support page in Swedish gives the same categories and ratings as the English one (Latitude 7450, December 2026)'
+$swedish = New-Page '5GP9M' 'Drivrutin för Microsoft Windows Studio-effekter' '1.0.50, A00' '2026-09-02T00:00:00' 'Studio-Effects_5GP9M.EXE' @() 'DRVR' 'Rekommenderas'
+$swedish.Cat = 'AP'; $swedish.CatName = 'Applikation'
+$swedish | Add-Member -NotePropertyName ImpId -NotePropertyValue 2
+$m = Merge-DATDellSupportPageComponent -CatalogSelected @() -SupportDrivers @($swedish)
+$row = @(ConvertTo-DATDellReportRow -Rows $m.Rows)[0]
+Assert-That ($row.Category -eq 'Application' -and $row.Included_Importance -eq 'Recommended' -and $row.SupportPage_Importance -eq 'Recommended') 'the category and rating are in English'
+Assert-That ((Get-InPackage $m) -eq '5GP9M' -and @($m.Notes | Where-Object { $_ -like '*another language than English*' }).Count -eq 1) 'the same release is packaged, and the log says the page was in another language'
 
 Write-Host 'Renamed driver, linked by Dell''s list of older versions'
 $m = Merge-DATDellSupportPageComponent -CatalogSelected @(
