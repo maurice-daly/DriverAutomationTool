@@ -7,6 +7,7 @@ Branch: [`dell-support-page-drivers`](https://github.com/GeneralTgul/DriverAutom
 - [Overview](#overview)
 - [Getting started](#getting-started)
 - [Understanding the report](#understanding-the-report)
+  - [Example: Latitude 7450](#example-latitude-7450)
 - [Known limitations](#known-limitations)
 - [How it works](#how-it-works)
   - [Which product is the model](#which-product-is-the-model)
@@ -120,6 +121,50 @@ release because the support page lists it next to T4V0G; on those rows `Included
 release. The two *Only in driver pack* rows are matched by hardware ID to the components that cover
 them. `Included_Importance` is Dell's rating, *Optional* for the smartcard keyboard.
 
+### Example: Latitude 7450
+
+The report for the Latitude 7450 (SystemIDs 0CC1, 0CC2, 0CC3 and 0CC5), written with the rule per hardware ID on
+25 December 2026 against the driver pack 7GMJT A11 (24 drivers). It has 30 rows; the 23 below are those where the
+sources differ, and the 7 left out have the same release in the driver pack, DCU and the support page. The whole
+report is [Latitude7450_Windows11_20261225-004839.csv](Content/Reports/Latitude7450_Windows11_20261225-004839.csv).
+
+🟢 the release the package got, 🟡 the source has an older or another release that the package's replaces, 🔴 the
+source does not have the driver. The driver pack's version is the newest `DriverVer` in its INF files, not Dell's
+version, so `T43TD 2525.8.1.0` and `4NMCR 32.0.101.9150` are both Intel graphics. A driver pack cell is green only
+when the files come from the pack: with the same release ID as DCU or the support page, the package gets that
+DUP's files, and Dell keeps the release ID over its revisions (A00, A10 …).
+
+| Category | Driver | Driver pack | DCU | Support page | Package |
+|---|---|---|---|---|---|
+| Application | Microsoft Windows Studio Effects Driver | 🟡 M24VR 1.0.41.0 | 🟢 5GP9M 1.0.50 | 🟢 5GP9M 1.0.50 | 5GP9M 1.0.50, DCU and support page |
+| Audio | Realtek High Definition Audio Driver | 🟡 5RPCG 21.51.46.157 | 🟢 3VX01 6.0.10029.2 | 🟢 3VX01 6.0.10029.2 | 3VX01 6.0.10029.2, DCU and support page |
+| Chipset | Intel Chipset Device Software | 🟡 TH1TK 10.1.57.6 | 🔴 | 🟢 C3XRM 10.1.20579.8853 | C3XRM 10.1.20579.8853, Support page |
+| Chipset | Intel Dynamic Tuning Driver | 🟡 34HGT 9.1.10009.1745 | 🟢 7NDW0 9.1.10501.3322 | 🟢 7NDW0 9.1.10501.3322 | 7NDW0 9.1.10501.3322, DCU and support page |
+| Chipset | Intel Innovation Platform Framework and Provider Package Driver | 🟡 8YJ9W 16.1.0.257 | 🟢 DCD9F 2.4.10400.2702<br>🟡 965D0 2.2.10203.4 | 🟢 DCD9F 2.4.10400.2702 | DCD9F 2.4.10400.2702, DCU and support page |
+| Chipset | Intel Management Engine Components Installer | 🟡 VN031 2546.8.12.0 | 🟡 M6WYJ 2613.9.28.0 | 🟢 XWJMM 2613.9.28.1 | XWJMM 2613.9.28.1, Support page |
+| Chipset | Intel NPU Driver | 🟡 K1C7K 32.0.100.4724 | 🟡 XX4GT 32.0.100.4239<br>🟢 YVTY2 32.0.100.5540 | 🟢 YVTY2 32.0.100.5540 | YVTY2 32.0.100.5540, DCU and support page |
+| Chipset | Intel Platform Monitoring Technology Driver | 🟡 PKC7X 5.2.6.3 | 🟢 FW278 5.2.6.30002 | 🟢 FW278 5.2.6.30002 | FW278 5.2.6.30002, DCU and support page |
+| Chipset | Intel PPM Provisioning Package | 🔴 | 🟢 9C3KM 12.0.3<br>🟡 67P2V 5.0.3 | 🟢 9C3KM 12.0.3 | 9C3KM 12.0.3, DCU and support page |
+| Docks/Stands | DisplayLink Dock Driver | 🔴 | 🟢 DMD55 12.2.2204.0 | 🟢 DMD55 12.2.2204.0 | DMD55 12.2.2204.0, DCU and support page |
+| Docks/Stands | Realtek USB GBE Ethernet Controller Driver | 🟡 V24MF 1157.22.20.0113 | 🟢 PR1R8 1156.23.20.605 | 🟢 PR1R8 1156.23.20.605 | PR1R8 1156.23.20.605, DCU and support page |
+| Modem/Communications | Dell Wireless 5825e and Qualcomm Snapdragon X12 Firmware and GNSS/GPS Driver | 🟡 5873G / WDGM3 1010.5902.0279.1409 / 5826.80.0.3 | 🟢 5873G 6.1.5.43 | 🟢 5873G 6.1.5.43 | 5873G 6.1.5.43, DCU and support page |
+| Modem/Communications | Dell Wireless 5826e and Qualcomm Snapdragon X12 Firmware and GNSS/GPS Driver | 🟡 WDGM3 5826.80.0.3 | 🔴 | 🟢 X7KP1 1.0.22.31 | X7KP1 1.0.22.31, Support page |
+| Modem/Communications | Dell Wireless 5932e and Qualcomm Snapdragon X62 Firmware and GNSS/GPS Driver | 🟡 TCMFX 3.1.0.20 | 🔴 | 🟢 X94DY 3.2.0.26 | X94DY 3.2.0.26, Support page |
+| Mouse, Keyboard & Input Devices | Dell USB Smartcard Keyboard Driver | 🔴 | 🔴 | 🟢 MTM06 3.0.0 | MTM06 3.0.0, Support page |
+| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx and Killer BE17xx/AX16xx Bluetooth Driver | 🟡 C9M9C 24.50.0.4 | 🟢 TV5XX 24.70.0.4<br>🟡 YH9JW 23.160.0.9 | 🟢 TV5XX 24.70.0.4 | TV5XX 24.70.0.4, DCU and support page |
+| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx Wi-Fi Driver | 🟡 K3RDN 24.50.0.4 | 🟢 J9FYC 24.70.0.3 | 🟢 J9FYC 24.70.0.3 | J9FYC 24.70.0.3, DCU and support page |
+| Security | Dell ControlVault3 Plus Driver and Firmware | 🟡 WT69J 6.4.48.61 | 🟢 222KD 6.5.11.16 | 🟢 222KD 6.5.11.16 | 222KD 6.5.11.16, DCU and support page |
+| Security | Goodix and Synaptics Fingerprint Sensor Driver | 🟡 0HKYR 6.1.12.1164 | 🟡 DX842 4.10.6.370<br>🟢 RMPCY 4.10.6.420<br>🟡 NPH0Y 4.10.3.330 | 🟢 RMPCY 4.10.6.420 | RMPCY 4.10.6.420, DCU and support page |
+| Video | Intel Graphics Driver | 🟡 T43TD 2525.8.1.0 | 🟢 4NMCR 32.0.101.9150 | 🟢 4NMCR 32.0.101.9150 | 4NMCR 32.0.101.9150, DCU and support page |
+| Video | Intel Graphics/UHD/Iris Xe/Arc/Arc Pro Graphics Driver and Intel Graphics Software Application | 🔴 | 🔴 | 🟢 6F6N1 32.0.101.8724 | 6F6N1 32.0.101.8724, Support page |
+| video | video (INF files only the pack has) | 🟢 T43TD 2525.8.1.0 | 🔴 | 🔴 | T43TD 2525.8.1.0, Driver pack |
+| chipset | chipset (INF files only the pack has) | 🟢 TH1TK 10.1.57.6 | 🔴 | 🔴 | TH1TK 10.1.57.6, Driver pack |
+
+The last two rows are the driver pack's own additions: the Intel graphics T43TD for `DEV_7D60` with the model's
+SUBSYS, which 4NMCR lacks, and Intel chipset INF files of TH1TK that C3XRM does not have. Every other driver comes
+from DCU or the support page, and the support page alone adds five (chipset C3XRM, two modems, the smartcard
+keyboard and the second Intel graphics package).
+
 ### The hardware ID report
 
 A second CSV, `<model>_<OS>_<time>_HardwareIds.csv`, has one row per hardware ID: `HardwareId`,
@@ -169,6 +214,11 @@ newer INF of the same name) are listed with `Included` `No` in the hardware ID r
   support page nor DCU is not found.
 - Only the SystemID that DCU matches is compared with the support page. A model with several
   SystemIDs (the Latitude 5440 has 0C00, 0C01 and 0D0B) can differ in DCU between them.
+- Extension INF files do not compete in the rule per hardware ID. A device of the model can therefore get
+  an older extension INF than the driver pack's: on the XPS 14 9440 the package has Cirrus
+  `CsGMMuteExt.inf` 1.0.0.22 from DCU's KYG9X for `SNDW\…&SUBSYS_0C6B1028`, and the pack's 09R04 with
+  1.0.8.0 is not added, because DCU's Cirrus release counts as the same driver. This is a finding, not
+  a decision yet.
 - Nothing checks the package against real hardware yet. That check would list, for a reference
   machine, every hardware ID that no INF in the package covers.
 
