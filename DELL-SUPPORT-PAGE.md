@@ -188,7 +188,13 @@ keyboard and the second Intel graphics package).
 Next to the CSV files is a web page with the same content, `<model>_<OS>_<time>.html`. It is one file
 that fetches nothing, so it can be opened offline, mailed or put on a share:
 
-- The counts: drivers in the package, replaced and taken from the driver pack, and rows left out.
+- The counts, where DCU, the support page and the driver pack sum to the drivers in the package:
+  - *from DCU*: also a driver DCU and the support page have in the same release, as DCU alone would
+    have added it. The small line says how many are newer than the driver pack, how many the driver
+    pack lacks, and how many are the same release as the driver pack.
+  - *from the support page*: what the toggle adds. The small line says how many are newer than DCU's
+    and how many DCU lacks.
+  - *taken from the driver pack*, *rows left out*, and the driver pack with its version and date.
 - One row per driver with the driver pack, DCU, the support page and the package side by side. Green:
   the package has that source's files, and in the driver pack column only when the files come from
   the pack. Yellow: an older or replaced release, also the driver pack's copy of a release ID that came
@@ -197,12 +203,13 @@ that fetches nothing, so it can be opened offline, mailed or put on a share:
 - *Only rows where the sources differ* hides the rest.
 - A search in the hardware IDs, and a filter for the IDs the package lacks.
 
-![The web page for Latitude 7450](Content/Screenshots/DellSupportPageHtmlReport.png)
+![The web page for Dell Pro 14 Plus PB14250](Content/Screenshots/DellSupportPageHtmlReport.png)
 
-The page DAT01 wrote for the Latitude 7450 on 25 December 2026, with *Only rows where the sources
-differ* on: 23 of its 30 rows. The seven rows it hides have the same release in every source, and their
-driver pack cell is yellow, *replaced by &lt;id&gt; (same release ID)*, with the INF versions of the pack
-and the package.
+The page for the Dell Pro 14 Plus PB14250, made from the report DAT01 wrote on 24 December 2026, with
+*Only rows where the sources differ* on. Of the 27 drivers in the package 21 came from DCU, 5 from the
+support page (2 newer than DCU's, 3 that DCU lacks) and 1 from the driver pack. Rows with the same release
+in every source and the driver pack's copy of the same release ID show a yellow driver pack cell,
+*replaced by &lt;id&gt; (same release ID)*, with the INF versions of the pack and the package.
 
 ### The hardware ID report
 
@@ -1112,7 +1119,7 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's columns: the same names and order on every row. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
-| `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts, every text encoded, nothing fetched, and written only with the toggle on. Offline |
+| `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts (DCU, the support page and the driver pack sum to the package), every text encoded, nothing fetched, and written only with the toggle on. Offline |
 | `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
 | `Tests/KeptDownloads.Tests.ps1` | New: with the toggle on, a file an earlier build left is kept when its size matches, and downloaded again when it does not. With it off, and for Lenovo, every file is downloaded again and nothing is removed. Offline |
 | `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |

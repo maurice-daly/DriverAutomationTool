@@ -16477,7 +16477,9 @@ function ConvertTo-DATDellReportHtml {
     }
 
     $table = [System.Text.StringBuilder]::new()
-    $counts = @{ Included = 0; Newer = 0; FromPack = 0; Out = 0 }
+    # Tom 2026-12-25: the tiles say what each source added, so the support page tile shows the
+    # difference the toggle makes. DCU, the support page and the driver pack sum to the package
+    $counts = @{ Included = 0; Dcu = 0; DcuNewer = 0; DcuSame = 0; DcuNotInPack = 0; Page = 0; PageNewer = 0; PageNotInDcu = 0; FromPack = 0; Out = 0 }
     foreach ($r in $drivers) {
         $source = "$($r.Included_Source)"
         $in = "$($r.Included)" -eq 'Yes'
@@ -16489,7 +16491,14 @@ function ConvertTo-DATDellReportHtml {
             [string]::CompareOrdinal($infKey["Driver pack|$packId"], $infKey["Package|$packId"]) -lt 0
         if ($in) { $counts.Included++ } else { $counts.Out++ }
         if ($fromPack) { $counts.FromPack++ }
-        if ($in -and $packId -and -not $fromPack -and -not $samePack) { $counts.Newer++ }
+        elseif ($in -and $source -like 'DCU*') {
+            # DCU, or DCU and the support page with the same release: DCU alone would have added it
+            $counts.Dcu++
+            if (-not $packId) { $counts.DcuNotInPack++ } elseif ($samePack) { $counts.DcuSame++ } else { $counts.DcuNewer++ }
+        } elseif ($in -and $source -eq 'Support page') {
+            $counts.Page++
+            if ("$($r.DCU_Id)") { $counts.PageNewer++ } else { $counts.PageNotInDcu++ }
+        }
 
         if (-not $packId) {
             $packCell = & $cell 'bad' '' '' '' 'missing'
@@ -16533,13 +16542,17 @@ function ConvertTo-DATDellReportHtml {
         [void]$table.Append("<td>$(if ($in) { "<b>$(& $enc $got)</b> $(& $enc $r.Included_Version)<small>$(& $enc $source)</small>" } else { '<b>Not packaged</b>' })<small>$(& $enc $r.Result)</small>$(if ("$($r.Note)") { "<details><summary>Note</summary>$(& $enc $r.Note)</details>" })</td></tr>`n")
     }
 
+    # The parts of a tile's small line that are not zero, as "2 newer than the driver pack, 1 not in it"
+    $parts = { param([object[]]$p) @(for ($i = 0; $i -lt $p.Count; $i += 2) { if ($p[$i] -gt 0) { "$($p[$i]) $($p[$i + 1])" } }) -join ', ' }
     $tiles = foreach ($t in @(
-            , @($counts.Included, 'drivers in the package')
-            , @($counts.Newer, 'in the driver pack, but replaced from DCU or the support page')
-            , @($counts.FromPack, 'taken from the driver pack')
-            , @($counts.Out, 'rows left out')
-            , @($(if ($packRow) { "$($packRow.DriverPack_Id) $($packRow.DriverPack_Version)" } else { '-' }), "driver pack$(if ($packRow) { ", $($packRow.DriverPack_ReleaseDate)" } else { ' not read' })"))) {
-        "<div class=`"tile`"><b>$(& $enc $t[0])</b><small>$(& $enc $t[1])</small></div>"
+            , @($counts.Included, 'drivers in the package', '')
+            , @($counts.Dcu, 'from DCU', (& $parts @($counts.DcuNewer, 'newer than the driver pack', $counts.DcuNotInPack, 'not in the driver pack', $counts.DcuSame, 'same release as the driver pack')))
+            , @($counts.Page, 'from the support page', (& $parts @($counts.PageNewer, 'newer than DCU', $counts.PageNotInDcu, 'not in DCU')))
+            , @($counts.FromPack, 'taken from the driver pack', '')
+            , @($counts.Out, 'rows left out', '')
+            , @($(if ($packRow) { "$($packRow.DriverPack_Id) $($packRow.DriverPack_Version)" } else { '-' }), "driver pack$(if ($packRow) { ", $($packRow.DriverPack_ReleaseDate)" } else { ' not read' })", ''))) {
+        $part = if ($t[2]) { '<small class="part">' + (& $enc $t[2]) + '</small>' } else { '' }
+        "<div class=`"tile`"><b>$(& $enc $t[0])</b><small>$(& $enc $t[1])</small>$part</div>"
     }
 
     $hardware = '<p class="info">The hardware IDs are added when the package is extracted, and this build extracted nothing.</p>'
@@ -16623,7 +16636,7 @@ body { margin: 24px; background: var(--bg); color: var(--fg); font: 14px/1.45 "S
 h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8px; }
 small, .info { color: var(--dim); } td small { display: block; font-size: 12px; }
 .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
-.tile { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; max-width: 220px; } .tile b { display: block; font-size: 20px; }
+.tile { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; max-width: 220px; } .tile b { display: block; font-size: 20px; } .tile .part { display: block; font-size: 12px; margin-top: 2px; }
 .wrap { overflow-x: auto; } table { border-collapse: collapse; width: 100%; }
 th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; } th { background: var(--head); }
 .good { background: var(--good); } .warn { background: var(--warn); } .bad { background: var(--bad); }

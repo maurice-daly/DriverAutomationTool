@@ -43,6 +43,7 @@ $rows = @(
     New-Row @{ Driver = 'Sensor'; Result = 'Same release'; DCU_Id = '830GM'; DCU_Version = '3.10'; SupportPage_Id = '830GM'; SupportPage_Version = '3.10'; DriverPack_Id = '830GM'; DriverPack_Version = '5.8.0.4'; Included_Id = '830GM'; Included_Version = '3.10' }
     New-Row @{ Driver = 'Older revision'; Result = 'Same release'; DCU_Id = 'REVIS'; DCU_Version = '2.0'; SupportPage_Id = 'REVIS'; SupportPage_Version = '2.0'; DriverPack_Id = 'REVIS'; DriverPack_Version = '9.1'; Included_Id = 'REVIS'; Included_Version = '2.0' }
     New-Row @{ Driver = 'Chipset'; Result = 'Only on support page - added'; SupportPage_Id = 'C3XRM'; SupportPage_Version = '10.1'; DriverPack_Id = 'TH1TK'; DriverPack_Version = '10.1.57.6'; Included_Id = 'C3XRM'; Included_Version = '10.1' }
+    New-Row @{ Driver = 'Newer on the page'; Result = 'Support page newer'; DCU_Id = 'OLDDC'; DCU_Version = '1'; SupportPage_Id = 'NEWSP'; SupportPage_Version = '2'; Included_Id = 'NEWSP'; Included_Version = '2' }
     New-Row @{ Driver = 'NPU'; Result = 'Same release'; DCU_Id = 'XX4GT / YVTY2'; DCU_Version = '32.0.100.4239 / 32.0.100.5540'; DCU_ReleaseDate = '2025-01-02 / 2026-03-04'; SupportPage_Id = 'YVTY2'; SupportPage_Version = '32.0.100.5540'; Included_Id = 'YVTY2'; Included_Version = '32.0.100.5540' }
     New-Row @{ Driver = 'Newer in DCU'; Result = 'DCU newer - DCU kept'; DCU_Id = 'NEWER'; DCU_Version = '2'; SupportPage_Id = 'OLDER'; SupportPage_Version = '1'; Included_Id = 'NEWER'; Included_Version = '2' }
     New-Row @{ Driver = 'From the pack'; Result = 'From the driver pack - hardware the package lacks'; DriverPack_Id = 'T43TD'; DriverPack_Version = '2525'; Included_Id = 'T43TD'; Included_Version = '2525' }
@@ -74,8 +75,23 @@ Assert-That ((Get-RowState $html 'From the pack') -eq 'good,bad,bad|') 'a driver
 Assert-That ((Get-RowState $html 'Old NVIDIA') -eq 'bad,bad,warn|out' -and $html -like '*left out, the package has 0WMKR*') 'a release left out is yellow and names the one the package has'
 
 Write-Host 'The counts and the driver pack'
-Assert-That ($html -like '*<b>8</b><small>drivers in the package</small>*') 'the driver pack''s own row and the row left out are not counted'
-Assert-That ($html -like '*<b>2</b><small>in the driver pack, but replaced*' -and $html -like '*<b>1</b><small>taken from the driver pack*' -and $html -like '*<b>1</b><small>rows left out*') 'replaced, taken from the pack and left out'
+# The number of a tile, found by its label
+function Get-Tile([string]$Html, [string]$Label) {
+    $m = [regex]::Match($Html, '<div class="tile"><b>([^<]*)</b><small>' + [regex]::Escape($Label) + '</small>(?:<small class="part">([^<]*)</small>)?</div>')
+    if (-not $m.Success) { return $null }
+    [pscustomobject]@{ Count = $m.Groups[1].Value; Part = $m.Groups[2].Value }
+}
+$total = Get-Tile $html 'drivers in the package'
+$dcu = Get-Tile $html 'from DCU'
+$page = Get-Tile $html 'from the support page'
+$pack = Get-Tile $html 'taken from the driver pack'
+Assert-That ($total.Count -eq '9') 'the driver pack''s own row and the row left out are not counted'
+Assert-That ($dcu.Count -eq '6' -and $dcu.Part -eq '1 newer than the driver pack, 3 not in the driver pack, 2 same release as the driver pack') 'from DCU, also the same release on the support page, with what it is against the driver pack'
+Assert-That ($page.Count -eq '2' -and $page.Part -eq '1 newer than DCU, 1 not in DCU') 'from the support page: what the toggle adds, newer than DCU or not in DCU'
+Assert-That ($pack.Count -eq '1' -and (Get-Tile $html 'rows left out').Count -eq '1') 'taken from the driver pack and left out'
+Assert-That ([int]$dcu.Count + [int]$page.Count + [int]$pack.Count -eq [int]$total.Count) 'DCU, the support page and the driver pack sum to the package'
+$onlyDcu = ConvertTo-DATDellReportHtml -Rows @($rows | Where-Object { "$($_.Result)" -notlike '*upport page newer' -and "$($_.Result)" -notlike 'Only on support page*' }) -Model 'X'
+Assert-That ((Get-Tile $onlyDcu 'from the support page').Count -eq '0' -and (Get-Tile $onlyDcu 'from the support page').Part -eq '') 'nothing from the support page is a zero with no small line'
 Assert-That ($html -like '*<b>7GMJT A11</b><small>driver pack, 2026-11-06</small>*') 'the driver pack with its version and date'
 
 Write-Host 'Every text is encoded'
