@@ -13826,6 +13826,28 @@ function Get-DcuGraphicsFamilyTokens {
         Sort-Object -Unique)
 }
 
+function Test-DATLatestSetUnchanged {
+    <#
+    .SYNOPSIS
+        Whether a Latest Drivers manifest entry (Dell or Lenovo) says this driver set is already built.
+    .DESCRIPTION
+        The fingerprint must match, and the build that wrote it must have been complete. An
+        incomplete build fingerprints only the components that staged drivers, and its package is
+        usually not published (the existing one is kept). When the component that failed then drops
+        out of the selection, because the vendor withdraws or replaces it, the new selection matches
+        that partial fingerprint, and the model was skipped as current although its package was
+        never built (#1027). An entry from before incompleteCount existed counts as complete.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param ($Entry, [AllowEmptyString()][AllowNull()][string]$Fingerprint)
+    if ($null -eq $Entry -or [string]::IsNullOrEmpty($Fingerprint)) { return $false }
+    if ("$($Entry.fingerprint)" -ne $Fingerprint) { return $false }
+    $incomplete = 0
+    [void][int]::TryParse("$($Entry.incompleteCount)", [ref]$incomplete)
+    return ($incomplete -eq 0)
+}
+
 function Select-DATDellLatestComponent {
     <#
     .SYNOPSIS
@@ -14888,7 +14910,7 @@ function Invoke-DATDellLatestDriverPackage {
     $fingerprint = Get-DATDellDUPFingerprint -Identifiers $identifiers
     $manifest = Get-DATDellLatestManifest
     $entry = $manifest[$manifestKey]
-    $listUnchanged = ($null -ne $entry) -and (-not [string]::IsNullOrEmpty($fingerprint)) -and ("$($entry.fingerprint)" -eq $fingerprint)
+    $listUnchanged = Test-DATLatestSetUnchanged -Entry $entry -Fingerprint $fingerprint
 
     if ($listUnchanged) {
         $packageStillExists = $true
@@ -15408,7 +15430,7 @@ function Invoke-DATLenovoLatestDriverPackage {
     # -- 3. Change tracking (fingerprint) skip --
     $identifiers = @($selected | ForEach-Object { "$($_.Id)|$($_.Version)" })
     $fingerprint = Get-DATLenovoPackageFingerprint -Identifiers $identifiers
-    $listUnchanged = ($null -ne $entry) -and (-not [string]::IsNullOrEmpty($fingerprint)) -and ("$($entry.fingerprint)" -eq $fingerprint)
+    $listUnchanged = Test-DATLatestSetUnchanged -Entry $entry -Fingerprint $fingerprint
 
     if ($listUnchanged -and -not $ForceRebuild) {
         $present = Test-DATLatestPackagePresent -Entry $entry -OEM $OEM -Model $Model -WindowsVersion $WindowsVersion `
