@@ -16377,6 +16377,270 @@ function Export-DATDellDriverSourceReport {
     }
 }
 
+function ConvertTo-DATDellReportHtml {
+    <#
+    .SYNOPSIS
+        The driver source report of one model as a standalone HTML page: the same rows as the CSV
+        files, laid out so that the sources can be compared at a glance.
+    .DESCRIPTION
+        Tiles with the counts, one table row per driver with the driver pack, DCU, the support page
+        and what the package got, a filter for the rows where the sources differ, and a search in the
+        hardware IDs. A source's cell is green when the package got its files, yellow when it has an
+        older or replaced release (also the driver pack's copy of the same release ID, as the files
+        then come from DCU or the support page), and red when it lacks the driver.
+        The style and the script are in the page, and nothing is fetched. The table and the filter
+        work without script; the hardware ID search needs it. Every text is HTML encoded.
+    .PARAMETER Rows
+        The rows of the driver source report (Merge-DATDellSupportPageComponent).
+    .PARAMETER HardwareIdRows
+        The rows of the hardware ID report (Add-DATDellReportHardwareId); none before the extraction.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [object[]]$Rows = @(),
+        [object[]]$HardwareIdRows = @(),
+        [Parameter(Mandatory)][string]$Model,
+        [string]$WindowsVersion,
+        [string[]]$Notes = @()
+    )
+    $enc = { param($t) [System.Net.WebUtility]::HtmlEncode("$t") }
+    $split = { param($t) @("$t" -split ' / ' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    $report = @(ConvertTo-DATDellReportRow -Rows $Rows)
+    $packRow = $report | Where-Object { "$($_.Result)" -like 'Driver pack in*' } | Select-Object -First 1
+    $drivers = @($report | Where-Object { "$($_.Result)" -notlike 'Driver pack in*' } | Sort-Object Category, Driver)
+
+    # The newest INF version of each release, in the driver pack and in the package: the pack can
+    # hold an older revision of a release ID the package got from DCU or the support page
+    $verKey = { param($v) @("$v" -split '[.,]' | ForEach-Object { $_.Trim().PadLeft(10, '0') }) -join '.' }
+    $infKey = @{}
+    $infVersion = @{}
+    $groups = [ordered]@{}
+    $ids = [System.Collections.Generic.List[string]]::new()
+    $idIndex = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($h in $HardwareIdRows) {
+        $id = "$($h.HardwareId)"
+        if (-not $id) { continue }
+        $n = 0
+        if (-not $idIndex.TryGetValue($id, [ref]$n)) { $n = $ids.Count; $ids.Add($id); $idIndex[$id] = $n }
+        $key = "$($h.Source)|$($h.Release_Id)|$($h.Inf)|$($h.Inf_Version)|$($h.Inf_Date)|$($h.Included)"
+        if (-not $groups.Contains($key)) {
+            $groups[$key] = [pscustomobject]@{ Row = $h; Ids = [System.Collections.Generic.List[int]]::new() }
+            $rk = "$($h.Source)|$($h.Release_Id)"
+            $vk = & $verKey $h.Inf_Version
+            if (-not $infKey.ContainsKey($rk) -or [string]::CompareOrdinal($vk, $infKey[$rk]) -gt 0) { $infKey[$rk] = $vk; $infVersion[$rk] = "$($h.Inf_Version)" }
+        }
+        $groups[$key].Ids.Add($n)
+    }
+
+    $mark = @{ good = '&#10003;'; warn = '&#8595;'; bad = '&#10005;' }
+    $cell = {
+        param($state, $id, $version, $date, $text, $more)
+        if (-not $id) { return "<td class=`"cell $state`"><span class=`"st`">$($mark[$state])</span>$(& $enc $text)</td>" }
+        $small = @($text, $date, $more | Where-Object { "$_" } | ForEach-Object { & $enc $_ }) -join ' &middot; '
+        "<td class=`"cell $state`"><span class=`"st`">$($mark[$state])</span><b>$(& $enc $id)</b> $(& $enc $version)<small>$small</small></td>"
+    }
+
+    $table = [System.Text.StringBuilder]::new()
+    $counts = @{ Included = 0; Newer = 0; FromPack = 0; Out = 0 }
+    foreach ($r in $drivers) {
+        $source = "$($r.Included_Source)"
+        $in = "$($r.Included)" -eq 'Yes'
+        $got = "$($r.Included_Id)"
+        $fromPack = $in -and $source -eq 'Driver pack'
+        $packId = "$($r.DriverPack_Id)"
+        $samePack = $in -and -not $fromPack -and $packId -and $packId -ieq $got
+        $packOlder = $samePack -and $infKey.ContainsKey("Driver pack|$packId") -and $infKey.ContainsKey("Package|$packId") -and
+            [string]::CompareOrdinal($infKey["Driver pack|$packId"], $infKey["Package|$packId"]) -lt 0
+        if ($in) { $counts.Included++ } else { $counts.Out++ }
+        if ($fromPack) { $counts.FromPack++ }
+        if ($in -and $packId -and -not $fromPack -and -not $samePack) { $counts.Newer++ }
+
+        if (-not $packId) {
+            $packCell = & $cell 'bad' '' '' '' 'missing'
+        } else {
+            $text = if ($fromPack) { 'packaged from the driver pack' }
+                elseif ($samePack) {
+                    # Tom 2026-12-25: green only when the files come from the pack, so the same release
+                    # ID from DCU or the support page is a replacement, with the INF versions side by side
+                    $infs = if ($infVersion.ContainsKey("Driver pack|$packId") -and $infVersion.ContainsKey("Package|$packId")) {
+                        "; INF $($infVersion["Driver pack|$packId"]) in the pack, $($infVersion["Package|$packId"]) in the package"
+                    }
+                    "replaced by $got (same release ID) from $source$infs$(if ($packOlder) { '; the INF files in the pack are older' })"
+                }
+                elseif ($in) { "replaced by $got" }
+                elseif ($got) { "covered by $got" }
+                else { 'left out' }
+            $packCell = & $cell $(if ($fromPack) { 'good' } else { 'warn' }) $packId "$($r.DriverPack_Version)" "$($r.DriverPack_ReleaseDate)" $text ''
+        }
+
+        $sourceCells = foreach ($s in 'DCU', 'SupportPage') {
+            $sourceIds = @(& $split $r."${s}_Id")
+            if ($sourceIds.Count -eq 0) { [pscustomobject]@{ State = 'bad'; Html = (& $cell 'bad' '' '' '' 'missing') }; continue }
+            $picked = $in -and $sourceIds -contains $got -and $(if ($s -eq 'DCU') { $source -like 'DCU*' } else { $source -like '*upport page' })
+            $shown = if ($sourceIds -contains $got) { $got } else { $sourceIds[-1] }
+            $at = [Array]::FindIndex([string[]]$sourceIds, [Predicate[string]] { param($x) $x -ieq $shown })
+            # The versions and dates are joined in the order of the IDs, unless some are the same
+            $versions = @(& $split $r."${s}_Version"); $dates = @(& $split $r."${s}_ReleaseDate")
+            $version = if ($versions.Count -eq $sourceIds.Count) { $versions[$at] } else { "$($r."${s}_Version")" }
+            $date = if ($dates.Count -eq $sourceIds.Count) { $dates[$at] } else { "$($r."${s}_ReleaseDate")" }
+            $others = @($sourceIds | Where-Object { $_ -ine $shown })
+            $text = if ($picked) { 'packaged' } elseif ($in) { if ($shown -ieq $got) { 'same release' } else { "replaced by $got" } } elseif ($got -and $got -ine $shown) { "left out, the package has $got" } else { 'left out' }
+            $state = if ($picked) { 'good' } else { 'warn' }
+            [pscustomobject]@{ State = $state; Html = (& $cell $state $shown $version $date $text $(if ($others.Count) { "also $($others -join ', ')" })) }
+        }
+        $same = ($fromPack -or ($samePack -and -not $packOlder)) -and $sourceCells[0].State -eq 'good' -and $sourceCells[1].State -eq 'good'
+
+        $idCount = if ("$($r.Included_HardwareIdCount)") { "$($r.Included_HardwareIdCount)" } else { "$($r.DriverPack_HardwareIdCount)" }
+        $class = @($(if ($same) { 'same' }), $(if (-not $in) { 'out' }) | Where-Object { $_ }) -join ' '
+        [void]$table.Append("<tr class=`"$class`"><td>$(& $enc $r.Category)</td><td>$(& $enc $r.Driver)$(if ($idCount) { "<small>$(& $enc $idCount) hardware IDs</small>" })</td>")
+        [void]$table.Append($packCell).Append($sourceCells[0].Html).Append($sourceCells[1].Html)
+        [void]$table.Append("<td>$(if ($in) { "<b>$(& $enc $got)</b> $(& $enc $r.Included_Version)<small>$(& $enc $source)</small>" } else { '<b>Not packaged</b>' })<small>$(& $enc $r.Result)</small>$(if ("$($r.Note)") { "<details><summary>Note</summary>$(& $enc $r.Note)</details>" })</td></tr>`n")
+    }
+
+    $tiles = foreach ($t in @(
+            , @($counts.Included, 'drivers in the package')
+            , @($counts.Newer, 'in the driver pack, but replaced from DCU or the support page')
+            , @($counts.FromPack, 'taken from the driver pack')
+            , @($counts.Out, 'rows left out')
+            , @($(if ($packRow) { "$($packRow.DriverPack_Id) $($packRow.DriverPack_Version)" } else { '-' }), "driver pack$(if ($packRow) { ", $($packRow.DriverPack_ReleaseDate)" } else { ' not read' })"))) {
+        "<div class=`"tile`"><b>$(& $enc $t[0])</b><small>$(& $enc $t[1])</small></div>"
+    }
+
+    $hardware = '<p class="info">The hardware IDs are added when the package is extracted, and this build extracted nothing.</p>'
+    if ($ids.Count -gt 0) {
+        # As JSON in the page: { ids: [...], groups: [[source, release, INF, version, date, included, [index in ids]]] }.
+        # < and & are written as \u escapes, so no text can end the script element
+        $js = {
+            param($t)
+            $o = [System.Text.StringBuilder]::new('"')
+            foreach ($ch in "$t".ToCharArray()) {
+                if ($ch -eq '"' -or $ch -eq '\' -or $ch -eq '<' -or $ch -eq '>' -or $ch -eq '&' -or [int]$ch -lt 32 -or [int]$ch -gt 126) { [void]$o.Append('\u').Append(([int]$ch).ToString('x4')) } else { [void]$o.Append($ch) }
+            }
+            $o.Append('"').ToString()
+        }
+        $json = [System.Text.StringBuilder]::new('{"ids":[')
+        # A hardware ID is letters, digits and a few signs: only \ and & need an escape in nearly all
+        # of them, so the character loop above runs for the rest only (tens of thousands of IDs)
+        $first = $true
+        foreach ($id in $ids) {
+            if (-not $first) { [void]$json.Append(',') }
+            $first = $false
+            if ($id -match '^[A-Za-z0-9\\&_.{} *,:;#@()+/=-]+$') { [void]$json.Append('"').Append($id.Replace('\', '\\').Replace('&', '\u0026')).Append('"') } else { [void]$json.Append((& $js $id)) }
+        }
+        [void]$json.Append('],"groups":[')
+        $first = $true
+        foreach ($g in $groups.Values) {
+            if (-not $first) { [void]$json.Append(',') }
+            $first = $false
+            $texts = @($g.Row.Source, $g.Row.Release_Id, $g.Row.Inf, $g.Row.Inf_Version, $g.Row.Inf_Date, $g.Row.Included | ForEach-Object { & $js $_ }) -join ','
+            [void]$json.Append('[').Append($texts).Append(',[').Append(($g.Ids -join ',')).Append(']]')
+        }
+        [void]$json.Append(']}')
+        $hardware = @"
+<p class="info">$($ids.Count) hardware IDs. Search for one from Device Manager, or for a part of it, an INF file or a release ID.</p>
+<p><input id="q" type="search" placeholder="PCI\VEN_8086&amp;DEV_7D60" aria-label="Search the hardware IDs"> <label><input type="checkbox" id="lack"> Only IDs the package lacks</label> <span id="hits" class="info"></span></p>
+<div class="wrap"><table id="hw"><thead><tr><th>Hardware ID</th><th>Source</th><th>Release</th><th>INF file</th><th>Version</th><th>Date</th><th>Covered by the package</th></tr></thead><tbody></tbody></table></div>
+<script type="application/json" id="hwdata">$($json.ToString())</script>
+<script>
+(function () {
+  var d = JSON.parse(document.getElementById("hwdata").textContent), q = document.getElementById("q"), lack = document.getElementById("lack");
+  var body = document.querySelector("#hw tbody"), hits = document.getElementById("hits"), max = 500, timer;
+  var upper = d.ids.map(function (x) { return x.toUpperCase(); });
+  function show() {
+    var t = q.value.trim().toUpperCase(), n = 0;
+    body.textContent = "";
+    if (!t && !lack.checked) { hits.textContent = ""; return; }
+    d.groups.forEach(function (g) {
+      if (lack.checked && g[5] === "Yes") { return; }
+      var whole = (g[1] + " " + g[2]).toUpperCase().indexOf(t) >= 0;
+      g[6].forEach(function (i) {
+        if (!whole && upper[i].indexOf(t) < 0) { return; }
+        n++;
+        if (n > max) { return; }
+        var tr = body.insertRow();
+        [d.ids[i], g[0], g[1], g[2], g[3], g[4], g[5]].forEach(function (v) { tr.insertCell().textContent = v; });
+      });
+    });
+    hits.textContent = n + (n === 1 ? " row" : " rows") + (n > max ? ", the first " + max + " shown" : "");
+  }
+  q.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(show, 200); });
+  lack.addEventListener("change", show);
+})();
+</script>
+"@
+    }
+
+    $noteList = @($Notes | Where-Object { "$_" })
+    $noteHtml = if ($noteList.Count) { "<details class=`"notes`"><summary>Notes from the build log ($($noteList.Count))</summary><ul>$(@($noteList | ForEach-Object { "<li>$(& $enc $_)</li>" }) -join '')</ul></details>" } else { '' }
+    $title = & $enc "$Model$(if ($WindowsVersion) { ", $WindowsVersion" })"
+    @"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dell driver sources: $title</title>
+<style>
+:root { color-scheme: light dark; --bg: #fff; --fg: #1b1f24; --dim: #57606a; --line: #d0d7de; --head: #f3f5f7; --good: #d9f2e1; --warn: #fdf0c4; --bad: #fbdcda; }
+@media (prefers-color-scheme: dark) { :root { --bg: #14171b; --fg: #e6e9ec; --dim: #a0a8b1; --line: #363c44; --head: #1f242a; --good: #17402a; --warn: #473a0d; --bad: #4d2222; } }
+body { margin: 24px; background: var(--bg); color: var(--fg); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8px; }
+small, .info { color: var(--dim); } td small { display: block; font-size: 12px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.tile { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; max-width: 220px; } .tile b { display: block; font-size: 20px; }
+.wrap { overflow-x: auto; } table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; } th { background: var(--head); }
+.good { background: var(--good); } .warn { background: var(--warn); } .bad { background: var(--bad); }
+.cell small { color: inherit; } .st { display: inline-block; width: 1.3em; font-weight: 700; } .key span { padding: 2px 8px; margin-right: 8px; border-radius: 4px; }
+tr.out td:nth-child(-n+2) { color: var(--dim); } #diff:checked ~ .wrap tr.same { display: none; }
+#q { width: 340px; max-width: 100%; padding: 5px 8px; font: inherit; }
+</style>
+</head>
+<body>
+<h1>$title</h1>
+<p class="info">Where each driver of the Dell Latest Drivers package comes from. Written by Driver Automation Tool, $(Get-Date -Format 'yyyy-MM-dd HH:mm').</p>
+<div class="tiles">$($tiles -join '')</div>
+<h2>Drivers</h2>
+<p class="key"><span class="good">&#10003; packaged</span><span class="warn">&#8595; older or replaced</span><span class="bad">&#10005; missing</span></p>
+<p class="info">A driver pack cell is green only when the files come from the pack. With the same release ID as DCU or the support page it is yellow and says replaced, as the package has the files of that download; the INF versions of both are shown, since the pack can hold an older revision.</p>
+<input type="checkbox" id="diff"> <label for="diff">Only rows where the sources differ</label>
+<div class="wrap"><table id="drivers"><thead><tr><th>Category</th><th>Driver</th><th>Driver pack</th><th>DCU</th><th>Support page</th><th>Package</th></tr></thead><tbody>
+$($table.ToString())</tbody></table></div>
+$noteHtml
+<h2>Hardware IDs</h2>
+$hardware
+</body>
+</html>
+"@
+}
+
+function Export-DATDellDriverSourceHtml {
+    <#
+    .SYNOPSIS
+        Writes the HTML report next to the driver source report's CSV (the same name with .html) and
+        returns its path, or $null if it failed. A failure is logged and never stops the build.
+    #>
+    [CmdletBinding()]
+    param (
+        [object[]]$Rows = @(),
+        [object[]]$HardwareIdRows = @(),
+        [Parameter(Mandatory)][string]$Model,
+        [string]$WindowsVersion,
+        [string[]]$Notes = @(),
+        [Parameter(Mandatory)][string]$CsvPath
+    )
+    try {
+        $path = [IO.Path]::ChangeExtension($CsvPath, '.html')
+        $html = ConvertTo-DATDellReportHtml -Rows $Rows -HardwareIdRows $HardwareIdRows -Model $Model -WindowsVersion $WindowsVersion -Notes $Notes
+        [IO.File]::WriteAllText($path, $html, [System.Text.UTF8Encoding]::new($false))
+        return $path
+    } catch {
+        Write-DATLogEntry -Value "[Dell Support] Could not write the HTML report: $($_.Exception.Message)" -Severity 2
+        return $null
+    }
+}
+
 #endregion
 
 function Invoke-DATDellLatestDriverPackage {
@@ -16697,7 +16961,11 @@ function Invoke-DATDellLatestDriverPackage {
         Write-DATLogEntry -Value "[Dell] Support page source: $($selected.Count) driver component(s) after merging Dell's support page ($($supportList.ProductCode)) into the DCU selection" -Severity 1
         foreach ($note in @($merge.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity 1 }
         $reportPath = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion
-        if ($reportPath) { Write-DATLogEntry -Value "[Dell] Driver source report (DCU against the support page): $reportPath" -Severity 1 -UpdateUI }
+        if ($reportPath) {
+            Write-DATLogEntry -Value "[Dell] Driver source report (DCU against the support page): $reportPath" -Severity 1 -UpdateUI
+            $htmlPath = Export-DATDellDriverSourceHtml -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion -Notes @($merge.Notes) -CsvPath $reportPath
+            if ($htmlPath) { Write-DATLogEntry -Value "[Dell] The same report as a web page: $htmlPath" -Severity 1 }
+        }
     }
 
     # Record why the remaining components were left out. Dell's per-model DCU slice does not always
@@ -16943,6 +17211,8 @@ function Invoke-DATDellLatestDriverPackage {
             $idReportPath = $reportPath -replace '\.csv$', '_HardwareIds.csv'
             $null = Export-DATDellDriverSourceReport -Rows $hw.HardwareIdRows -Model $Model -WindowsVersion $WindowsVersion -Path $idReportPath
             Write-DATLogEntry -Value "[Dell] Driver source report updated with hardware IDs: $reportPath, and one row per hardware ID in $idReportPath" -Severity 1
+            $null = Export-DATDellDriverSourceHtml -Rows $merge.Rows -HardwareIdRows $hw.HardwareIdRows -Model $Model -WindowsVersion $WindowsVersion `
+                -Notes @(@($merge.Notes) + @($hw.Notes)) -CsvPath $reportPath
         } catch {
             Write-DATLogEntry -Value "[Dell Support] The hardware IDs could not be added to the report: $($_.Exception.Message)" -Severity 2
         }

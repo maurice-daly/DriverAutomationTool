@@ -8173,7 +8173,7 @@
                                                 <StackPanel Margin="0,0,16,0">
                                                     <TextBlock Text="Dell: latest versions from Dell's support page" FontSize="13" FontWeight="SemiBold"
                                                                Foreground="{DynamicResource WindowForeground}"/>
-                                                    <TextBlock Text="Reads the model's Drivers &amp; Downloads list on dell.com, which Dell updates before the DCU catalog, and uses its version of every driver it lists. Drivers only in DCU are kept. Edge opens off-screen, so the build must run in a signed-in session. A CSV comparing DCU with the support page is written to the log folder."
+                                                    <TextBlock Text="Reads the model's Drivers &amp; Downloads list on dell.com, which Dell updates before the DCU catalog, and uses its version of every driver it lists. Drivers only in DCU are kept. Edge opens off-screen, so the build must run in a signed-in session. A report comparing DCU with the support page (CSV and a web page) is written to the log folder."
                                                                FontSize="12" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" LineHeight="18"/>
                                                 </StackPanel>
                                                 <CheckBox x:Name="chk_DellSupportPageSource" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"

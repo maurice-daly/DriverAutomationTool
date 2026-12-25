@@ -8,6 +8,7 @@ Branch: [`dell-support-page-drivers`](https://github.com/GeneralTgul/DriverAutom
 - [Getting started](#getting-started)
 - [Understanding the report](#understanding-the-report)
   - [Example: Latitude 7450](#example-latitude-7450)
+  - [The report as a web page](#the-report-as-a-web-page)
 - [Known limitations](#known-limitations)
 - [How it works](#how-it-works)
   - [Which product is the model](#which-product-is-the-model)
@@ -95,7 +96,7 @@ Every build writes a CSV, named in the build log, with one row per driver:
 The first row is the driver pack itself (file, release ID, version and date).
 
 To get only the reports, build with the tool's own platform **Download Only**: the drivers are
-downloaded and extracted and both CSV files are written, but no WIM or package is made. A model with
+downloaded and extracted and the reports are written, but no WIM or package is made. A model with
 the toggle on took 21 to 31 minutes that way in the tests.
 
 | Column | Content |
@@ -176,6 +177,25 @@ The last two rows are the driver pack's own additions: the Intel graphics T43TD 
 SUBSYS, which 4NMCR lacks, and Intel chipset INF files of TH1TK that C3XRM does not have. Every other driver comes
 from DCU or the support page, and the support page alone adds five (chipset C3XRM, two modems, the smartcard
 keyboard and the second Intel graphics package).
+
+### The report as a web page
+
+Next to the CSV files is a web page with the same content, `<model>_<OS>_<time>.html`. It is one file
+that fetches nothing, so it can be opened offline, mailed or put on a share:
+
+- The counts: drivers in the package, replaced and taken from the driver pack, and rows left out.
+- One row per driver with the driver pack, DCU, the support page and the package side by side. Green:
+  the package has that source's files, and in the driver pack column only when the files come from
+  the pack. Yellow: an older or replaced release, also the driver pack's copy of a release ID that came
+  from DCU or the support page (*replaced by &lt;id&gt; (same release ID)*, with the INF versions of
+  both). Red: the source lacks the driver.
+- *Only rows where the sources differ* hides the rest.
+- A search in the hardware IDs, and a filter for the IDs the package lacks.
+
+![The web page for Latitude 7450](Content/Screenshots/DellSupportPageHtmlReport.png)
+
+The page for the Latitude 7450, made from the CSV files of the
+[example above](#example-latitude-7450) and filtered on the 23 rows where the sources differ.
 
 ### The hardware ID report
 
@@ -564,11 +584,11 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | No device of a model left without a driver; on four models one graphics device gets an older driver than the driver pack's |
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
-in `Tests/DellDownloadChecks.Tests.ps1`, the curl resume in `Tests/CurlResume.Tests.ps1` and the
-kept files in `Tests/KeptDownloads.Tests.ps1`. All four pass in Windows PowerShell 5.1. The second
-start of Edge is tested in `Tests/EdgeStartRetry.Tests.ps1`, run in PowerShell 7 so far. The first
-three also pass in PowerShell 7 on Linux; the curl test needs Windows, as it replaces curl with a
-`.cmd` file. No package has been checked against [real hardware](#known-limitations).
+in `Tests/DellDownloadChecks.Tests.ps1`, the web page in `Tests/DellHtmlReport.Tests.ps1`, the curl
+resume in `Tests/CurlResume.Tests.ps1` and the kept files in `Tests/KeptDownloads.Tests.ps1`. All five
+pass in Windows PowerShell 5.1. The second start of Edge is tested in `Tests/EdgeStartRetry.Tests.ps1`,
+run in PowerShell 7 so far. All but the curl test, which replaces curl with a `.cmd` file and needs
+Windows, also pass in PowerShell 7 on Linux. No package has been checked against [real hardware](#known-limitations).
 
 ## Technical appendix
 
@@ -1015,6 +1035,7 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's columns: the same names and order on every row. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
+| `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts, every text encoded, nothing fetched, and written only with the toggle on. Offline |
 | `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
 | `Tests/KeptDownloads.Tests.ps1` | New: a file an earlier build left is kept when its size matches, and downloaded again when it does not. Offline |
 | `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |
