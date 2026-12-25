@@ -14743,10 +14743,15 @@ function New-DATEdgeSession {
         placed off-screen, so nothing shows. A window needs a desktop: the calling process must
         run in a signed-in user's session, not session 0 (a service, or a scheduled task set to
         run whether the user is signed in or not).
+        An Edge that does not answer in time, as when an earlier model's Edge is still closing, is
+        stopped and started again with a new port and a new profile. Only the Edge processes that
+        use the session's own profile are stopped, never the user's.
     #>
     [CmdletBinding()]
     param (
-        [int]$StartTimeoutSec = 30
+        [int]$StartTimeoutSec = 30,
+        [int]$MaxAttempts = 2,
+        [int]$RetryDelaySec = 5
     )
 
     if ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
@@ -14762,47 +14767,52 @@ function New-DATEdgeSession {
         throw "Microsoft Edge at $edge is not signed by Microsoft, so it was not started"
     }
 
-    # A free local port for the DevTools endpoint
-    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-    $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        # A free local port for the DevTools endpoint
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
 
-    $profileDir = Join-Path $env:TEMP ("DATEdge-" + [guid]::NewGuid().ToString('N'))
-    $edgeArgs = @(
-        "--remote-debugging-port=$port", "--user-data-dir=`"$profileDir`"",
-        '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-        '--window-position=-32000,-32000', '--window-size=1280,900', 'about:blank'
-    )
-    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
-    $session = [pscustomobject]@{
-        Process    = $proc
-        ProfileDir = $profileDir
-        Port       = $port
-        Socket     = $null
-        NextId     = 0
-        Receive    = $null
-        Stream     = New-Object System.IO.MemoryStream
-        Buffer     = New-Object byte[] 4194304
-    }
-    try {
-        $target = $null
-        $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
-        while (-not $target -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 500
-            try {
-                # Parenthesised so that Windows PowerShell 5.1 enumerates the JSON array it returns as one object
-                $target = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/json" -UseBasicParsing -TimeoutSec 5) |
-                    Where-Object { $_.type -eq 'page' } | Select-Object -First 1
-            } catch { $target = $null }
+        $profileDir = Join-Path $env:TEMP ("DATEdge-" + [guid]::NewGuid().ToString('N'))
+        $edgeArgs = @(
+            "--remote-debugging-port=$port", "--user-data-dir=`"$profileDir`"",
+            '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+            '--window-position=-32000,-32000', '--window-size=1280,900', 'about:blank'
+        )
+        $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
+        $session = [pscustomobject]@{
+            Process    = $proc
+            ProfileDir = $profileDir
+            Port       = $port
+            Socket     = $null
+            NextId     = 0
+            Receive    = $null
+            Stream     = New-Object System.IO.MemoryStream
+            Buffer     = New-Object byte[] 4194304
         }
-        if (-not $target) { throw "Edge did not open its DevTools endpoint within $StartTimeoutSec seconds" }
-        $ws = New-Object System.Net.WebSockets.ClientWebSocket
-        $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
-        $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
-        $session.Socket = $ws
-        return $session
-    } catch {
-        Close-DATEdgeSession -Session $session
-        throw
+        try {
+            $target = $null
+            $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
+            while (-not $target -and (Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 500
+                try {
+                    # Parenthesised so that Windows PowerShell 5.1 enumerates the JSON array it returns as one object
+                    $target = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/json" -UseBasicParsing -TimeoutSec 5) |
+                        Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+                } catch { $target = $null }
+            }
+            if (-not $target) { throw "Edge did not open its DevTools endpoint within $StartTimeoutSec seconds" }
+            $ws = New-Object System.Net.WebSockets.ClientWebSocket
+            $ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+            $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+            $session.Socket = $ws
+            return $session
+        } catch {
+            $reason = $_.Exception.Message
+            Close-DATEdgeSession -Session $session
+            if ($attempt -ge $MaxAttempts) { throw }
+            Write-DATLogEntry -Value "[Dell Support] Edge start $attempt of $MaxAttempts failed: $reason. Starting it again in $RetryDelaySec seconds with a new port and profile" -Severity 2
+            Start-Sleep -Seconds $RetryDelaySec
+        }
     }
 }
 

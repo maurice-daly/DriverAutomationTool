@@ -74,6 +74,10 @@ page'.* There is no fallback to DCU alone, since a package that silently lacks d
 option is there to prevent. With package type *All*, the model's BIOS package also stops, as for any
 driver failure in the tool.
 
+An Edge that does not start within 30 seconds is first tried once more: the tool stops the Edge it
+started (only the processes with its own temporary profile), waits 5 seconds and starts a new one with
+a new port and profile. The log says why. Only when the second start fails too does the model fail.
+
 ## Understanding the report
 
 Every build writes a CSV, named in the build log, with one row per driver:
@@ -553,7 +557,8 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
 in `Tests/DellDownloadChecks.Tests.ps1`, the curl resume in `Tests/CurlResume.Tests.ps1` and the
-kept files in `Tests/KeptDownloads.Tests.ps1`. All four pass in Windows PowerShell 5.1. The first
+kept files in `Tests/KeptDownloads.Tests.ps1`. All four pass in Windows PowerShell 5.1. The second
+start of Edge is tested in `Tests/EdgeStartRetry.Tests.ps1`, run in PowerShell 7 so far. The first
 three also pass in PowerShell 7 on Linux; the curl test needs Windows, as it replaces curl with a
 `.cmd` file. No package has been checked against [real hardware](#known-limitations).
 
@@ -1004,3 +1009,4 @@ The change is kept small and in separate blocks, so that upstream changes merge 
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
 | `Tests/KeptDownloads.Tests.ps1` | New: a file an earlier build left is kept when its size matches, and downloaded again when it does not. Offline |
+| `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |
