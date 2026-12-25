@@ -14520,16 +14520,24 @@ function Invoke-DATDellLatestComponent {
     $dupFile = Join-Path $dupDir $dup.FileName
 
     # Integrity: verify the catalog hash when available; DUPs are Authenticode-signed as a fallback.
+    $hashVerified = $false
     if ($dup.Hash -and $dup.HashAlgorithm) {
         $actual = Get-DATVerificationHash -FilePath $dupFile -Algorithm $dup.HashAlgorithm
         if ($actual -and ($actual -ieq $dup.Hash)) {
             Write-DATLogEntry -Value "[Dell] Hash verified ($($dup.HashAlgorithm)): $($dup.FileName)" -Severity 1
+            $hashVerified = $true
         } elseif ($actual) {
             Write-DATLogEntry -Value "[Dell] Hash mismatch ($($dup.HashAlgorithm)) for $($dup.FileName) -- expected $($dup.Hash), got $actual. Skipping component." -Severity 3
             Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason "Hash mismatch ($($dup.HashAlgorithm)) -- file integrity check failed"
             Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
             return
         }
+    }
+    if (-not $hashVerified -and -not (Test-DATFileSignature -FilePath $dupFile -AllowedPublishers $script:DATDellFlashPublishers -Context "Dell DUP $($dup.FileName)")) {
+        # No hash to check against (none published, or none computed): the DUP is run to extract it, so it must be signed by Dell
+        Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver "$($dup.Name)" -Reason 'No published hash, and the file is not signed by Dell'
+        Remove-Item $dupFile -Force -ErrorAction SilentlyContinue
+        return
     }
 
     # Extract the driver DUP to raw INF payloads (Dell DUP switches: /s /e=<folder>, /l=<log>).
