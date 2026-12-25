@@ -882,7 +882,7 @@ its first report now leave out Realtek 31M22 and MediaTek JVK5J, and its hardwar
 
 ### Dry run of the pack rules, 23 models
 
-In the morning of 24 December, before the first per-ID rules (commit 64d56ca), four candidate rules were run against the night's reports of 23
+In the morning of 24 December, before the first per-ID rules (commit ea84538), four candidate rules were run against the night's reports of 23
 models (the main and hardware ID CSV of each, and the `ComponentIDs` of every INF on disk). The
 question was which rule gives every device of the model its newest driver without bringing in old
 pack drivers or naming exceptions per hardware ID.
@@ -914,11 +914,11 @@ The code gives the same pack drivers as the dry run on all 23 models, which was 
 
 ### Reports with the rule per hardware ID, 24–25 December
 
-The night after the rule (768ea16) was written, DAT01 wrote the reports again (`-Rapport`, Download Only). Every
+The night after the rule (921c517) was written, DAT01 wrote the reports again (`-Rapport`, Download Only). Every
 run has exit code 0, every date is `yyyy-MM-dd`, no device of the model (its own `SUBSYS`) is without a driver, and
 no own device gets an older driver than the driver pack's, except one extension INF on the XPS 14 9440 (below).
 
-**The 23 models of the dry run.** 14 have a report with 768ea16: Latitude 3540, 7330, 7340, 7350, 7430, 7450 and
+**The 23 models of the dry run.** 14 have a report with 921c517: Latitude 3540, 7330, 7340, 7350, 7430, 7450 and
 5440, 5450, Precision 7560, 7670 and 7680, OptiPlex 7000 and Micro 7020, and Pro 14 Plus PB14255. On all 14 the
 drivers taken from the driver pack are exactly the dry run's, and the only release that goes is the Intel I225
 G9GT7 on the OptiPlex 7000 (PV0P0 has its IDs in a newer `e2f.inf`). Intel PMT FW278, which the dry run put out on
