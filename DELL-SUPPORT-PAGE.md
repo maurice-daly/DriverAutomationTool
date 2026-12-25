@@ -249,11 +249,11 @@ newer INF of the same name) are listed with `Included` `No` in the hardware ID r
   support page nor DCU is not found.
 - Only the SystemID that DCU matches is compared with the support page. A model with several
   SystemIDs (the Latitude 5440 has 0C00, 0C01 and 0D0B) can differ in DCU between them.
-- Extension INF files do not compete in the rule per hardware ID. A device of the model can therefore get
-  an older extension INF than the driver pack's: on the XPS 14 9440 the package has Cirrus
-  `CsGMMuteExt.inf` 1.0.0.22 from DCU's KYG9X for `SNDW\…&SUBSYS_0C6B1028`, and the pack's 09R04 with
-  1.0.8.0 is not added, because DCU's Cirrus release counts as the same driver. This is a finding, not
-  a decision yet.
+- An extension INF of the driver pack comes in only when it is newer as Windows ranks it, the date
+  before the version. On the XPS 14 9440 the pack's 09R04 has Cirrus `CsGMMuteExt.inf` 1.0.8.0 dated
+  16 January 2024, and the package's KYG9X has 1.0.0.22 dated 11 May 2026 for the same
+  `SNDW\…&SUBSYS_0C6B1028` IDs: the higher number is the older driver, so 09R04 is not added, and
+  Windows would choose 1.0.0.22 if both were in the package.
 - Nothing checks the package against real hardware yet. That check would list, for a reference
   machine, every hardware ID that no INF in the package covers.
 
@@ -518,8 +518,9 @@ device is left without a driver. Three steps make sure of that, after extraction
      the extension INF of the same file name in an older version. The whole pack release comes in
      (`From the driver pack - newer extension INF`, when nothing else needs it) and takes no
      release out, so Windows can pick the driver from one release and the extension from the other.
-     On the XPS 14 9440 the pack's 09R04 has Cirrus `CsGMMuteExt.inf` 1.0.8.0, the package's KYG9X
-     has 1.0.0.22.
+     Newer is the date first, then the version, as for every INF: on the XPS 14 9440 the pack's
+     09R04 has Cirrus `CsGMMuteExt.inf` 1.0.8.0 from 2024-01-16 and the package's KYG9X has 1.0.0.22
+     from 2026-05-11, so nothing comes in there (the report of 25 December 2026).
 
    This can bring in a driver that the model does not need, as the driver pack is a list for many
    models and the report cannot know which devices a machine has (Lakefield IDs in the chipset
@@ -609,6 +610,24 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Report, OptiPlex 7080](#report-optiplex-7080) | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
 | [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
 | [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | No device of a model left without a driver; on four models one graphics device gets an older driver than the driver pack's |
+| [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
+
+### The toggle off against upstream
+
+On 25 December 2026 the lab machine ran upstream's `master` (aa79f7f, the base of this branch) and
+this branch with the toggle off, one after the other with the same settings (Download Only, Windows
+11 26H2, for Lenovo 25H2 as its catalog has no 26H2). Upstream ran in an empty temp folder and this
+branch after it in the same folder, so that what it does with an earlier build's files shows.
+
+| Build | Upstream | This branch, toggle off |
+|---|---|---|
+| Dell Latest, Latitude 7450 | 31 DUPs, 2,684 files, 6.8 min | The same DUPs but two: Intel Bluetooth YH9JW 23.160.0.9 (A49) instead of MRWGY 23.150.0.3 (A48), and the Snapdragon X12 firmware 5873G 6.1.5.43 (5825e) instead of X7KP1 1.0.22.31 (5826e), both by [the version fix](#intel-bluetooth-on-dell-pro-14-plus-version-against-date). Every DUP downloaded again; upstream's two DUPs were left in the folder, not removed. No report. 6.9 min |
+| Dell driver pack, Latitude 7450 | 7GMJT A11 (1.5 GB) | The same file; both tools keep a pack whose size matches (the tool's own cache check) |
+| Lenovo Latest, ThinkPad T14 Gen 5 21ML/21MM | 27 packages, 2,069 files | The same 27 packages and files, every one downloaded again |
+
+The two Snapdragon X12 DUPs are for different modems (5825e and 5826e) that DCU's name grouping
+puts in one driver, upstream as here, so one of them is always left out. Upstream keeps the one
+with the later date and the version fix the one with the higher number.
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
 in `Tests/DellDownloadChecks.Tests.ps1`, the web page in `Tests/DellHtmlReport.Tests.ps1`, the curl
