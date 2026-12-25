@@ -194,8 +194,10 @@ that fetches nothing, so it can be opened offline, mailed or put on a share:
 
 ![The web page for Latitude 7450](Content/Screenshots/DellSupportPageHtmlReport.png)
 
-The page for the Latitude 7450, made from the CSV files of the
-[example above](#example-latitude-7450) and filtered on the 23 rows where the sources differ.
+The page DAT01 wrote for the Latitude 7450 on 25 December 2026, with *Only rows where the sources
+differ* on: 23 of its 30 rows. The seven rows it hides have the same release in every source, and their
+driver pack cell is yellow, *replaced by &lt;id&gt; (same release ID)*, with the INF versions of the pack
+and the package.
 
 ### The hardware ID report
 
