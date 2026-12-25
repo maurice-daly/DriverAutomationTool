@@ -527,6 +527,10 @@ try {
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $r09 -Components $kyg -StagingDirectory (Join-Path $cvDir 'E2') -SystemIds @('0CC1')).Added).Count -eq 0) 'not for another model''s device'
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @(& $cs '09R04' '1.0.0.20' '2023-06-01' '1.0.8.0' '2025-06-01') -Components $kyg -StagingDirectory (Join-Path $cvDir 'E3') -SystemIds @('0C6B')).Added).Count -eq 0) 'not when the pack''s extension INF is older'
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @(& $cs '09R04' '1.0.8.0' '2025-06-01' '1.0.8.0' '2025-06-01' 'OtherExt.inf') -Components $kyg -StagingDirectory (Join-Path $cvDir 'E4') -SystemIds @('0C6B')).Added).Count -eq 0) 'not when the package has no extension INF of that name'
+    # The real dates on the XPS 14 9440 (report of 25 December 2026): 1.0.8.0 is from 2024-01-16 and 1.0.0.22 from
+    # 2026-05-11, so the higher number is the older driver, and 09R04 stays out (Tom 2026-12-25: yes, as Windows ranks it)
+    $kygReal = @(& $cs 'KYG9X' '1.0.0.22' '2026-05-11' '1.0.9.0' '2026-05-11')
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @(& $cs '09R04' '1.0.8.0' '2024-01-16' '1.0.8.0' '2024-01-16') -Components $kygReal -StagingDirectory (Join-Path $cvDir 'E3b') -SystemIds @('0C6B')).Added).Count -eq 0) 'a higher version with an older date is not newer: the XPS 14 9440''s 09R04 stays out'
     $two = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @((& $cs 'OLDER' '1.0.5.0' '2025-01-01' '1.0.8.0' '2025-06-01'), $r09[0]) -Components $kyg -StagingDirectory (Join-Path $cvDir 'E5') -SystemIds @('0C6B')
     Assert-That (@($two.Added).Count -eq 1 -and $two.Added[0].Identifier -eq '09R04') 'two pack drivers with it: only the newer is taken'
     # The pack release has a newer driver for a general ID too: still nothing goes for the extension INF's sake
