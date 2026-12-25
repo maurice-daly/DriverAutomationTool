@@ -13826,6 +13826,64 @@ function Get-DcuGraphicsFamilyTokens {
         Sort-Object -Unique)
 }
 
+function ConvertTo-DATDellVersionInfo {
+    <#
+    .SYNOPSIS
+        Splits a Dell version text into the vendor's version numbers and Dell's revision:
+        '6.0.9954.2, A88' -> Numbers 6,0,9954,2 and Revision 88; 'A28' -> Revision 28 only.
+    #>
+    param ([string]$Text)
+    $numbers = @()
+    $revision = -1
+    if ("$Text" -match '(?:^|[\s,])A(\d{2,3})\b') { $revision = [int]$Matches[1] }
+    if ("$Text" -match '(\d+(?:\.\d+)+)') {
+        $numbers = @($Matches[1] -split '\.' | ForEach-Object { [decimal]$_ })
+    }
+    return [pscustomobject]@{ Numbers = $numbers; Revision = $revision }
+}
+
+function Compare-DATDellRelease {
+    <#
+    .SYNOPSIS
+        Which of two releases of one driver is newer.
+    .DESCRIPTION
+        The vendor's version number decides (2613.9.28.0) when both releases have one: it grows
+        with every release of a driver, while Dell's release date can be wrong, for example when
+        Dell publishes an old driver again. Each part is compared as a number, and a missing part
+        counts as 0 (Dell writes one release 1.0.41.0 and the next 1.0.50). The release date
+        decides when only one has a version number or they are the same, and Dell's revision
+        (A28) comes last, as Dell starts it over when it renames a driver.
+        Returns Result (1: A is newer, -1: B is newer, 0: they cannot be told apart), Basis
+        (Version, Date, Revision or None) and VersionDisagrees (the release dates point the other
+        way than the version numbers).
+    #>
+    param ($A, $B)
+    $va = ConvertTo-DATDellVersionInfo -Text "$($A.VendorVersion) $($A.Version)"
+    $vb = ConvertTo-DATDellVersionInfo -Text "$($B.VendorVersion) $($B.Version)"
+    $byVersion = 0
+    if ($va.Numbers.Count -gt 0 -and $vb.Numbers.Count -gt 0) {
+        # A missing part counts as 0: Dell writes one driver as 1.0.41.0 and the next as 1.0.50
+        $parts = [Math]::Max($va.Numbers.Count, $vb.Numbers.Count)
+        for ($i = 0; $i -lt $parts -and $byVersion -eq 0; $i++) {
+            $x = if ($i -lt $va.Numbers.Count) { $va.Numbers[$i] } else { 0 }
+            $y = if ($i -lt $vb.Numbers.Count) { $vb.Numbers[$i] } else { 0 }
+            $byVersion = [Math]::Sign($x - $y)
+        }
+    }
+    $byDate = 0
+    $da = if ($A.ReleaseSort -is [datetime]) { $A.ReleaseSort.Date } else { [datetime]::MinValue }
+    $db = if ($B.ReleaseSort -is [datetime]) { $B.ReleaseSort.Date } else { [datetime]::MinValue }
+    if ($da -ne [datetime]::MinValue -and $db -ne [datetime]::MinValue) { $byDate = [Math]::Sign(($da - $db).Ticks) }
+    if ($byVersion -ne 0) {
+        return [pscustomobject]@{ Result = $byVersion; Basis = 'Version'; VersionDisagrees = ($byDate -ne 0 -and $byDate -ne $byVersion) }
+    }
+    if ($byDate -ne 0) { return [pscustomobject]@{ Result = $byDate; Basis = 'Date'; VersionDisagrees = $false } }
+    if ($va.Revision -ge 0 -and $vb.Revision -ge 0 -and $va.Revision -ne $vb.Revision) {
+        return [pscustomobject]@{ Result = [Math]::Sign($va.Revision - $vb.Revision); Basis = 'Revision'; VersionDisagrees = $false }
+    }
+    return [pscustomobject]@{ Result = 0; Basis = 'None'; VersionDisagrees = $false }
+}
+
 function Select-DATDellLatestComponent {
     <#
     .SYNOPSIS
@@ -13841,6 +13899,12 @@ function Select-DATDellLatestComponent {
         A family whose newest DUP is more than MaxFamilyAgeDays older than the group's newest is
         left out: that is usually an abandoned naming style, and keeping it would add an old,
         multi-gigabyte driver to the package.
+        The newest DUP of a driver is chosen by Compare-DATDellRelease: the vendor's version number
+        first, then the release date, between DUPs of the same name. DUPs of different names in one
+        group (two products) are chosen by the release date, as the numbers come from different makers.
+        Dell's dates are not always right: on the Dell Pro 14 Plus
+        the Intel Bluetooth driver 23.150.0.3 (A48) has a later date than 23.160.0.9 (A49), and
+        sorting by date kept the older driver.
         Returns Selected (the DUPs to download) and Notes (log lines naming what was split).
     #>
     [CmdletBinding()]
@@ -13851,11 +13915,28 @@ function Select-DATDellLatestComponent {
 
     $selected = [System.Collections.Generic.List[object]]::new()
     $notes = [System.Collections.Generic.List[string]]::new()
+    # The newest of a set of DUPs. The set comes sorted by date, so a tie keeps the latest date.
+    $newestOf = {
+        param([object[]]$Dups)
+        # The release date picks the product, as before, and the version number only the newest DUP of that
+        # product (the same name). Two products in one group have numbers from different makers: on the
+        # Latitude 7450 the modems DW5825e (6.1.5.43) and DW5826e (1.0.22.31) are one driver to DCU's names.
+        $name = "$($Dups[0].Name)".Trim()
+        $same = @($Dups | Where-Object { "$($_.Name)".Trim() -eq $name })
+        $best = $same[0]
+        foreach ($d in @($same | Select-Object -Skip 1)) {
+            if ((Compare-DATDellRelease -A $d -B $best).Result -gt 0) { $best = $d }
+        }
+        if ($best -ne $Dups[0]) {
+            $notes.Add("$($best.Category): $($best.Name) $($best.VendorVersion) $($best.Version) kept, as its version number is higher than that of $($Dups[0].Name) $($Dups[0].VendorVersion) $($Dups[0].Version), whose release date is later")
+        }
+        $best
+    }
     foreach ($group in @($Applicable | Where-Object { $null -ne $_ } | Group-Object -Property { "$($_.Category)|$($_.Signature)" })) {
         $ordered = @($group.Group | Sort-Object -Property ReleaseSort, Version -Descending)
         $signature = ($group.Name -split '\|', 2)[-1]
         if ($signature -notmatch '^(intel|amd|nvidia) graphics$' -or $ordered.Count -lt 2) {
-            $selected.Add($ordered[0])
+            $selected.Add((& $newestOf $ordered))
             continue
         }
 
@@ -13887,12 +13968,12 @@ function Select-DATDellLatestComponent {
 
         if ($families.Count -le 1) {
             # One family (or names without model numbers): the newest DUP, as before
-            $selected.Add($ordered[0])
+            $selected.Add((& $newestOf $ordered))
             continue
         }
 
         # Several families: the newest DUP of each, generic names counted as a family of their own
-        $candidates = @($families | ForEach-Object { @($_.Items | Sort-Object -Property ReleaseSort, Version -Descending)[0] })
+        $candidates = @($families | ForEach-Object { & $newestOf @($_.Items | Sort-Object -Property ReleaseSort, Version -Descending) })
         if ($generic.Count -gt 0) { $candidates += $generic[0] }
         $newest = $ordered[0].ReleaseSort
         $kept = @($candidates | Where-Object {
@@ -14841,6 +14922,7 @@ function Invoke-DATDellLatestDriverPackage {
             Name          = $nameText
             Signature     = Get-DcuNameSignature -Name $nameText
             Version       = Get-DcuAttr -Node $c -Names @('dellVersion', 'vendorVersion', 'version')
+            VendorVersion = Get-DcuAttr -Node $c -Names @('vendorVersion')
             ReleaseDate   = $releaseDateRaw
             ReleaseSort   = $releaseSort
             Criticality   = $critText
