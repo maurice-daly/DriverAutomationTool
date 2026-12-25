@@ -245,20 +245,24 @@ Three engines are supported for WIM creation:
 
 ### Dell: Latest Versions from Dell's Support Page
 
-The Dell catalogs that **Latest Drivers** builds use (Dell Command Update) lag the model's *Drivers & Downloads* page on dell.com, and some drivers are not in them at all — the Intel Chipset Device Software, for example. Turn on **Dell: latest versions from Dell's support page** under **Common Settings → Build & Packaging** to have every Dell Latest Drivers build take the newest version of each driver from the support page:
+For a Dell x64 build, choose **Latest Drivers** under **Common Settings → Build & Packaging**
+and enable **Dell: latest versions from Dell's support page**. This option requires Microsoft
+Edge and a signed-in Windows desktop, including for scheduled runs.
 
-- DCU selection runs as before; each driver then gets the newest release from either source, matched across Dell's renames by Dell's own list of older versions, with the vendor's version number deciding, part by part with a missing part as 0 (the release date when only one has a version number, or both the same)
-- Drivers that only the support page lists are added, and drivers that only DCU has are kept
-- Every file is checked against the support page's SHA256
-- No driver in the model's driver pack is lost: it is only replaced by a newer release, and a driver pack driver for hardware the package lacks is added from the pack
-- A CSV report per build, under `Logs\DellDriverSources`, shows what DCU had, what the support page has, what the model's driver pack in `DriverPackCatalog` has, and what went into the package
+DAT compares Dell Command Update (DCU) with the model's *Drivers & Downloads* page.
+It can add drivers missing from DCU and keep releases available only in DCU. When Dell's
+driver pack is available, DAT also checks hardware IDs and adds files to fill coverage gaps.
 
 <p align="center">
   <img src="Content/Screenshots/DellSupportPageToggle.png" alt="Dell support page toggle" width="700" />
   <br /><em>The toggle is available when Driver Package Build Type is Latest Drivers</em>
 </p>
 
-The toggle needs a signed-in Windows session with Microsoft Edge (Dell's site refuses scripted clients, so the list is read through an off-screen Edge window) and x64 builds. See [DELL-SUPPORT-PAGE.md](DELL-SUPPORT-PAGE.md) for how it works, the report columns and the test results.
+Start with **Download Only** to inspect the results. Look under `Logs\DellDriverSources`
+for the HTML report and driver CSV. Extraction adds the hardware ID CSV.
+If the support page fails, DAT stops that model and continues with the next.
+
+[Quick start and example reports](DELL-SUPPORT-PAGE.md) · [Flowchart](DELL-SUPPORT-PAGE.md#how-it-works) · [Report columns](Content/Dell/Reports.md#driver-csv) · [Download verification](Content/Dell/Technical.md#selection-rules) · [Troubleshooting](DELL-SUPPORT-PAGE.md#troubleshooting)
 
 ## Custom Driver Pack
 
