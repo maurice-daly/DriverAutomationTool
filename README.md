@@ -243,6 +243,27 @@ Three engines are supported for WIM creation:
 | Config Export/Import | Backup and restore all settings via .reg file |
 | Telemetry | Opt-in anonymous telemetry — only package counts and model data, no PII |
 
+### Dell: Latest Versions from Dell's Support Page
+
+For a Dell x64 build, choose **Latest Drivers** under **Common Settings → Build & Packaging**
+and enable **Dell: latest versions from Dell's support page**. This option requires Microsoft
+Edge and a signed-in Windows desktop, including for scheduled runs.
+
+DAT compares Dell Command Update (DCU) with the model's *Drivers & Downloads* page.
+It can add drivers missing from DCU and keep releases available only in DCU. When Dell's
+driver pack is available, DAT also checks hardware IDs and adds files to fill coverage gaps.
+
+<p align="center">
+  <img src="Content/Screenshots/DellSupportPageToggle.png" alt="Dell support page toggle" width="700" />
+  <br /><em>The toggle is available when Driver Package Build Type is Latest Drivers</em>
+</p>
+
+Start with **Download Only** to inspect the results. Look under `Logs\DellDriverSources`
+for the HTML report and driver CSV. Extraction adds the hardware ID CSV.
+If the support page fails, DAT stops that model and continues with the next.
+
+[Quick start and example reports](DELL-SUPPORT-PAGE.md) · [Flowchart](DELL-SUPPORT-PAGE.md#how-it-works) · [Report columns](Content/Dell/Reports.md#driver-csv) · [Download verification](Content/Dell/Technical.md#selection-rules) · [Troubleshooting](DELL-SUPPORT-PAGE.md#troubleshooting)
+
 ## Custom Driver Pack
 
 Create custom driver packages from the drivers installed on the current system (via PNPUtil) or from a local folder of INF files — ideal for devices not covered by OEM catalogs.

@@ -25472,6 +25472,30 @@ if ($null -ne $cmb_LatestDriverCadence) {
     })
 }
 
+# Dell Latest Drivers source (DellLatestDriverSource): on = Dell's support page decides the driver
+# versions, off = the DCU catalog alone. Kept in its own block, with its own handler on the build type
+# combo, so that it merges without touching the existing handlers.
+$chk_DellSupportPageSource = $Window.FindName('chk_DellSupportPageSource')
+$grid_DellSupportPageSource = $Window.FindName('grid_DellSupportPageSource')
+if ($null -ne $chk_DellSupportPageSource) {
+    function Update-DATDellSupportPageSourceState {
+        # Only Latest Drivers builds read the support page
+        $sel = $cmb_HPDriverPackSource.SelectedItem
+        $isLatest = ($null -ne $sel -and [string]$sel.Tag -eq 'SoftPaqs')
+        $chk_DellSupportPageSource.IsEnabled = $isLatest
+        if ($null -ne $grid_DellSupportPageSource) { $grid_DellSupportPageSource.Opacity = $(if ($isLatest) { 1.0 } else { 0.4 }) }
+    }
+    $savedDellSource = (Get-ItemProperty -Path $global:RegPath -Name 'DellLatestDriverSource' -ErrorAction SilentlyContinue).DellLatestDriverSource
+    $chk_DellSupportPageSource.IsChecked = ("$savedDellSource" -eq 'SupportPage')
+    $chk_DellSupportPageSource.Add_Click({
+        $val = if ($chk_DellSupportPageSource.IsChecked) { 'SupportPage' } else { 'DCU' }
+        Set-DATRegistryValue -Name 'DellLatestDriverSource' -Value $val -Type String
+        Write-DATActivityLog "Dell Latest Drivers source set to $(if ($val -eq 'SupportPage') { "Dell's support page" } else { 'the DCU catalog' })" -Level Info
+    })
+    $cmb_HPDriverPackSource.Add_SelectionChanged({ Update-DATDellSupportPageSourceState })
+    Update-DATDellSupportPageSourceState
+}
+
 $cmb_IntuneChunkSize.Add_SelectionChanged({
     $selected = $cmb_IntuneChunkSize.SelectedItem
     if ($selected) {
