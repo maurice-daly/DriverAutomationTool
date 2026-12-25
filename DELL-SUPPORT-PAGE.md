@@ -454,8 +454,10 @@ Otherwise, the newer of two releases of the same driver is decided like this:
 **DCU's own selection uses the same rule**, with the toggle on or off. The tool keeps the newest DUP
 of each driver in the DCU catalog, and used to take the latest release date. The log names every
 driver where the version number chose against the date
-([example](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)). Two different drivers that
-DCU's grouping puts together (Dell Wireless 5826e and 5934e) still give one, as before.
+([example](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)). The version number decides
+only between DUPs of the same name, the same product. Two different products that DCU's grouping
+puts together (the modems Dell Wireless 5825e and 5826e on the Latitude 7450, or 5826e and 5934e)
+still give one, chosen by the release date as before, as their numbers come from different makers.
 
 A driver only on the support page is added, and a driver only in DCU is kept, so nothing the catalog
 has is lost. When the support page lists an older release next to a newer one (Intel Rapid Storage
@@ -565,8 +567,11 @@ all.
 
 Intel Bluetooth `23.160.0.9` (A49) is newer than `23.150.0.3` (A48), but `23.150.0.3` has the later
 release date. Selection by date therefore kept the older driver from DCU on the Dell Pro 14 Plus.
-The version number now decides. The Latitude 5430 had the same fault with Realtek audio:
-`6.0.9329.1` was kept instead of `6.0.9376.1`.
+The version number now decides between DUPs of the same name. The Latitude 5430 had the same fault
+with Realtek audio: `6.0.9329.1` was kept instead of `6.0.9376.1`. Between two products in one group
+the date still decides: on the Latitude 7450 the version number first chose the 5825e firmware
+5873G `6.1.5.43` over the 5826e firmware X7KP1 `1.0.22.31` with its later date, two modems whose
+numbers come from different makers (25 December 2026, changed the same day).
 
 ### Downloads
 
@@ -621,13 +626,13 @@ branch after it in the same folder, so that what it does with an earlier build's
 
 | Build | Upstream | This branch, toggle off |
 |---|---|---|
-| Dell Latest, Latitude 7450 | 31 DUPs, 2,684 files, 6.8 min | The same DUPs but two: Intel Bluetooth YH9JW 23.160.0.9 (A49) instead of MRWGY 23.150.0.3 (A48), and the Snapdragon X12 firmware 5873G 6.1.5.43 (5825e) instead of X7KP1 1.0.22.31 (5826e), both by [the version fix](#intel-bluetooth-on-dell-pro-14-plus-version-against-date). Every DUP downloaded again; upstream's two DUPs were left in the folder, not removed. No report. 6.9 min |
+| Dell Latest, Latitude 7450 | 31 DUPs, 2,684 files, 6.8 min | The same DUPs but two: Intel Bluetooth YH9JW 23.160.0.9 (A49) instead of MRWGY 23.150.0.3 (A48), and the Snapdragon X12 firmware 5873G 6.1.5.43 (5825e) instead of X7KP1 1.0.22.31 (5826e), both by [the version fix](#intel-bluetooth-on-dell-pro-14-plus-version-against-date). Since that fix compares numbers only within one product, the modem is chosen by date, as upstream (a test, not run again on the machine). Every DUP downloaded again; upstream's two DUPs were left in the folder, not removed. No report. 6.9 min |
 | Dell driver pack, Latitude 7450 | 7GMJT A11 (1.5 GB) | The same file; both tools keep a pack whose size matches (the tool's own cache check) |
 | Lenovo Latest, ThinkPad T14 Gen 5 21ML/21MM | 27 packages, 2,069 files | The same 27 packages and files, every one downloaded again |
 
 The two Snapdragon X12 DUPs are for different modems (5825e and 5826e) that DCU's name grouping
-puts in one driver, upstream as here, so one of them is always left out. Upstream keeps the one
-with the later date and the version fix the one with the higher number.
+puts in one driver, upstream as here, so one of them is always left out. Both now keep the one
+with the later date.
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
 in `Tests/DellDownloadChecks.Tests.ps1`, the web page in `Tests/DellHtmlReport.Tests.ps1`, the curl
