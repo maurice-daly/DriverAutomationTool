@@ -10472,6 +10472,10 @@ function Start-DATModelProcessing {
         $buildOutcome = if ($_.Exception -is [System.Management.Automation.PipelineStoppedException]) { 'Aborted' } else { 'Failed' }
         throw
     } finally {
+        # Every extraction of the run has finished here, so the empty work root goes now rather
+        # than being left next to the tool's own ProgramData folder (see Remove-DATEmptyExtractWorkRoot).
+        try { Remove-DATEmptyExtractWorkRoot } catch { }
+
         # The log is the one surface every run has, so the table is written there first and in
         # full, and the rows are saved for the summary modal (#957). Ahead of the Teams send, so a
         # webhook that hangs or throws cannot cost the operator the summary of a finished build.
@@ -14097,6 +14101,41 @@ function Get-DATExtractWorkRoot {
     } catch {
         Write-DATLogEntry -Value "[Latest Drivers] Not using '$root' for extraction ($($_.Exception.Message)) -- falling back to '$legacy'" -Severity 2
         return $legacy
+    }
+}
+
+function Remove-DATEmptyExtractWorkRoot {
+    <#
+    .SYNOPSIS
+        Removes the extraction work root left empty at the end of a build.
+    .DESCRIPTION
+        Get-DATExtractWorkRoot creates %ProgramData%\DriverAutomationTool\x, and every extraction
+        removes its own folder under it, so after a build it is normally empty. Left in place it
+        sits next to the tool's own %ProgramData%\Driver Automation Tool, and an operator looking
+        for the logs finds two folders.
+
+        Only empty folders are removed: x, then DriverAutomationTool if nothing else is in it.
+        The delete is not recursive, so a folder that is not empty -- one an extraction is
+        working in -- fails to delete and is left alone. Nothing here stops the build; a failure
+        is logged. The next extraction creates and restricts x again, as before.
+    #>
+    [CmdletBinding()]
+    param (
+        [string]$ProgramDataPath = $env:ProgramData
+    )
+
+    if ([string]::IsNullOrEmpty($ProgramDataPath)) { return }
+    $parent = Join-Path $ProgramDataPath 'DriverAutomationTool'
+    foreach ($folder in @((Join-Path $parent 'x'), $parent)) {
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
+        if (@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue).Count -gt 0) { return }
+        try {
+            [System.IO.Directory]::Delete($folder, $false)
+            Write-DATLogEntry -Value "[Latest Drivers] Removed the empty extraction folder '$folder'" -Severity 1
+        } catch {
+            Write-DATLogEntry -Value "[Latest Drivers] Could not remove the empty extraction folder '$folder': $($_.Exception.Message)" -Severity 2
+            return
+        }
     }
 }
 
