@@ -912,6 +912,33 @@ that Windows would never pick. Tom accepted the extra drivers it brings in. On t
 The code gives the same pack drivers as the dry run on all 23 models, which was checked by running
 `Add-DATDellDriverPackCoverage` on the CSV files.
 
+### Reports with the rule per hardware ID, 24–25 December
+
+The night after the rule (768ea16) was written, DAT01 wrote the reports again (`-Rapport`, Download Only). Every
+run has exit code 0, every date is `yyyy-MM-dd`, no device of the model (its own `SUBSYS`) is without a driver, and
+no own device gets an older driver than the driver pack's, except one extension INF on the XPS 14 9440 (below).
+
+**The 23 models of the dry run.** 14 have a report with 768ea16: Latitude 3540, 7330, 7340, 7350, 7430, 7450 and
+5440, 5450, Precision 7560, 7670 and 7680, OptiPlex 7000 and Micro 7020, and Pro 14 Plus PB14255. On all 14 the
+drivers taken from the driver pack are exactly the dry run's, and the only release that goes is the Intel I225
+G9GT7 on the OptiPlex 7000 (PV0P0 has its IDs in a newer `e2f.inf`). Intel PMT FW278, which the dry run put out on
+the Latitude 5450, 7350 and 7450, stays, as only an extension INF beat it. The other nine (Latitude 5430 and 5550,
+Pro Max 16 Plus MB16250, Pro Micro Plus QBM1250, OptiPlex 7080, Pro 16 Plus PB16250, Precision 5690, Pro Max 16
+MC16250, Pro 14 Plus PB14250) were checked only by running the code on their CSV files, which gives the dry run's
+drivers. Twice Edge did not open the support page within 30 seconds (Latitude 7350 at 22:47 and 5550 at 04:47, right
+after another run), and the report stopped with code 1; 7350 went through on the next try.
+
+**Six models the rule was not built on:**
+
+| Model | SystemID | Code | Drivers packaged | From the driver pack | Findings |
+|---|---|---|---|---|---|
+| Pro Tower QCT1255 (AMD, NVIDIA, desktop, 2025) | 0D56, 0E6B | 0 | 11 | – | None |
+| OptiPlex 5090 (2021) | 0A54, 0A55 | 0 | 23 | DTPC3, RVRV0, TD5RJ, V7D59, VTN7J, and RWM04 for the Watchdog DUP | None. Extra drivers of the kinds the rule accepts: Intel graphics children (`VIDEO\INTC_CTA`), AMD `ROOT\AMDLOG`, an older Wi-Fi (`Netwtw04.INF`), chipset, Realtek card reader |
+| XPS 14 9440 (NVIDIA) | 0C6B | 0 | 28 | P6T89 (Intel graphics 8991 for `DEV_7D60` with the model's SUBSYS, which 4NMCR 9150 lacks) | One own device gets an older extension INF: Cirrus `CsGMMuteExt.inf` 1.0.0.22 (KYG9X) against the pack's 1.0.8.0 (09R04), `SNDW\…&SUBSYS_0C6B1028`. Extension INFs do not compete in the rule. Four Intel graphics releases are packaged; Windows picks 9150 |
+| Pro 13 Premium PA13250 (2025) | 0CE3 | 0 | 24 | – | None |
+| Pro 16 Plus PB16255 (AMD) | 0D4D, 0D4E, 0D4F, 0D65 | 0 | 17 | 4GJF8 (AMD NPU, Dell's `SUBSYS_0X0E65…`, as on the PB14255) | None |
+| Precision 3591 (NVIDIA RTX Ada) | 0CBB | 0 | 33 | W8X2C (Intel graphics for `DEV_7D60` with the model's SUBSYS, newer than the package's) | None |
+
 ## Changes for merging
 
 The change is kept small and in separate blocks, so that upstream changes merge easily:
