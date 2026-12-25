@@ -15115,6 +15115,55 @@ function Select-DATDellSupportProduct {
     return [pscustomobject]@{ ProductCode = $best.Candidate.Code; ProductName = $best.Candidate.Name; Drivers = @($best.Candidate.Drivers); Notes = $notes }
 }
 
+function Expand-DATDellDriverPack {
+    <#
+    .SYNOPSIS
+        Downloads a driver pack from Dell's DriverPackCatalog, checks it and extracts it to a folder.
+    .DESCRIPTION
+        The part of Get-DATDellDriverPackContent that fetches and runs a file. The pack must match
+        the catalog's MD5, and an .exe pack must also be signed by Dell before it is run. Throws when
+        the pack cannot be downloaded, checked or extracted.
+    #>
+    [CmdletBinding()]
+    param (
+        # Identifier, Version, Date, Path and MD5, as the catalog gives them
+        [Parameter(Mandatory)][object]$Pack,
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$PackDirectory,
+        [Parameter(Mandatory)][string]$Destination
+    )
+    # The pack file stays in PackDirectory until a newer pack replaces it, so a
+    # rebuild with "Clean temporary storage on exit" turned off downloads it only once
+    # (Invoke-DATContentDownload skips a file whose size matches). The MD5 is checked every time.
+    New-Item -Path $PackDirectory -ItemType Directory -Force | Out-Null
+    $packFile = Join-Path $PackDirectory ([IO.Path]::GetFileName($Pack.Path))
+    Get-ChildItem -LiteralPath $PackDirectory -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $packFile } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    Write-DATLogEntry -Value "[Dell Support] Driver pack for the report: $($Pack.Identifier) $($Pack.Version) ($($Pack.Date.ToString('yyyy-MM-dd'))), $Url" -Severity 1
+    Invoke-DATContentDownload -DownloadURL $Url -DownloadDestination $PackDirectory
+    if (-not (Test-Path -LiteralPath $packFile)) { throw "the driver pack could not be downloaded from $Url" }
+    if ($Pack.MD5) {
+        $md5 = (Get-FileHash -LiteralPath $packFile -Algorithm MD5).Hash
+        if ($md5 -ne $Pack.MD5.ToUpperInvariant()) {
+            Remove-Item -LiteralPath $packFile -Force -ErrorAction SilentlyContinue
+            throw "the driver pack's MD5 $md5 does not match the catalog's $($Pack.MD5)"
+        }
+    } elseif ($packFile -like '*.cab') {
+        throw "the catalog gives no MD5 for the driver pack $($Pack.Identifier), so it cannot be checked"
+    }
+    New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+    if ($packFile -like '*.cab') {
+        $null = & "$env:SystemRoot\System32\expand.exe" "$packFile" -F:* "$Destination" 2>&1
+    } else {
+        # The pack extracts itself, so it is run: only when Dell signed it (as for Flash64W)
+        if (-not (Test-DATFileSignature -FilePath $packFile -AllowedPublishers $script:DATDellFlashPublishers -Context 'Dell driver pack')) {
+            throw "the driver pack $($Pack.Identifier) is not signed by Dell, so it was not run"
+        }
+        $p = Start-Process -FilePath $packFile -ArgumentList "/s /e=`"$Destination`"" -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -ne 0) { throw "the driver pack did not extract (exit code $($p.ExitCode))" }
+    }
+}
+
 function Get-DATDellDriverPackContent {
     <#
     .SYNOPSIS
@@ -15190,38 +15239,8 @@ function Get-DATDellDriverPackContent {
         }
         $baseUrl = ($catalogUrl -replace '/catalog/.*$', '')
         $packUrl = "$baseUrl/$($pack.Path.TrimStart('/'))"
-        # The pack file stays in WorkDirectory\DriverPack until a newer pack replaces it, so a
-        # rebuild with "Clean temporary storage on exit" turned off downloads it only once
-        # (Invoke-DATContentDownload skips a file whose size matches). The MD5 is checked every time.
-        $packDir = Join-Path $WorkDirectory 'DriverPack'
-        New-Item -Path $packDir -ItemType Directory -Force | Out-Null
-        $packFile = Join-Path $packDir ([IO.Path]::GetFileName($pack.Path))
-        Get-ChildItem -LiteralPath $packDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $packFile } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
-        Write-DATLogEntry -Value "[Dell Support] Driver pack for the report: $($pack.Identifier) $($pack.Version) ($($pack.Date.ToString('yyyy-MM-dd'))), $packUrl" -Severity 1
-        Invoke-DATContentDownload -DownloadURL $packUrl -DownloadDestination $packDir
-        if (-not (Test-Path -LiteralPath $packFile)) { throw "the driver pack could not be downloaded from $packUrl" }
-        if ($pack.MD5) {
-            $md5 = (Get-FileHash -LiteralPath $packFile -Algorithm MD5).Hash
-            if ($md5 -ne $pack.MD5.ToUpperInvariant()) {
-                Remove-Item -LiteralPath $packFile -Force -ErrorAction SilentlyContinue
-                throw "the driver pack's MD5 $md5 does not match the catalog's $($pack.MD5)"
-            }
-        } elseif ($packFile -like '*.cab') {
-            throw "the catalog gives no MD5 for the driver pack $($pack.Identifier), so it cannot be checked"
-        }
         $extractDir = Join-Path $work 'Extracted'
-        New-Item -Path $extractDir -ItemType Directory -Force | Out-Null
-        if ($packFile -like '*.cab') {
-            $null = & "$env:SystemRoot\System32\expand.exe" "$packFile" -F:* "$extractDir" 2>&1
-        } else {
-            # The pack extracts itself, so it is run: only when Dell signed it (as for Flash64W)
-            if (-not (Test-DATFileSignature -FilePath $packFile -AllowedPublishers $script:DATDellFlashPublishers -Context 'Dell driver pack')) {
-                throw "the driver pack $($pack.Identifier) is not signed by Dell, so it was not run"
-            }
-            $p = Start-Process -FilePath $packFile -ArgumentList "/s /e=`"$extractDir`"" -Wait -PassThru -WindowStyle Hidden
-            if ($p.ExitCode -ne 0) { throw "the driver pack did not extract (exit code $($p.ExitCode))" }
-        }
+        Expand-DATDellDriverPack -Pack $pack -Url $packUrl -PackDirectory (Join-Path $WorkDirectory 'DriverPack') -Destination $extractDir
         $drivers = foreach ($dir in @(Get-ChildItem -Path $extractDir -Recurse -Directory | Where-Object { $_.Name -match '^[0-9A-Z]{5}_A\d{2}' })) {
             $id = $dir.Name.Substring(0, 5)
             $best = $null
