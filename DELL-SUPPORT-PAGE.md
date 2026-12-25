@@ -108,7 +108,7 @@ the toggle on took 21 to 31 minutes that way in the tests.
 | `Included_Importance` | Dell's rating of that release: the support page's, else DCU's |
 | `Included_Source` | Where that release comes from: `DCU`, `Support page`, `DCU and support page` for the same release, or `Driver pack` |
 | `Included_File` | Its file |
-| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `From the driver pack - the DUP holds no driver`, `From the driver pack - hardware the package lacks`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Covered by a newer release - left out`, `Not a Dell Update Package - left out`, `No driver files (an application) - left out`, or `Only in driver pack - not in package` |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `From the driver pack - the DUP holds no driver`, `From the driver pack - hardware the package lacks`, `From the driver pack - newer extension INF`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Covered by a newer release - left out`, `Not a Dell Update Package - left out`, `No driver files (an application) - left out`, or `Only in driver pack - not in package` |
 | `Match_Driver` | How two releases were found to be one driver: `Release ID` (Dell's ID of one release of a file, such as `G3KPN`: the same ID is the same file), `Dell's older versions` (Dell lists the one as an older version of the other), `File name` (the same name without ID and version), `INF files` (the same set of INF files), `INF files and hardware IDs` (the older's INF files and hardware IDs are all in the newer), `Hardware IDs in the driver pack` (the hardware IDs only the older has are not in the model's driver pack) or `Hardware ID` (a package component installs on the devices of a driver only in the driver pack) |
 | `Match_Newest` | What decided which of them is newest: `Same release` (the same release ID, nothing to compare), `Dell's older versions`, `Version` (the vendor's version number), `Date` (the release date, when a version number is missing or the same), `Revision` (Dell's `A08`, last) or `None` |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type`, `DCU_Importance` | What the DCU catalog had |
@@ -513,7 +513,13 @@ device is left without a driver. Three steps make sure of that, after extraction
      (`PCI\VEN_8086&DEV_7D60&SUBSYS_0C2C1028` is covered by `PCI\VEN_8086&DEV_7D60`), unless
      the package has an INF of the same file name that is as new or newer: a newer INF of the same
      name without the ID dropped it on purpose. On the QBM1250 the Intel Bluetooth T33YW has
-     `ibtpci.inf` 24.80.0.2 without `IBTPCI\PCIDEVICE`, which the pack's C9M9C 24.50.0.4 has.
+     `ibtpci.inf` 24.80.0.2 without `IBTPCI\PCIDEVICE`, which the pack's C9M9C 24.50.0.4 has;
+   - **a newer extension INF for a device of the model** (since 25 December 2026): the package has
+     the extension INF of the same file name in an older version. The whole pack release comes in
+     (`From the driver pack - newer extension INF`, when nothing else needs it) and takes no
+     release out, so Windows can pick the driver from one release and the extension from the other.
+     On the XPS 14 9440 the pack's 09R04 has Cirrus `CsGMMuteExt.inf` 1.0.8.0, the package's KYG9X
+     has 1.0.0.22.
 
    This can bring in a driver that the model does not need, as the driver pack is a list for many
    models and the report cannot know which devices a machine has (Lakefield IDs in the chipset
@@ -1000,7 +1006,8 @@ pack drivers or naming exceptions per hardware ID.
 
 Extension INFs first looked like a reason to add pack drivers (Intel PMT FW278 `intcpmt.inf`
 against DCD9F `PMTProvider_ext.inf`). They were false hits, and they are why extension INFs are left
-out of the comparison.
+out of the comparison with drivers. Since 25 December an extension INF is compared with the package's
+extension INF of the same file name only. Run on the CSV files of the same 23 models, that changes no package.
 
 The fourth dry run (24 December, evening) is the rule of [step 3 to 5](#the-driver-pack-no-driver-disappears):
 the newest driver for IDs with the model's own SUBSYS, a pack driver for hardware no release of the
@@ -1038,7 +1045,7 @@ after another run), and the report stopped with code 1; 7350 went through on the
 |---|---|---|---|---|---|
 | Pro Tower QCT1255 (AMD, NVIDIA, desktop, 2025) | 0D56, 0E6B | 0 | 11 | – | None |
 | OptiPlex 5090 (2021) | 0A54, 0A55 | 0 | 23 | DTPC3, RVRV0, TD5RJ, V7D59, VTN7J, and RWM04 for the Watchdog DUP | None. Extra drivers of the kinds the rule accepts: Intel graphics children (`VIDEO\INTC_CTA`), AMD `ROOT\AMDLOG`, an older Wi-Fi (`Netwtw04.INF`), chipset, Realtek card reader |
-| XPS 14 9440 (NVIDIA) | 0C6B | 0 | 28 | P6T89 (Intel graphics 8991 for `DEV_7D60` with the model's SUBSYS, which 4NMCR 9150 lacks) | One own device gets an older extension INF: Cirrus `CsGMMuteExt.inf` 1.0.0.22 (KYG9X) against the pack's 1.0.8.0 (09R04), `SNDW\…&SUBSYS_0C6B1028`. Extension INFs do not compete in the rule. Four Intel graphics releases are packaged; Windows picks 9150 |
+| XPS 14 9440 (NVIDIA) | 0C6B | 0 | 28 | P6T89 (Intel graphics 8991 for `DEV_7D60` with the model's SUBSYS, which 4NMCR 9150 lacks) | One own device gets an older extension INF: Cirrus `CsGMMuteExt.inf` 1.0.0.22 (KYG9X) against the pack's 1.0.8.0 (09R04), `SNDW\…&SUBSYS_0C6B1028`. Extension INFs did not compete in the rule then; the rule of 25 December brings 09R04 in (kept as a test, no new report yet). Four Intel graphics releases are packaged; Windows picks 9150 |
 | Pro 13 Premium PA13250 (2025) | 0CE3 | 0 | 24 | – | None |
 | Pro 16 Plus PB16255 (AMD) | 0D4D, 0D4E, 0D4F, 0D65 | 0 | 17 | 4GJF8 (AMD NPU, Dell's `SUBSYS_0X0E65…`, as on the PB14255) | None |
 | Precision 3591 (NVIDIA RTX Ada) | 0CBB | 0 | 33 | W8X2C (Intel graphics for `DEV_7D60` with the model's SUBSYS, newer than the package's) | None |

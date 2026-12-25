@@ -514,6 +514,26 @@ try {
     $xo = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '09/01/2026') -Components $gfxExt -StagingDirectory (Join-Path $cvDir 'S12b') -SystemIds @('0CC1')
     Assert-That (@($xo.Added).Count -eq 1 -and @($xo.Added[0].Uncovered) -contains 'PCI\VEN_8086&DEV_7D60&SUBSYS_0CC11028') 'an own ID the package has only in an extension INF has no driver: the pack driver is added'
     Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers (& $packGfx '32.0.101.8860' '09/01/2026') -Components $gfxExt -StagingDirectory (Join-Path $cvDir 'S12c') -SystemIds @('0D12')).Added).Count -eq 0) 'not for another model''s ID'
+    # XPS 14 9440: Cirrus CsGMMuteExt.inf is 1.0.0.22 in the package's KYG9X and 1.0.8.0 in the driver pack's 09R04 (#1746)
+    $csId = 'SNDW\VID_01FA&PID_4243&SUBSYS_0C6B1028'
+    $cs = { param($ident, $extVer, $extDate, $baseVer, $baseDate, $extName = 'CsGMMuteExt.inf') [pscustomobject]@{ Identifier = $ident; FileName = "$ident.EXE"; Dir = $btDir; Name = "Audio: $ident"; Category = 'Audio'; Version = $extVer; ReleaseDate = ''; Type = 'DRVR'; Release = [pscustomobject]@{ Version = $extVer; ReleaseDate = '' }
+            Infs = @([pscustomobject]@{ Inf = 'cs42l43.inf'; Version = $baseVer; Date = $baseDate; Class = 'MEDIA'; HardwareIds = @($csId, 'SNDW\VID_01FA&PID_4243') }, [pscustomobject]@{ Inf = $extName; Version = $extVer; Date = $extDate; Class = 'Extension'; HardwareIds = @($csId) }) } }
+    $kyg = @(& $cs 'KYG9X' '1.0.0.22' '2024-01-10' '1.0.9.0' '2026-01-10')
+    $r09 = @(& $cs '09R04' '1.0.8.0' '2025-06-01' '1.0.8.0' '2025-06-01')
+    $ce = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $r09 -Components $kyg -StagingDirectory (Join-Path $cvDir 'E1') -SystemIds @('0C6B')
+    Assert-That (@($ce.Added).Count -eq 1 -and @($ce.Added[0].NewerExtension) -contains $csId -and @($ce.Added[0].Uncovered).Count -eq 0) 'a newer version of the package''s extension INF for an own device brings in the pack driver (CsGMMuteExt.inf on XPS 14 9440)'
+    Assert-That (@($ce.Out).Count -eq 0) 'and the package''s release stays'
+    Assert-That ($ce.NewRows[0].Result -eq 'From the driver pack - newer extension INF' -and $ce.NewRows[0].Note -like '*CsGMMuteExt.inf 1.0.8.0, the package had 1.0.0.22*' -and $ce.NewRows[0].Note -notlike '*had no driver*') 'and the row says which extension INF'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $r09 -Components $kyg -StagingDirectory (Join-Path $cvDir 'E2') -SystemIds @('0CC1')).Added).Count -eq 0) 'not for another model''s device'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @(& $cs '09R04' '1.0.0.20' '2023-06-01' '1.0.8.0' '2025-06-01') -Components $kyg -StagingDirectory (Join-Path $cvDir 'E3') -SystemIds @('0C6B')).Added).Count -eq 0) 'not when the pack''s extension INF is older'
+    Assert-That (@((Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @(& $cs '09R04' '1.0.8.0' '2025-06-01' '1.0.8.0' '2025-06-01' 'OtherExt.inf') -Components $kyg -StagingDirectory (Join-Path $cvDir 'E4') -SystemIds @('0C6B')).Added).Count -eq 0) 'not when the package has no extension INF of that name'
+    $two = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers @((& $cs 'OLDER' '1.0.5.0' '2025-01-01' '1.0.8.0' '2025-06-01'), $r09[0]) -Components $kyg -StagingDirectory (Join-Path $cvDir 'E5') -SystemIds @('0C6B')
+    Assert-That (@($two.Added).Count -eq 1 -and $two.Added[0].Identifier -eq '09R04') 'two pack drivers with it: only the newer is taken'
+    # The pack release has a newer driver for a general ID too: still nothing goes for the extension INF's sake
+    $gen = @(& $cs '09R04' '1.0.8.0' '2025-06-01' '1.0.8.0' '2025-06-01'); $gen[0].Infs[0].Date = '2026-06-01'; $gen[0].Infs[0].HardwareIds = @('SNDW\VID_01FA&PID_4243')
+    $kygGen = @(& $cs 'KYG9X' '1.0.0.22' '2024-01-10' '1.0.9.0' '2026-01-10'); $kygGen[0].Infs[0].HardwareIds = @('SNDW\VID_01FA&PID_4243')
+    $go = Add-DATDellDriverPackCoverage -Rows @() -PackDrivers $gen -Components $kygGen -StagingDirectory (Join-Path $cvDir 'E6') -SystemIds @('0C6B')
+    Assert-That (@($go.Added).Count -eq 1 -and @($go.Out).Count -eq 0) 'a release that comes in only for its extension INF takes nothing out'
     # OptiPlex 7000: the older Intel ME WR6M5 had only two iCLS software components the package lacks
     $me = @([pscustomobject]@{ Identifier = 'WR6M5'; Dir = $btDir; Name = 'Chipset: iclsClient.inf'; Category = 'Chipset'; Version = '2412.5.6.0'; ReleaseDate = ''; Type = 'DRVR'
             Infs = @([pscustomobject]@{ Inf = 'iclsClient.inf'; Version = '1.74.210.0'; Date = '01/01/2024'; Class = 'SoftwareComponent'; HardwareIds = @('SWC\86B43EA6-26B1-469D-97EE-FB3C3B89F161', 'SWC\A3C034FB-7B7A-4A23-9218-A458760ACD60') }) })
