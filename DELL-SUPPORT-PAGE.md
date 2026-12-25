@@ -74,7 +74,9 @@ Latitude 5440: Dell refused the browser (Access Denied). Check that https://www.
 opens in Edge in this Windows session, or turn off 'Dell: latest versions from Dell's support
 page'.* There is no fallback to DCU alone, since a package that silently lacks drivers is what the
 option is there to prevent. With package type *All*, the model's BIOS package also stops, as for any
-driver failure in the tool.
+driver failure in the tool. A headless build (`Start-DATHeadlessBuild.ps1`) still ends with exit code 0
+when one model failed, as for any model that fails in the tool, so a script that runs it should read the
+log or check that each model got its report.
 
 An Edge that does not start within 30 seconds is first tried once more: the tool stops the Edge it
 started (only the processes with its own temporary profile), waits 5 seconds and starts a new one with
@@ -90,7 +92,9 @@ names are the page's own text, and the log says when the page answered in anothe
 drivers are packaged does not depend on the language: releases are matched by ID, file name and
 version.
 
-Every build writes a CSV, named in the build log, with one row per driver:
+With the toggle on, every build writes a CSV, named in the build log, with one row per driver, and
+next to it [the same report as a web page](#the-report-as-a-web-page). With the toggle off no report
+is written:
 
 `C:\ProgramData\Driver Automation Tool\Logs\DellDriverSources\<model>_<OS>_<time>.csv`
 
@@ -267,7 +271,7 @@ off the build goes straight from the download to the package. ◆ marks the
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 1000}}}%%
 flowchart TD
-    A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs<br/>◆ by version number"]
+    A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs<br/>◆ by version number<br/>within one product,<br/>by date between two"]
     B --> C{"Dell: latest<br/>versions from Dell's<br/>support page?"}
     C -- "off" --> P0["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Check the hash<br/>◆ or Dell's signature<br/>Extract"]
     P0 --> W
@@ -284,7 +288,7 @@ flowchart TD
     I --> P
     J --> P
     K --> P
-    P["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Check SHA256<br/>◆ or Dell's signature<br/>Extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
+    P["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Keep a file of an earlier<br/>build whose size matches<br/>Check SHA256<br/>◆ or Dell's signature<br/>Extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
     N -- "no" --> DP1["From the driver pack:<br/>its release there,<br/>if it has INF files"]
     N -- "yes" --> Q{"An older component<br/>with the same INF files,<br/>or covered by a newer one?"}
     DP1 --> Q
@@ -292,7 +296,7 @@ flowchart TD
     Q -- "no" --> V{"Every hardware ID<br/>of the driver pack<br/>has a driver?"}
     X3 --> V
     V -- "no" --> SW
-    V -- "yes" --> OWN{"A device of the model<br/>(its SystemID in SUBSYS)<br/>with a newer driver<br/>in the pack?"}
+    V -- "yes" --> OWN{"A device of the model<br/>(its SystemID in SUBSYS)<br/>with a newer driver or<br/>extension INF in the pack?<br/>(date, then version)"}
     OWN -- "yes" --> SW
     OWN -- "no" --> W["WIM / ConfigMgr /<br/>Intune package"]
     SW{"Lacks the package<br/>only software<br/>components (SWC)?"}
@@ -300,13 +304,14 @@ flowchart TD
     SW -- "no" --> DP2["From the driver pack:<br/>the pack driver for<br/>hardware the package lacks"]
     DP2 --> W
     D -.-> R
-    R["Driver pack from<br/>DriverPackCatalog:<br/>the model's devices"] --> S["CSV report: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver"]
+    R["Driver pack from<br/>DriverPackCatalog:<br/>the model's devices"] --> S["CSV reports: DCU,<br/>support page, driver pack<br/>and the package,<br/>one row per driver,<br/>and one per hardware ID"]
     R -.-> N
     R -.-> Q
     R -.-> V
     P -.-> HW
     R -.-> HW
     HW["Hardware IDs of every INF:<br/>the package's and<br/>the driver pack's.<br/>Which driver pack IDs<br/>no INF in the<br/>package covers"] --> S
+    S --> HTML["Web page (.html)<br/>next to the CSV files:<br/>the same report"]
     I -.-> S
     J -.-> S
     K -.-> S
@@ -326,7 +331,7 @@ flowchart TD
     class C,F,G,H,N,Q,V,OWN,SW decision
     class I,J,K,W,DP1,DP2 selected
     class X1,X2,X3,X4 leftout
-    class HW,S report
+    class HW,S,HTML report
 ```
 
 Each driver ends up in the package once, in its newest release. The driver pack decides nothing
@@ -368,11 +373,12 @@ not changed here.
 The build then takes the same path as upstream: the DCU selection, the download, the extraction and
 the package. The support page and the driver pack are not read, no driver is added or taken out by
 the rules above, no report is written, and the files of an earlier build are handled as upstream
-does. Lenovo builds never use the toggle. What differs from upstream is four fixes, which apply whatever the toggle says:
+does: every file is downloaded again, and no DUP is removed. The [check of the result against
+upstream](#the-toggle-off-against-upstream) is under Validation. Lenovo builds never use the toggle. What differs from upstream is four fixes, which apply whatever the toggle says:
 
 - [curl resumes a download that stopped](#downloads), for every manufacturer.
 - [The version number picks the newest DUP](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)
-  in the DCU selection, before the release date.
+  of a product in the DCU selection, before the release date.
 - An incomplete build is never taken as current (the paragraph above).
 - A DUP with no hash to check against is extracted only when it is signed by Dell.
 
@@ -584,8 +590,9 @@ block and can be dropped if upstream solves it another way. The other two apply 
   Plus took 21 minutes that way, against under 4 the next time. `Invoke-DATCurlResume` now runs
   curl again with `--continue-at -`, up to three times, before falling back to HttpClient. The hash
   is checked afterwards, as for any download.
-- **Files from an earlier build are kept** in a Dell build when *Clean temporary storage on exit* is
-  turned off.
+- **Files from an earlier build are kept** in a Dell build with the toggle on, when *Clean temporary
+  storage on exit* is turned off. With the toggle off, and for Lenovo, every file is downloaded again
+  and nothing is removed, as upstream.
   The concurrent download used to delete them and download them again. A file whose size matches
   the server's is now kept (the hash is checked after the downloads, as for a new file; hashing
   every kept file first took longer than downloading them), and Dell DUPs that are no longer
@@ -615,7 +622,24 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | [Report, OptiPlex 7080](#report-optiplex-7080) | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
 | [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
 | [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | No device of a model left without a driver; on four models one graphics device gets an older driver than the driver pack's |
+| [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No device of a model left without a driver or with an older one than the driver pack's |
+| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other |
 | [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
+
+### Several models in one run
+
+On 25 December 2026 the lab machine ran the Latitude 7450, 5430 and 5440 in one headless run, the way
+the tool runs the models ticked in its window, and then each model on its own (Download Only, toggle
+on, with the same downloads). Every CSV report of the run, the hardware ID reports too, was byte for
+byte the same as the one from the model's own run: nothing carried over between the models (the
+temp folder, Edge, the driver pack). With the support page made to fail for the Latitude 5430 (a
+product code that does not exist in `DellSupportProductCodes`), the 5430 stopped with *Could not
+read Dell's support page*, got no report, and the 7450 and 5440 got the same reports again; the run
+ended with exit code 0. A build to Configuration Manager of the same three, with the 5430 failing,
+built and distributed the Latitude 5440 package and went on to the Latitude 7450, whose WIM (6.6 GB)
+was being copied to the site when the lab's own time limit for the scheduled task (90 minutes for the
+whole run) stopped it. The model selection in the window was not tried; it calls the same function as
+the headless build.
 
 ### The toggle off against upstream
 
@@ -1051,7 +1075,7 @@ The code gives the same pack drivers as the dry run on all 23 models, which was 
 
 The night after the rule (921c517) was written, DAT01 wrote the reports again (`-Rapport`, Download Only). Every
 run has exit code 0, every date is `yyyy-MM-dd`, no device of the model (its own `SUBSYS`) is without a driver, and
-no own device gets an older driver than the driver pack's, except one extension INF on the XPS 14 9440 (below).
+no own device gets an older driver than the driver pack's.
 
 **The 23 models of the dry run.** 14 have a report with 921c517: Latitude 3540, 7330, 7340, 7350, 7430, 7450 and
 5440, 5450, Precision 7560, 7670 and 7680, OptiPlex 7000 and Micro 7020, and Pro 14 Plus PB14255. On all 14 the
@@ -1061,7 +1085,8 @@ the Latitude 5450, 7350 and 7450, stays, as only an extension INF beat it. The o
 Pro Max 16 Plus MB16250, Pro Micro Plus QBM1250, OptiPlex 7080, Pro 16 Plus PB16250, Precision 5690, Pro Max 16
 MC16250, Pro 14 Plus PB14250) were checked only by running the code on their CSV files, which gives the dry run's
 drivers. Twice Edge did not open the support page within 30 seconds (Latitude 7350 at 22:47 and 5550 at 04:47, right
-after another run), and the report stopped with code 1; 7350 went through on the next try.
+after another run), and the report stopped with code 1; 7350 went through on the next try. Since then Edge
+[is started once more](#when-the-support-page-cannot-be-read) before the model fails.
 
 **Six models the rule was not built on:**
 
@@ -1069,7 +1094,7 @@ after another run), and the report stopped with code 1; 7350 went through on the
 |---|---|---|---|---|---|
 | Pro Tower QCT1255 (AMD, NVIDIA, desktop, 2025) | 0D56, 0E6B | 0 | 11 | – | None |
 | OptiPlex 5090 (2021) | 0A54, 0A55 | 0 | 23 | DTPC3, RVRV0, TD5RJ, V7D59, VTN7J, and RWM04 for the Watchdog DUP | None. Extra drivers of the kinds the rule accepts: Intel graphics children (`VIDEO\INTC_CTA`), AMD `ROOT\AMDLOG`, an older Wi-Fi (`Netwtw04.INF`), chipset, Realtek card reader |
-| XPS 14 9440 (NVIDIA) | 0C6B | 0 | 28 | P6T89 (Intel graphics 8991 for `DEV_7D60` with the model's SUBSYS, which 4NMCR 9150 lacks) | One own device gets an older extension INF: Cirrus `CsGMMuteExt.inf` 1.0.0.22 (KYG9X) against the pack's 1.0.8.0 (09R04), `SNDW\…&SUBSYS_0C6B1028`. Extension INFs did not compete in the rule then; the rule of 25 December brings 09R04 in (kept as a test, no new report yet). Four Intel graphics releases are packaged; Windows picks 9150 |
+| XPS 14 9440 (NVIDIA) | 0C6B | 0 | 28 | P6T89 (Intel graphics 8991 for `DEV_7D60` with the model's SUBSYS, which 4NMCR 9150 lacks) | One own device gets an older extension INF: Cirrus `CsGMMuteExt.inf` 1.0.0.22 (KYG9X) against the pack's 1.0.8.0 (09R04), `SNDW\…&SUBSYS_0C6B1028`. By the INF dates 1.0.8.0 (2024-01-16) is the older one, as Windows ranks it, so the report of 25 December with the rule for extension INFs keeps KYG9X alone ([limitations](#known-limitations)). Four Intel graphics releases are packaged; Windows picks 9150 |
 | Pro 13 Premium PA13250 (2025) | 0CE3 | 0 | 24 | – | None |
 | Pro 16 Plus PB16255 (AMD) | 0D4D, 0D4E, 0D4F, 0D65 | 0 | 17 | 4GJF8 (AMD NPU, Dell's `SUBSYS_0X0E65…`, as on the PB14255) | None |
 | Precision 3591 (NVIDIA RTX Ada) | 0CBB | 0 | 33 | W8X2C (Intel graphics for `DEV_7D60` with the model's SUBSYS, newer than the package's) | None |
