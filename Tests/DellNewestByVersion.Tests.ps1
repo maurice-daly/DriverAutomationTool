@@ -1,6 +1,7 @@
 <#
     Tests for the choice of the newest DUP of a driver in a Dell Latest Drivers build
-    (Select-DATDellLatestComponent): the vendor's version number decides before the release date.
+    (Select-DATDellLatestComponent): the vendor's version number decides before the release date,
+    between DUPs of the same name.
     The cases are taken from Dell's catalogs (December 2026).
     Plain PowerShell, no Pester needed. Runs offline in Windows PowerShell 5.1 and PowerShell 7:
         powershell -NoProfile -File .\Tests\DellNewestByVersion.Tests.ps1
@@ -37,6 +38,20 @@ $sel = Select-DATDellLatestComponent -Applicable @(
     [pscustomobject]@{ Category = 'Chipset'; Name = 'Intel Dynamic Tuning Driver'; Signature = 'intel dynamic tuning driver'; Version = 'A09'; VendorVersion = '9.1.10009.1745'; ReleaseSort = [datetime]'2026-07-14'; Identifier = 'T09' }
 )
 Assert-That ($sel.Selected[0].Identifier -eq 'T09' -and @($sel.Notes).Count -eq 0) 'the same version number: the later date is kept, with no note'
+
+Write-Host 'Two products in one group: the release date decides between them, the version number within each'
+$wwan = 'dell wireless qualcomm snapdragon x12 firmware'
+$sel = Select-DATDellLatestComponent -Applicable @(
+    [pscustomobject]@{ Category = 'Network'; Name = 'Dell Wireless 5825e and Qualcomm Snapdragon X12 Firmware'; Signature = $wwan; Version = 'A06'; VendorVersion = '6.1.5.43'; ReleaseSort = [datetime]'2025-06-10'; Identifier = '5873G' }
+    [pscustomobject]@{ Category = 'Network'; Name = 'Dell Wireless 5826e and Qualcomm Snapdragon X12 Firmware'; Signature = $wwan; Version = 'A11'; VendorVersion = '1.0.22.31'; ReleaseSort = [datetime]'2026-03-20'; Identifier = 'X7KP1' }
+)
+Assert-That (@($sel.Selected).Count -eq 1 -and $sel.Selected[0].Identifier -eq 'X7KP1' -and @($sel.Notes).Count -eq 0) 'the DW5826e firmware with the later date is kept, not the DW5825e one with a higher number from another maker (Latitude 7450)'
+$sel = Select-DATDellLatestComponent -Applicable @(
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel BE2xx/AX4xx/AX2xx/9xxx Bluetooth Driver'; Signature = $bt; Version = 'A48'; VendorVersion = '23.150.0.3'; ReleaseSort = [datetime]'2025-09-16'; Identifier = 'B48' }
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel BE2xx/AX4xx/AX2xx/9xxx Bluetooth Driver'; Signature = $bt; Version = 'A49'; VendorVersion = '23.160.0.9'; ReleaseSort = [datetime]'2025-08-22'; Identifier = 'B49' }
+    [pscustomobject]@{ Category = 'Network'; Name = 'Intel AX211 Bluetooth Driver'; Signature = $bt; Version = 'A10'; VendorVersion = '99.0.0.1'; ReleaseSort = [datetime]'2024-01-10'; Identifier = 'OLD' }
+)
+Assert-That ($sel.Selected[0].Identifier -eq 'B49') 'with an older product of another name in the group, the version number still decides within the newest product'
 
 Write-Host 'The version number decides before the release date'
 # An old driver published again by Dell gets a later date than the newer release

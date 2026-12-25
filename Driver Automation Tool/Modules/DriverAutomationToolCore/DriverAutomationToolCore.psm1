@@ -13900,7 +13900,9 @@ function Select-DATDellLatestComponent {
         left out: that is usually an abandoned naming style, and keeping it would add an old,
         multi-gigabyte driver to the package.
         The newest DUP of a driver is chosen by Compare-DATDellRelease: the vendor's version number
-        first, then the release date. Dell's dates are not always right: on the Dell Pro 14 Plus
+        first, then the release date, between DUPs of the same name. DUPs of different names in one
+        group (two products) are chosen by the release date, as the numbers come from different makers.
+        Dell's dates are not always right: on the Dell Pro 14 Plus
         the Intel Bluetooth driver 23.150.0.3 (A48) has a later date than 23.160.0.9 (A49), and
         sorting by date kept the older driver.
         Returns Selected (the DUPs to download) and Notes (log lines naming what was split).
@@ -13916,8 +13918,13 @@ function Select-DATDellLatestComponent {
     # The newest of a set of DUPs. The set comes sorted by date, so a tie keeps the latest date.
     $newestOf = {
         param([object[]]$Dups)
-        $best = $Dups[0]
-        foreach ($d in @($Dups | Select-Object -Skip 1)) {
+        # The release date picks the product, as before, and the version number only the newest DUP of that
+        # product (the same name). Two products in one group have numbers from different makers: on the
+        # Latitude 7450 the modems DW5825e (6.1.5.43) and DW5826e (1.0.22.31) are one driver to DCU's names.
+        $name = "$($Dups[0].Name)".Trim()
+        $same = @($Dups | Where-Object { "$($_.Name)".Trim() -eq $name })
+        $best = $same[0]
+        foreach ($d in @($same | Select-Object -Skip 1)) {
             if ((Compare-DATDellRelease -A $d -B $best).Result -gt 0) { $best = $d }
         }
         if ($best -ne $Dups[0]) {
