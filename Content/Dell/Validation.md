@@ -24,7 +24,7 @@ include installing the drivers on physical machines.
 | [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | All checked model IDs covered. Four models had an older graphics driver than the pack |
 | [Dry run of the pack rules](#dry-run-of-the-pack-rules-23-models) | 23 models | Comparison of coverage rules using saved reports |
 | [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No missing or older driver found for the model-specific IDs checked |
-| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other |
+| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless |
 | [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
 
 ### Several models in one run
@@ -39,8 +39,19 @@ read Dell's support page*, got no report, and the 7450 and 5440 got the same rep
 ended with exit code 0. A build to Configuration Manager of the same three, with the 5430 failing,
 built and distributed the Latitude 5440 package and went on to the Latitude 7450, whose WIM (6.6 GB)
 was being copied to the site when the lab's own time limit for the scheduled task (90 minutes for the
-whole run) stopped it. The model selection in the window was not tried; it calls the same function as
-the headless build.
+whole run) stopped it.
+
+On 26 December 2026 the same was tried in the tool's window, driven with Windows UI Automation in the
+signed-in session: Dell, Windows 11 26H2, x64, Configuration Manager, Drivers, with the Latitude 5430
+and 5440 ticked (*2 of 296 selected*) and **Build Package** clicked, and the support page again made
+to fail for the 5430. The 5430 stopped after 18 seconds with *Could not read Dell's support page for
+Latitude 5430: Dell's support site lists no downloads for no-such-product*. The same run went straight
+on to the 5440: Edge was started again (off screen, its signature checked), the product was found
+(*latitude-14-5440-laptop*), and the package was built from 27 of 27 files, scanned by Defender with
+no threats, created and distributed in Configuration Manager. The window ended after 39 minutes with
+*Build finished with errors: 1 of 2 succeeded, 1 failed*, the 5430 marked *Failed* with the reason and
+the 5440 *Updated*. Unlike the headless build, which ends with exit code 0 and *Build completed
+successfully* when one model fails, the window says that one failed.
 
 ### The toggle off against upstream
 
