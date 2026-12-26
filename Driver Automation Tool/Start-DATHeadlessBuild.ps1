@@ -9,6 +9,13 @@
     (%ProgramData%\Driver Automation Tool). A copy left in the program folder's
     Settings by an older version is used when the data directory has none.
 .NOTES
+    Exit codes:
+      0  Every model succeeded (a model that completed with warnings counts as succeeded)
+      1  The build could not start or stopped with an error
+      2  This version of the tool is no longer supported and must be upgraded
+      3  Some models failed, the others succeeded
+      4  Every model failed
+
     Required Notice: Copyright (c) Maurice Daly. All rights reserved.
     License: PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 #>
@@ -70,6 +77,22 @@ function Send-DATHeadlessPreflightFailure {
         Write-DATLogEntry -Value "[Teams] Pre-flight failure notification sent -- $Reason" -Severity 1
     } catch {
         Write-DATLogEntry -Value "[Teams] Failed to send pre-flight failure notification: $($_.Exception.Message)" -Severity 2
+    }
+}
+
+# Start-DATModelProcessing goes on to the next model when one fails and returns without an error,
+# so the outcome comes from the counters it leaves in the registry, the same ones the window's
+# "1 of 2 succeeded, 1 failed" is made from.
+function Get-DATHeadlessModelOutcome {
+    param (
+        [Parameter(Mandatory)][int]$TotalModels,
+        [Parameter(Mandatory)][int]$CompletedModels
+    )
+    $failedModels = $TotalModels - $CompletedModels
+    if ($failedModels -le 0) { return [pscustomobject]@{ ExitCode = 0; Summary = '' } }
+    [pscustomobject]@{
+        ExitCode = if ($CompletedModels -gt 0) { 3 } else { 4 }
+        Summary  = "Completed with errors: $CompletedModels of $TotalModels succeeded, $failedModels failed"
     }
 }
 
@@ -420,6 +443,10 @@ $buildExitCode = 0
 try {
     Start-DATModelProcessing @processingParams
 
+    # Read before the steps below, which leave the counters alone but can take a while
+    $runCounters = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+    $modelOutcome = Get-DATHeadlessModelOutcome -TotalModels $runCounters.TotalJobs -CompletedModels $runCounters.CompletedJobs
+
     # Package retention -- remove superseded packages after a successful build. This mirrors the
     # UI post-build cleanup, which previously ran ONLY in the WPF event handler, so scheduled and
     # headless runs never cleaned up old packages even with auto-cleanup enabled (#849). Settings
@@ -581,7 +608,13 @@ try {
         Write-Host "[Headless] Telemetry summary failed: $($_.Exception.Message)"
     }
 
-    Write-DATLogEntry -Value "[Headless] Build completed successfully at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Severity 1
+    $buildExitCode = $modelOutcome.ExitCode
+    if ($buildExitCode -eq 0) {
+        Write-DATLogEntry -Value "[Headless] Build completed successfully at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Severity 1
+    } else {
+        Write-Host "[Headless] Build finished with errors. $($modelOutcome.Summary)"
+        Write-DATLogEntry -Value "[Headless] Build finished with errors at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'). $($modelOutcome.Summary)" -Severity 3
+    }
 } catch {
     $buildExitCode = 1
     # If the failure is the API version gate (HTTP 426), surface the upgrade instruction clearly and

@@ -28,8 +28,21 @@ remaining models. [See the multi-model test](Validation.md#several-models-in-one
 
 ## How do I check a headless run?
 
-`Start-DATHeadlessBuild.ps1` can return exit code 0 even when a model failed. Check each model's
-log entries and the failure report. Look for a report with the current run's timestamp.
+`Start-DATHeadlessBuild.ps1` ends with an exit code that a scheduled task, ConfigMgr or a CI job
+can act on:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every model succeeded. A model that completed with warnings counts as succeeded |
+| 1 | The build could not start or stopped with an error |
+| 2 | This version of DAT is no longer supported and must be upgraded |
+| 3 | Some models failed and the others succeeded |
+| 4 | Every model failed |
+
+With 3 or 4 the output and the log end with *Build finished with errors* and the same count as the
+window, for example *Completed with errors: 1 of 2 succeeded, 1 failed*. As in that count, a model
+fails when its processing stops with an error. A package that is only logged as a warning, for
+example *BIOS packaging failed*, does not change the exit code, so check the log for warnings too.
 DAT writes the initial CSV before extraction, so its presence alone cannot confirm a completed build.
 
 ## Why are hardware IDs missing?

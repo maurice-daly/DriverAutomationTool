@@ -50,8 +50,10 @@ on to the 5440: Edge was started again (off screen, its signature checked), the 
 (*latitude-14-5440-laptop*), and the package was built from 27 of 27 files, scanned by Defender with
 no threats, created and distributed in Configuration Manager. The window ended after 39 minutes with
 *Build finished with errors: 1 of 2 succeeded, 1 failed*, the 5430 marked *Failed* with the reason and
-the 5440 *Updated*. Unlike the headless build, which ends with exit code 0 and *Build completed
-successfully* when one model fails, the window says that one failed.
+the 5440 *Updated*. The headless build at that time ended with exit code 0 and *Build completed
+successfully* when one model failed. It now ends with exit code 3 and the same count as the window
+([exit codes](Troubleshooting.md#how-do-i-check-a-headless-run)), which `Tests/HeadlessExitCode.Tests.ps1`
+checks with a stand-in for the module.
 
 ### The toggle off against upstream
 
