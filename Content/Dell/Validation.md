@@ -24,7 +24,7 @@ include installing the drivers on physical machines.
 | [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | All checked model IDs covered. Four models had an older graphics driver than the pack |
 | [Dry run of the pack rules](#dry-run-of-the-pack-rules-23-models) | 23 models | Comparison of coverage rules using saved reports |
 | [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No missing or older driver found for the model-specific IDs checked |
-| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless |
+| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless; a build of two models to Configuration Manager runs through |
 | [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
 
 ### Several models in one run
@@ -54,6 +54,18 @@ the 5440 *Updated*. The headless build at that time ended with exit code 0 and *
 successfully* when one model failed. It now ends with exit code 3 and the same count as the window
 ([exit codes](Troubleshooting.md#how-do-i-check-a-headless-run)), which `Tests/HeadlessExitCode.Tests.ps1`
 checks with a stand-in for the module.
+
+Later on 26 December 2026 a headless build to Configuration Manager of the Latitude 7450 and 5430, both
+real, ran through to the end in 53 minutes, now that the lab's time limit for the scheduled task
+follows the number of models (190 minutes for two). Both packages were created and distributed to
+the distribution point: *Drivers - Dell Latitude 5430 - Windows 11 x64* (24122026) and *Drivers -
+Dell Latitude 7450 - Windows 11 x64* (25122026), the latter the one whose copy to the site was cut
+off the day before. Both WIM files in the package source share passed `wimlib-imagex verify` (5.6 GB
+and 13.6 GB of file data), and no path in either WIM names the other model. The 5430's reports, and
+the hardware ID report of the 7450, were byte for byte the same as those of the earlier runs. The
+7450's driver report differed from the day before only in two Dell Wireless WWAN drivers of the 7450
+itself, whose source swapped between *DCU and support page* and *Support page* as Dell Command
+Update's catalog changed overnight: nothing of one model came into the other's package or report.
 
 ### The toggle off against upstream
 
