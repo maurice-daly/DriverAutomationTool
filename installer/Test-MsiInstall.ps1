@@ -31,6 +31,12 @@ $shortcuts = @(
     (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Driver Automation Tool.lnk'),
     (Join-Path $env:PUBLIC 'Desktop\Driver Automation Tool.lnk')
 )
+$packageDefinition = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'installer\package.json') -Raw | ConvertFrom-Json
+$shortcutDefinitions = foreach ($location in @('%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs', '%PUBLIC%\Desktop')) {
+    $matches = @($packageDefinition.shortcuts | Where-Object { $_.location -eq $location })
+    if ($matches.Count -ne 1) { throw "Expected one package shortcut definition for $location." }
+    $matches[0]
+}
 foreach ($path in @($installDirectory, $registryPath, $programDataMarker, $sharedMarker, $sourceDirectory) + $shortcuts) {
     if (Test-Path -LiteralPath $path) {
         throw "Refusing to overwrite an existing installation directory or test resource: $path"
@@ -249,14 +255,15 @@ try {
         }
     }
     $shell = New-Object -ComObject WScript.Shell
-    foreach ($shortcut in $shortcuts) {
+    for ($index = 0; $index -lt $shortcuts.Count; $index++) {
+        $shortcut = $shortcuts[$index]
         if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
             throw "MSI shortcut is missing: $shortcut"
         }
         $link = $shell.CreateShortcut($shortcut)
         if ($link.TargetPath -ine (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -or
             $link.WorkingDirectory.TrimEnd('\') -ine $installDirectory.TrimEnd('\') -or
-            $link.Arguments -notlike '*-NoShortcut*' -or
+            $link.Arguments -cne $shortcutDefinitions[$index].arguments -or
             [string]::IsNullOrWhiteSpace($link.IconLocation)) {
             throw "MSI shortcut has unexpected properties: $shortcut"
         }

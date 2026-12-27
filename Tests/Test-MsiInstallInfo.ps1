@@ -5,12 +5,14 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($modulePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count -gt 0) { throw 'Core module has PowerShell parse errors.' }
-foreach ($name in @('Get-DATInstallInfo', 'Update-DATApplication')) {
+foreach ($name in @('Get-DATInstallInfo', 'Update-DATApplication', 'ConvertTo-DATFourPartVersion', 'Get-DATAvailableUpdate')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if ($null -eq $definition) { throw "Missing function $name" }
     Invoke-Expression $definition.Extent.Text
 }
-function Write-DATLogEntry { param ($Value, $Severity) }
+function Write-DATLogEntry { param ($Value, $Severity) $script:updateLog = $Value }
+function Get-DATWebRequestProxy { return @{} }
+function Invoke-WebRequest { param ($Uri, [switch]$UseBasicParsing, $TimeoutSec) return [pscustomobject]@{ Content = '10.6.0' } }
 $script:DATGalleryModuleName = 'DriverAutomationTool'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('DAT-MsiInstallInfo-' + [guid]::NewGuid().ToString('N'))
 New-Item -Path $testRoot -ItemType Directory -ErrorAction Stop | Out-Null
@@ -32,6 +34,13 @@ try {
     }
     $update = Update-DATApplication -InstallDirectory $testRoot
     if ($update.Success -or $update.Error -notlike '*managed by MSI*') { throw 'MSI in-place update was not blocked.' }
+    $global:ScriptDirectory = $testRoot
+    $global:ScriptRelease = [version]'10.5.9'
+    $available = Get-DATAvailableUpdate
+    if (-not $available.UpdateAvailable -or $available.InstallType -ne 'MSI' -or
+        $script:updateLog -notlike '*Source version*availability of a corresponding MSI has not been checked*') {
+        throw 'MSI source-version check was not accurately reported.'
+    }
     Write-Host 'PASS: standalone, module, Gallery and MSI detection; MSI self-update blocked.'
 } finally {
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction Stop

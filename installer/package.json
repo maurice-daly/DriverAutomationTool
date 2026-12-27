@@ -24,7 +24,7 @@
     {
       "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "name": "Driver Automation Tool",
-      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=[char]34; $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=(34 -as 'char'); $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
       "workingDirectory": "$.installDir",
       "description": "Open the Driver Automation Tool graphical launcher",
       "location": "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
@@ -33,7 +33,7 @@
     {
       "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "name": "Driver Automation Tool",
-      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=[char]34; $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=(34 -as 'char'); $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
       "workingDirectory": "$.installDir",
       "description": "Open the Driver Automation Tool graphical launcher",
       "location": "%PUBLIC%\\Desktop",

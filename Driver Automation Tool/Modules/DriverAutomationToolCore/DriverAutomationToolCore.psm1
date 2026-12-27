@@ -12701,6 +12701,8 @@ function Get-DATAvailableUpdate {
             $result.UpdateAvailable = $true
             if ($updateMethod -eq 'Gallery') {
                 Write-DATLogEntry -Value "[Update] Version $latestVersion of $($installInfo.ModuleName) is on the PowerShell Gallery. The tool can install it beside this version; '$($installInfo.UpdateCommand)' in an elevated PowerShell does the same." -Severity 1
+            } elseif ($installInfo.InstallType -eq 'MSI') {
+                Write-DATLogEntry -Value "[Update] Source version $latestVersion is newer; availability of a corresponding MSI has not been checked. $($installInfo.UpdateCommand)" -Severity 2
             } elseif (-not $installInfo.CanSelfUpdate) {
                 Write-DATLogEntry -Value "[Update] Version $latestVersion is available. This copy is managed by $($installInfo.InstallType) and is not updated in place: $($installInfo.UpdateCommand)" -Severity 2
             }

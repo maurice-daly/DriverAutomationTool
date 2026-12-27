@@ -43,6 +43,7 @@ if (@($package.shortcuts | Where-Object { $_.location -eq '%PUBLIC%\Desktop' }).
 foreach ($shortcut in $package.shortcuts) {
     Assert-Contains $shortcut.arguments 'Join-Path $dir' 'launcher path is resolved before elevation'
     Assert-Contains $shortcut.arguments '-NoShortcut' 'MSI launcher does not rewrite managed shortcuts'
+    if ($shortcut.arguments -match '\[[^]]+\]') { throw 'FAILED: shortcut arguments contain an unescaped MSI property reference' }
 }
 
 $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:)')
@@ -75,6 +76,7 @@ if ($policyPosition -lt 0 -or $policyPosition -ge $workflow.IndexOf('      - nam
 if ($workflow -match 'signpath|virustotal') { throw 'FAILED: workflow must not submit package contents to third parties' }
 Assert-Contains $workflow 'sha256sum DriverAutomationTool.msi' 'release checksum names the published file'
 Assert-Contains $workflow 'DAT_ALLOW_UNSIGNED_RELEASE' 'unsigned publication requires explicit opt-in'
+Assert-Contains $workflow 'flags=(--draft)' 'unsigned release is always created as a draft'
 
 $smokeStep = @'
       - name: Smoke test MSI lifecycle
@@ -95,6 +97,7 @@ foreach ($required in @(
     'Get-MsiProductState -ProductCode $currentProductCode',
     'Get-MsiProductState -ProductCode $sameProductCode',
     'New-MsiRollbackFixture',
+    '$link.Arguments -cne $shortcutDefinitions[$index].arguments',
     'RemoveExistingProducts',
     'DAT_TEST_FAIL',
     'Get-InstalledFileHashes',

@@ -31979,7 +31979,8 @@ $btn_CheckUpdate.Add_Click({
         if ($updateInfo.Error) {
             $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Unable to check for updates."
         } elseif ($updateInfo.UpdateAvailable) {
-            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($updateInfo.LatestVersion)"
+            $updateLabel = if ($updateInfo.InstallType -eq 'MSI') { 'Newer source version' } else { 'Update available' }
+            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - ${updateLabel}: $($updateInfo.LatestVersion)"
             if ($updateInfo.UpdateMethod -eq 'Gallery') {
                 # A PowerShell Gallery install is updated from the Gallery, beside the running version
                 $script:GalleryUpdateVersion = [string]$updateInfo.LatestVersion
@@ -32026,7 +32027,7 @@ $script:txt_ModuleUpdateCommand.Text = $script:InstallInfo.UpdateCommand
 if ($script:InstallInfo.InstallType -eq 'Module') {
     $script:txt_ModuleUpdateMessage.Text = 'This copy is a PowerShell module that was not installed from the PowerShell Gallery, so it is not updated in place. Install the Gallery version in an elevated PowerShell, then restart the tool:'
 } elseif ($script:InstallInfo.InstallType -eq 'MSI') {
-    $script:txt_ModuleUpdateMessage.Text = 'This copy is managed by Windows Installer and cannot update itself in place. Open the releases page and install an approved newer MSI:'
+    $script:txt_ModuleUpdateMessage.Text = 'This copy is managed by Windows Installer and cannot update itself in place. Check the releases page for an approved newer MSI:'
 }
 
 $Window.FindName('btn_OpenDataFolder').Add_Click({
@@ -32061,7 +32062,8 @@ function Show-DATModuleUpdateNotice {
     $script:btn_ApplyUpdate.Visibility = 'Collapsed'
     $script:txt_ModuleUpdateCommand.Text = [string]$UpdateInfo.UpdateCommand
     $script:pnl_ModuleUpdate.Visibility = 'Visible'
-    Write-DATActivityLog "Update available: v$($UpdateInfo.LatestVersion). This managed copy is not updated in place -- $($UpdateInfo.UpdateCommand)" -Level Info
+    $updateLabel = if ($UpdateInfo.InstallType -eq 'MSI') { 'Newer source version (MSI availability not checked)' } else { 'Update available' }
+    Write-DATActivityLog "${updateLabel}: v$($UpdateInfo.LatestVersion). This managed copy is not updated in place -- $($UpdateInfo.UpdateCommand)" -Level Info
 }
 
 #region PowerShell Gallery migration and update
@@ -36789,9 +36791,10 @@ $Window.Add_ContentRendered({
     try {
         $startupUpdateInfo = if ($galleryMoveStarted) { $null } else { Invoke-DATResponsiveCall -ScriptBlock { Get-DATAvailableUpdate } }
         if ($startupUpdateInfo -and -not $startupUpdateInfo.Error -and $startupUpdateInfo.UpdateAvailable) {
-            Write-DATActivityLog "Update available: v$($startupUpdateInfo.LatestVersion) (current: $($global:ScriptRelease.ToString(3)))" -Level Info
+            $updateLabel = if ($startupUpdateInfo.InstallType -eq 'MSI') { 'Newer source version (MSI availability not checked)' } else { 'Update available' }
+            Write-DATActivityLog "${updateLabel}: v$($startupUpdateInfo.LatestVersion) (current: $($global:ScriptRelease.ToString(3)))" -Level Info
             # Ready the About page first: a failed update is retried from there, and Later can still install from it
-            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - Update available: $($startupUpdateInfo.LatestVersion)"
+            $txt_AboutVersion.Text = "Version $($global:ScriptRelease.ToString(3)) - ${updateLabel}: $($startupUpdateInfo.LatestVersion)"
             # A PowerShell Gallery install is updated from the Gallery, beside the running version.
             # A module folder PowerShellGet did not install is only told the command to run.
             $galleryUpdate = ($startupUpdateInfo.UpdateMethod -eq 'Gallery')
@@ -36805,12 +36808,13 @@ $Window.Add_ContentRendered({
             if ($moduleUpdate) {
                 # Say how to update it, and offer to copy the command
                 $managedUpdateMessage = if ($startupUpdateInfo.InstallType -eq 'MSI') {
-                    'This copy is managed by Windows Installer. Open the releases page and install an approved newer MSI:'
+                    'This copy is managed by Windows Installer. This check compares source versions and does not verify that a newer MSI is available. Check the releases page for an approved MSI:'
                 } else {
                     'This copy is a PowerShell module that PowerShellGet did not install, so the tool cannot update it. Close the tool, run this command in an elevated PowerShell, then start the tool again:'
                 }
-                $copyConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`n$managedUpdateMessage`n`n    $($startupUpdateInfo.UpdateCommand)" `
+                $managedHeading = if ($startupUpdateInfo.InstallType -eq 'MSI') { 'A newer source version of the Driver Automation Tool was found.' } else { 'A new version of the Driver Automation Tool is available.' }
+                $copyConfirm = Show-DATConfirmDialog -Title $updateLabel `
+                    -Message "$managedHeading`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`n$managedUpdateMessage`n`n    $($startupUpdateInfo.UpdateCommand)" `
                     -Type Info -ConfirmLabel 'Copy Command' -CancelLabel 'Later'
                 if ($copyConfirm) {
                     try { [System.Windows.Clipboard]::SetText([string]$startupUpdateInfo.UpdateCommand) } catch { }

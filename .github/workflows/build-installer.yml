@@ -227,7 +227,7 @@ jobs:
             mv -- "${packages[0]}" DriverAutomationTool.msi
           fi
           sha256sum DriverAutomationTool.msi > SHA256SUMS.txt
-          flags=()
+          flags=(--draft)
           TAG_VERSION="${TAG%%+*}"
           [[ "$TAG_VERSION" == *-* ]] && flags+=(--prerelease)
           gh release create "$TAG" *.msi SHA256SUMS.txt "${flags[@]}" --verify-tag --title "$TAG" \

@@ -71,15 +71,17 @@ scanning or signing services.
 Release checksums use the published MSI filename. The workflow currently
 produces unsigned packages; an approved signing process and validation of the
 final signed artifact are required before treating them as production-ready.
-Automatic unsigned publication is blocked unless the repository owner explicitly
-sets `DAT_ALLOW_UNSIGNED_RELEASE` to `true`; that opt-in does not sign the MSI.
+Automatic unsigned release creation is blocked unless the repository owner
+explicitly sets `DAT_ALLOW_UNSIGNED_RELEASE` to `true`. Even with this opt-in,
+the workflow creates only a draft release; it does not sign the MSI.
 
 The package is configured for a per-machine x64 install, with Start menu and
 public desktop shortcuts, an icon, a branded install-dialog description, and
 Add/Remove Programs metadata. DAT requires administrator privileges to run;
 a per-user installation would not remove that requirement. The MSI marks the
 installation as MSI-managed, disabling the standalone in-place updater and
-directing administrators to the releases page for approved MSI updates.
+directing administrators to the releases page for approved MSI updates. Its
+version check compares the source version, not MSI release availability.
 The upstream API configuration contains authentication material and is not
 bundled; on a fresh machine without a cached configuration, API-dependent
 features may be unavailable when the configuration cannot be downloaded.
@@ -119,8 +121,8 @@ The MSI sets `REBOOT=ReallySuppress` and
 in use but is not configured to close applications via Restart Manager. A
 suppressed restart can still be required. Deployment systems should interpret
 `3010` as success requiring restart, `1641` as success with restart initiated,
-and `1618` as another installation in progress. Locked-file behavior and
-post-restart completion still require testing.
+and `1618` as another installation in progress. The hosted locked-file test
+observed 3010, but post-restart completion still requires testing.
 
 Installer-related pull requests build an unsigned MSI on GitHub-hosted Windows
 runners. They do not publish a release. The
