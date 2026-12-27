@@ -70,6 +70,7 @@ function Invoke-MsiDefenderScan {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "MSI to scan was not found: $Path"
     }
+    $Path = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
     $originalHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
     $repairAttempted = $false
     try {

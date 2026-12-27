@@ -20,6 +20,11 @@ function Update-MpSignature {
     }
 }
 function Test-Path { [CmdletBinding()]param($LiteralPath, $PathType) return $script:fileExists }
+function Resolve-Path {
+    [CmdletBinding()]param($LiteralPath)
+    if ($LiteralPath -notin @('C:\mock\package.msi', '.\output\package.msi')) { throw 'unexpected path to resolve' }
+    return [pscustomobject]@{ ProviderPath = 'C:\mock\package.msi' }
+}
 function Get-FileHash {
     [CmdletBinding()]param($LiteralPath, $Algorithm)
     $script:hashCalls++
@@ -143,6 +148,10 @@ Assert-Equal $script:scanCalls 1 'repair failure does not allow retry or success
 Reset-Mocks
 $script:detected = $true
 Assert-Failure { Invoke-MsiDefenderScan -Path $path } 'reported a threat' 'detected malware fails closed'
+
+Reset-Mocks
+$script:detected = $true
+Assert-Failure { Invoke-MsiDefenderScan -Path '.\output\package.msi' } 'reported a threat' 'relative MSI path matches absolute threat resources'
 
 Reset-Mocks
 $script:threatFails = $true
