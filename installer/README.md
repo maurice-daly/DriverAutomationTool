@@ -13,10 +13,10 @@
 | Data | Uninstall preserves DAT settings, generated data, custom paths and scheduled tasks. |
 | Updates | In-place ZIP self-updates are disabled for MSI installations; install a newer approved MSI separately. |
 
-These are configuration and design intentions, not proof of installed MSI
-behavior. Interactive UAC, actual upgrade/downgrade handling, shortcut
-launches, repair and management-system detection require disposable-host
-validation before production use.
+These are configuration and design intentions. A disposable hosted runner
+checks the MSI lifecycle for pull requests; a passing run applies only to
+that tested revision. Interactive UAC, shortcut launches, downgrade handling,
+and management-system detection need separate validation before production use.
 
 ## Versioning and build
 
@@ -31,8 +31,8 @@ behavior.
 Pull request builds are configured to run a silent lifecycle smoke test on a
 disposable GitHub-hosted runner. The test builds an earlier-version fixture and
 checks install, upgrade, repair, Add/Remove Programs metadata, shortcuts,
-uninstall, and preservation of settings and ProgramData markers. These
-scenarios still require a successful runner execution; the test does not cover
+uninstall, and preservation of settings and ProgramData markers. Require a
+successful runner execution for the revision being evaluated; the test does not cover
 interactive elevation or UAC. Also test upgrades between prereleases with the
 same numeric version and from prerelease to stable on a disposable system.
 
@@ -59,8 +59,8 @@ directing administrators to the releases page for approved MSI updates.
 The upstream API configuration contains authentication material and is not
 bundled; on a fresh machine without a cached configuration, API-dependent
 features may be unavailable when the configuration cannot be downloaded.
-This requires a maintainer-approved configuration design. The generated MSI
-and actual Add/Remove Programs values still need runner validation.
+This requires a maintainer-approved configuration design. The smoke test checks
+the generated MSI and selected Add/Remove Programs values on the runner.
 
 Uninstall is intended to remove MSI-managed files and shortcuts only. It does
 not deliberately delete DAT's HKLM settings, ProgramData, generated packages,
