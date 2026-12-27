@@ -111,6 +111,7 @@ try {
     }
     foreach ($relative in @(
         'Start-DriverAutomationTool.ps1',
+        'DAT-MSI.txt',
         'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1',
         'UI\MainApplication.ps1'
     )) {
@@ -127,9 +128,17 @@ try {
             throw "DAT ProgramData state was not preserved during upgrade: $marker"
         }
     }
+    $shell = New-Object -ComObject WScript.Shell
     foreach ($shortcut in $shortcuts) {
         if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
             throw "MSI shortcut is missing: $shortcut"
+        }
+        $link = $shell.CreateShortcut($shortcut)
+        if ($link.TargetPath -ine (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -or
+            $link.WorkingDirectory.TrimEnd('\') -ine $installDirectory.TrimEnd('\') -or
+            $link.Arguments -notlike '*-NoShortcut*' -or
+            [string]::IsNullOrWhiteSpace($link.IconLocation)) {
+            throw "MSI shortcut has unexpected properties: $shortcut"
         }
     }
 
@@ -154,7 +163,13 @@ try {
         }
     }
     if ($arp.Publisher -ne 'Driver Automation Tool') { throw "Unexpected ARP publisher: $($arp.Publisher)" }
+    if ($arp.DisplayName -ne 'Driver Automation Tool') { throw "Unexpected ARP name: $($arp.DisplayName)" }
     if ($arp.HelpLink -ne 'https://github.com/maurice-daly/DriverAutomationTool/issues') { throw "Unexpected ARP help link: $($arp.HelpLink)" }
+    if ($arp.URLInfoAbout -ne 'https://www.driverautomationtool.com') { throw "Unexpected ARP homepage: $($arp.URLInfoAbout)" }
+    $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'
+    $expectedVersion = & (Join-Path $env:GITHUB_WORKSPACE 'installer\Resolve-MsiVersion.ps1') -ManifestPath $manifestPath -RefType 'branch'
+    if ($arp.DisplayVersion -ne $expectedVersion) { throw "Unexpected ARP version: $($arp.DisplayVersion); expected $expectedVersion." }
+    if ($arp.InstallLocation.TrimEnd('\') -ine $installDirectory.TrimEnd('\')) { throw "Unexpected ARP installation location: $($arp.InstallLocation)" }
 
     Invoke-MsiExec -Operation 'MSI uninstall' -Arguments @(
         '/x', $currentProductCode, '/qn', '/norestart',

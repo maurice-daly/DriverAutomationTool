@@ -21,6 +21,14 @@ Assert-Contains $package.msi.installDialog.packageDescription 'Automates OEM dri
 Assert-Contains $package.shortcuts[0].description 'graphical launcher' 'shortcut defines a tooltip description'
 if ($package.publisher -ne 'Driver Automation Tool') { throw 'FAILED: unexpected publisher' }
 if ($null -ne $package.msi.customActions) { throw 'FAILED: uninstall must not remove shared DAT state' }
+foreach ($entry in @(
+    @{ Source = 'installer\DAT-MSI.txt'; Target = '$.installDir\DAT-MSI.txt' }
+)) {
+    if (@($package.fileSystemEntries | Where-Object { $_.sourcePath -eq $entry.Source -and $_.targetPath -eq $entry.Target }).Count -ne 1 -or
+        -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) $entry.Source) -PathType Leaf)) {
+        throw "FAILED: MSI payload missing $($entry.Source)"
+    }
+}
 if (@($package.shortcuts | Where-Object { $_.location -eq '%PUBLIC%\Desktop' }).Count -ne 1 -or
     @($package.shortcuts | Where-Object { $_.location -eq '%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs' }).Count -ne 1) {
     throw 'FAILED: expected desktop and Start menu shortcuts'
@@ -34,7 +42,7 @@ $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:
 if (-not $trigger.Success) {
     throw 'FAILED: workflow triggers not found'
 }
-foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', '.github/workflows/build-installer.yml')) {
+foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', 'Tests/Test-MsiInstallInfo.ps1', '.github/workflows/build-installer.yml')) {
     Assert-Contains $trigger.Groups['body'].Value "'$path'" "PR includes $path"
 }
 Assert-Contains $trigger.Groups['body'].Value '  pull_request:' 'pull request trigger exists'
@@ -51,8 +59,9 @@ Assert-Contains $workflow 'Verify release tag is in master' 'tag releases requir
 Assert-Contains $workflow '+refs/heads/master:refs/remotes/origin/master' 'fetch updates the trusted branch reference'
 Assert-Contains $workflow 'git merge-base --is-ancestor $env:GITHUB_SHA origin/master' 'tag target is checked against master'
 Assert-Contains $workflow 'Scan upgrade fixture with Microsoft Defender' 'upgrade fixture is scanned before installation'
-Assert-Contains $workflow 'VT_API_KEY is required' 'VirusTotal key is required for release builds'
-Assert-Contains $workflow '$stats.malicious -gt 0 -or $stats.suspicious -gt 0' 'malicious or suspicious VirusTotal detections block release'
+if ($workflow -match 'signpath|virustotal') { throw 'FAILED: workflow must not submit package contents to third parties' }
+Assert-Contains $workflow 'sha256sum DriverAutomationTool.msi' 'release checksum names the published file'
+Assert-Contains $workflow 'DAT_ALLOW_UNSIGNED_RELEASE' 'unsigned publication requires explicit opt-in'
 
 $smokeStep = @'
       - name: Smoke test MSI lifecycle
@@ -89,20 +98,6 @@ foreach ($required in @(
 Write-Host 'PASS: MSI smoke test is PR-only and has preflight and cleanup guards'
 
 $eventGuard = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
-$stepConditions = @{
-    'Scan MSI with VirusTotal' = "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
-    'Sign MSI with SignPath' = "$eventGuard && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''"
-    'Upload signed MSI' = "$eventGuard && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''"
-}
-foreach ($name in $stepConditions.Keys) {
-    $pattern = '(?m)^      - name: ' + [regex]::Escape($name) + '\r?\n        if: \$\{\{ (?<condition>.*?) \}\}\r?$'
-    $match = [regex]::Match($workflow, $pattern)
-    if (-not $match.Success -or $match.Groups['condition'].Value -cne $stepConditions[$name]) {
-        throw "FAILED: $name must have the expected non-PR event guard"
-    }
-    Write-Host "PASS: $name has the non-PR event guard"
-}
-
 $release = [regex]::Match($workflow, '(?ms)^  release:\r?\n(?<body>.*)$')
 if (-not $release.Success) {
     throw 'FAILED: release job not found'

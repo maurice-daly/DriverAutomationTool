@@ -14,6 +14,10 @@
     {
       "sourcePath": "Driver Automation Tool",
       "targetPath": "$.installDir"
+    },
+    {
+      "sourcePath": "installer\\DAT-MSI.txt",
+      "targetPath": "$.installDir\\DAT-MSI.txt"
     }
   ],
   "shortcuts": [
@@ -42,13 +46,13 @@
       { "name": "ARPCOMMENTS", "value": "Automates OEM driver and BIOS package creation." },
       { "name": "ARPCONTACT", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
       { "name": "ARPHELPLINK", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
-      { "name": "ARPREADME", "value": "https://github.com/maurice-daly/DriverAutomationTool#readme" },
-      { "name": "ARPURLINFOABOUT", "value": "https://github.com/maurice-daly/DriverAutomationTool" },
+      { "name": "ARPREADME", "value": "https://www.driverautomationtool.com/setup-guide" },
+      { "name": "ARPURLINFOABOUT", "value": "https://www.driverautomationtool.com" },
       { "name": "ARPURLUPDATEINFO", "value": "https://github.com/maurice-daly/DriverAutomationTool/releases" }
     ],
     "installDialog": {
       "packageDescription": "Automates OEM driver and BIOS package creation for Windows enterprise deployments.",
-      "publisherUrl": "https://github.com/maurice-daly/DriverAutomationTool",
+      "publisherUrl": "https://www.driverautomationtool.com",
       "releaseNotesUrl": "https://github.com/maurice-daly/DriverAutomationTool/releases"
     }
   }

@@ -1,5 +1,25 @@
 # MSI release and validation notes
 
+## Package and operations
+
+| Setting | Intended behavior |
+| --- | --- |
+| Scope and architecture | Per-machine x64; installs under `%ProgramFiles%\Driver Automation Tool`. DAT itself requires administrator privileges. This MSI does not provide per-user or native Arm64 installation. |
+| Identity | Product name and publisher: `Driver Automation Tool`; version: manifest's first three numeric components; stable upgrade code. |
+| Discovery | MSI-managed Add/Remove Programs entry, product code and version; icon, support link, homepage, documentation and release URL are configured. |
+| Shortcuts | Start menu and public desktop shortcuts launch the graphical tool with elevation. |
+| Operations | MSI install, repair, major upgrade and uninstall are intended to work through Windows Installer; quiet deployment uses `/qn /norestart`. |
+| Application mode | MSI quiet mode suppresses installer UI only. It does not start DAT or configure scheduled/headless builds. |
+| Data | Uninstall preserves DAT settings, generated data, custom paths and scheduled tasks. |
+| Updates | In-place ZIP self-updates are disabled for MSI installations; install a newer approved MSI separately. |
+
+These are configuration and design intentions, not proof of installed MSI
+behavior. Interactive UAC, actual upgrade/downgrade handling, shortcut
+launches, repair and management-system detection require disposable-host
+validation before production use.
+
+## Versioning and build
+
 The MSI `ProductVersion` is derived from the DAT module manifest's numeric
 `MAJOR.MINOR.PATCH` version. A SemVer prerelease or build-metadata suffix does
 not change that MSI version. Consequently, prerelease tags sharing the same
@@ -16,16 +36,30 @@ scenarios still require a successful runner execution; the test does not cover
 interactive elevation or UAC. Also test upgrades between prereleases with the
 same numeric version and from prerelease to stable on a disposable system.
 
-Release tags must point to a commit reachable from `master`. The workflow pins
-and SHA-256 verifies Master Packager Dev 2.4.0 before building. Push, tag, and
-manual builds require `VT_API_KEY`; any malicious or suspicious VirusTotal
-finding blocks the release. The unsigned MSI artifact is uploaded only after
-the successful validation steps.
+Pull requests affecting the application, installer or MSI
+tests run the regression harnesses and build an unsigned MSI. Tag pushes
+matching `v*` and manual dispatches also build; only tag runs publish releases.
+Release tags must point to a commit reachable from `master` and match the
+manifest's numeric version. The workflow pins
+and SHA-256 verifies Master Packager Dev 2.4.0 before building. Defender scans
+the unsigned MSI. The workflow does not submit installer contents to external
+scanning or signing services.
+Release checksums use the published MSI filename. The workflow currently
+produces unsigned packages; an approved signing process and validation of the
+final signed artifact are required before treating them as production-ready.
+Automatic unsigned publication is blocked unless the repository owner explicitly
+sets `DAT_ALLOW_UNSIGNED_RELEASE` to `true`; that opt-in does not sign the MSI.
 
 The package is configured for a per-machine x64 install, with Start menu and
 public desktop shortcuts, an icon, a branded install-dialog description, and
 Add/Remove Programs metadata. DAT requires administrator privileges to run;
-a per-user installation would not remove that requirement. The generated MSI
+a per-user installation would not remove that requirement. The MSI marks the
+installation as MSI-managed, disabling the standalone in-place updater and
+directing administrators to the releases page for approved MSI updates.
+The upstream API configuration contains authentication material and is not
+bundled; on a fresh machine without a cached configuration, API-dependent
+features may be unavailable when the configuration cannot be downloaded.
+This requires a maintainer-approved configuration design. The generated MSI
 and actual Add/Remove Programs values still need runner validation.
 
 Uninstall is intended to remove MSI-managed files and shortcuts only. It does
@@ -46,7 +80,7 @@ log directory exists. Use `/l*` instead of `/l*v` for non-verbose logging.
 Logging is not enabled automatically by this package.
 
 Installer-related pull requests build an unsigned MSI on GitHub-hosted Windows
-runners. They do not invoke VirusTotal or SignPath or publish a release. The
+runners. They do not publish a release. The
 uploaded unsigned artifact is untrusted PR output and is not a release.
 The guards in a pull request's workflow cannot defend against someone who can
 modify that workflow and is trusted to run same-repository workflows with

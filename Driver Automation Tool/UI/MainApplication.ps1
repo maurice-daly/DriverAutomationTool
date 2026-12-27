@@ -1,4 +1,4 @@
-<#
+﻿<#
     Driver Automation Tool v2.0 - Main Application
     Modern WPF UI with rounded design
     Author: Maurice Daly
@@ -32018,12 +32018,15 @@ $txt_AboutDataFolder = $Window.FindName('txt_AboutDataFolder')
 $txt_AboutInstallType.Text = switch ($script:InstallInfo.InstallType) {
     'Gallery' { "Installed from the PowerShell Gallery: $($script:InstallInfo.ProgramDirectory)" }
     'Module'  { "PowerShell module (not installed by PowerShellGet): $($script:InstallInfo.ProgramDirectory)" }
+    'MSI'     { "Windows Installer: $($script:InstallInfo.ProgramDirectory)" }
     default   { "Standalone: $($script:InstallInfo.ProgramDirectory)" }
 }
 $txt_AboutDataFolder.Text = "Data folder: $($global:DataDirectory)"
 $script:txt_ModuleUpdateCommand.Text = $script:InstallInfo.UpdateCommand
 if ($script:InstallInfo.InstallType -eq 'Module') {
     $script:txt_ModuleUpdateMessage.Text = 'This copy is a PowerShell module that was not installed from the PowerShell Gallery, so it is not updated in place. Install the Gallery version in an elevated PowerShell, then restart the tool:'
+} elseif ($script:InstallInfo.InstallType -eq 'MSI') {
+    $script:txt_ModuleUpdateMessage.Text = 'This copy is managed by Windows Installer and cannot update itself in place. Open the releases page and install an approved newer MSI:'
 }
 
 $Window.FindName('btn_OpenDataFolder').Add_Click({
@@ -32058,7 +32061,7 @@ function Show-DATModuleUpdateNotice {
     $script:btn_ApplyUpdate.Visibility = 'Collapsed'
     $script:txt_ModuleUpdateCommand.Text = [string]$UpdateInfo.UpdateCommand
     $script:pnl_ModuleUpdate.Visibility = 'Visible'
-    Write-DATActivityLog "Update available: v$($UpdateInfo.LatestVersion). This copy was installed as a PowerShell module, so it is not updated in place -- run '$($UpdateInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Level Info
+    Write-DATActivityLog "Update available: v$($UpdateInfo.LatestVersion). This managed copy is not updated in place -- $($UpdateInfo.UpdateCommand)" -Level Info
 }
 
 #region PowerShell Gallery migration and update
@@ -36801,8 +36804,13 @@ $Window.Add_ContentRendered({
             if ($galleryUpdate) { $script:GalleryUpdateVersion = [string]$startupUpdateInfo.LatestVersion }
             if ($moduleUpdate) {
                 # Say how to update it, and offer to copy the command
+                $managedUpdateMessage = if ($startupUpdateInfo.InstallType -eq 'MSI') {
+                    'This copy is managed by Windows Installer. Open the releases page and install an approved newer MSI:'
+                } else {
+                    'This copy is a PowerShell module that PowerShellGet did not install, so the tool cannot update it. Close the tool, run this command in an elevated PowerShell, then start the tool again:'
+                }
                 $copyConfirm = Show-DATConfirmDialog -Title 'Update Available' `
-                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`nThis copy is a PowerShell module that PowerShellGet did not install, so the tool cannot update it. Close the tool, run this command in an elevated PowerShell, then start the tool again:`n`n    $($startupUpdateInfo.UpdateCommand)" `
+                    -Message "A new version of the Driver Automation Tool is available.`n`nCurrent version: $($global:ScriptRelease.ToString(3))`nLatest version: $($startupUpdateInfo.LatestVersion)`n`n$managedUpdateMessage`n`n    $($startupUpdateInfo.UpdateCommand)" `
                     -Type Info -ConfirmLabel 'Copy Command' -CancelLabel 'Later'
                 if ($copyConfirm) {
                     try { [System.Windows.Clipboard]::SetText([string]$startupUpdateInfo.UpdateCommand) } catch { }
