@@ -22,10 +22,33 @@
       "name": "Driver Automation Tool",
       "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory (Get-Location).Path -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File Start-DriverAutomationTool.ps1'\"",
       "workingDirectory": "$.installDir",
+      "description": "Open the Driver Automation Tool graphical launcher",
       "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
     }
   ],
   "msi": {
-    "upgradeCode": "{177E82F1-8AA7-49F1-8745-49975CDBA4A9}"
+    "upgradeCode": "{177E82F1-8AA7-49F1-8745-49975CDBA4A9}",
+    "properties": [
+      { "name": "ARPCOMMENTS", "value": "Automates OEM driver and BIOS package creation." },
+      { "name": "ARPCONTACT", "value": "https://github.com/vartaxe/DriverAutomationTool/issues" },
+      { "name": "ARPHELPLINK", "value": "https://github.com/vartaxe/DriverAutomationTool/issues" },
+      { "name": "ARPREADME", "value": "https://github.com/vartaxe/DriverAutomationTool#readme" },
+      { "name": "ARPURLINFOABOUT", "value": "https://github.com/vartaxe/DriverAutomationTool" },
+      { "name": "ARPURLUPDATEINFO", "value": "https://github.com/vartaxe/DriverAutomationTool/releases" }
+    ],
+    "installDialog": {
+      "packageDescription": "Automates OEM driver and BIOS package creation for Windows enterprise deployments.",
+      "publisherUrl": "https://github.com/vartaxe",
+      "releaseNotesUrl": "https://github.com/vartaxe/DriverAutomationTool/releases"
+    },
+    "customActions": {
+      "powershell": [
+        {
+          "filePath": "installer\\Remove-DATMsiState.ps1",
+          "condition": "REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE",
+          "sequence": "EndOfExecution"
+        }
+      ]
+    }
   }
 }

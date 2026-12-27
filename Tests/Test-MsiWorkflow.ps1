@@ -2,6 +2,8 @@
 
 $workflowPath = Join-Path (Split-Path -Parent $PSScriptRoot) '.github\workflows\build-installer.yml'
 $workflow = Get-Content -LiteralPath $workflowPath -Raw
+$packagePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\package.json'
+$package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
 
 function Assert-Contains {
     param ([string]$Text, [string]$Expected, [string]$Description)
@@ -11,6 +13,14 @@ function Assert-Contains {
     }
     Write-Host "PASS: $Description"
 }
+
+Assert-Contains $package.msi.upgradeCode '{177E82F1-8AA7-49F1-8745-49975CDBA4A9}' 'package has a stable MSI upgrade code'
+Assert-Contains ($package.msi.properties | ConvertTo-Json -Depth 5) 'ARPHELPLINK' 'package defines ARP help metadata'
+Assert-Contains ($package.msi.properties | ConvertTo-Json -Depth 5) 'ARPURLUPDATEINFO' 'package defines ARP update metadata'
+Assert-Contains $package.msi.installDialog.packageDescription 'Automates OEM driver' 'package defines a visible description'
+Assert-Contains $package.shortcuts[0].description 'graphical launcher' 'shortcut defines a tooltip description'
+Assert-Contains ($package.msi.customActions.powershell[0].condition) 'REMOVE~="ALL"' 'uninstall cleanup is scoped to true uninstall'
+Assert-Contains ($package.msi.customActions.powershell[0].condition) 'NOT UPGRADINGPRODUCTCODE' 'uninstall cleanup is excluded from upgrades'
 
 $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:)')
 if (-not $trigger.Success) {
@@ -35,7 +45,7 @@ Assert-Contains $workflow 'VT_API_KEY is required' 'VirusTotal key is required f
 Assert-Contains $workflow '$stats.malicious -gt 0 -or $stats.suspicious -gt 0' 'malicious or suspicious VirusTotal detections block release'
 
 $smokeStep = @'
-      - name: Smoke test MSI install and uninstall
+      - name: Smoke test MSI lifecycle
         if: ${{ github.event_name == 'pull_request' }}
         shell: powershell
         run: .\installer\Test-MsiInstall.ps1
@@ -49,10 +59,14 @@ foreach ($required in @(
     '$env:GITHUB_EVENT_NAME -ne ''pull_request''',
     '$env:RUNNER_ENVIRONMENT -ne ''github-hosted''',
     'Refusing to overwrite an existing installation directory',
-    '(Get-MsiProductState) -ne -1',
+    'Get-MsiProductState -ProductCode $upgradeProductCode',
+    'Get-MsiProductState -ProductCode $currentProductCode',
+    "Invoke-MsiExec -Operation 'MSI upgrade'",
+    "Invoke-MsiExec -Operation 'MSI repair'",
+    "ARP uninstall entry",
     "InvokeMember('ProductState', 'GetProperty'",
     "'/i',",
-    "'/x', `$productCode",
+    "'/x', `$currentProductCode",
     "'/qn', '/norestart'",
     'Start-DriverAutomationTool.ps1',
     'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1',

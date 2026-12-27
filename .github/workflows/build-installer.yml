@@ -102,12 +102,25 @@ jobs:
           $buildArgs += @('--properties', "`$.version=$msiVersion")
           mpdev @buildArgs
           if ($LASTEXITCODE -ne 0) { throw "mpdev build failed with exit code $LASTEXITCODE" }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $core = [version]$msiVersion
+            if ($core.Build -lt 1) { throw "Cannot create an upgrade fixture below MSI version '$msiVersion'." }
+            $upgradeVersion = '{0}.{1}.{2}' -f $core.Major, $core.Minor, ($core.Build - 1)
+            $fixturePath = Join-Path $env:GITHUB_WORKSPACE 'installer\package-upgrade-fixture.json'
+            $fixture = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'installer\package.json') -Raw | ConvertFrom-Json
+            $fixture.version = $upgradeVersion
+            $fixture.outputDirectory = 'output-upgrade'
+            $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
+            mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0) { throw "mpdev upgrade fixture build failed with exit code $LASTEXITCODE" }
+            Remove-Item -LiteralPath $fixturePath -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Scan MSI with Microsoft Defender
         shell: powershell
         run: .\installer\Invoke-MsiDefenderScan.ps1
 
-      - name: Smoke test MSI install and uninstall
+      - name: Smoke test MSI lifecycle
         if: ${{ github.event_name == 'pull_request' }}
         shell: powershell
         run: .\installer\Test-MsiInstall.ps1
