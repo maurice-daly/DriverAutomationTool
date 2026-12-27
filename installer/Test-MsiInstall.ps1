@@ -16,8 +16,17 @@ if ($upgradePackages.Count -ne 1) {
 }
 
 $installDirectory = Join-Path $env:ProgramFiles 'Driver Automation Tool'
-if (Test-Path -LiteralPath $installDirectory) {
-    throw "Refusing to overwrite an existing installation directory: $installDirectory"
+$registryPath = 'HKLM:\SOFTWARE\DriverAutomationTool'
+$programDataMarker = Join-Path $env:ProgramData 'Driver Automation Tool\UpgradeTestMarker.txt'
+$sharedMarker = Join-Path $env:ProgramData 'DriverAutomationTool\UpgradeTestMarker.txt'
+$shortcuts = @(
+    (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Driver Automation Tool.lnk'),
+    (Join-Path $env:PUBLIC 'Desktop\Driver Automation Tool.lnk')
+)
+foreach ($path in @($installDirectory, $registryPath, $programDataMarker, $sharedMarker) + $shortcuts) {
+    if (Test-Path -LiteralPath $path) {
+        throw "Refusing to overwrite an existing installation directory or test resource: $path"
+    }
 }
 
 $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -83,11 +92,12 @@ try {
         throw "Upgrade fixture MSI product $upgradeProductCode is not installed."
     }
 
-    New-Item -LiteralPath 'HKLM:\SOFTWARE\DriverAutomationTool' -Force | Out-Null
-    Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DriverAutomationTool' -Name 'UpgradeTestMarker' -Value 'PreserveDuringUpgrade'
-    $programDataMarker = Join-Path $env:ProgramData 'DriverAutomationTool\UpgradeTestMarker.txt'
-    New-Item -LiteralPath (Split-Path -Parent $programDataMarker) -ItemType Directory -Force | Out-Null
-    Set-Content -LiteralPath $programDataMarker -Value 'PreserveDuringUpgrade'
+    New-Item -Path $registryPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $registryPath -Name 'UpgradeTestMarker' -Value 'PreserveDuringUpgrade'
+    foreach ($marker in @($programDataMarker, $sharedMarker)) {
+        New-Item -Path (Split-Path -Parent $marker) -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath $marker -Value 'PreserveDuringUpgrade'
+    }
 
     Invoke-MsiExec -Operation 'MSI upgrade' -Arguments @(
         '/i', ('"{0}"' -f $packages[0].FullName), '/qn', '/norestart',
@@ -109,11 +119,18 @@ try {
         }
     }
 
-    if ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DriverAutomationTool' -Name 'UpgradeTestMarker').UpgradeTestMarker -ne 'PreserveDuringUpgrade') {
+    if ((Get-ItemProperty -LiteralPath $registryPath -Name 'UpgradeTestMarker').UpgradeTestMarker -ne 'PreserveDuringUpgrade') {
         throw 'DAT registry settings were not preserved during upgrade.'
     }
-    if (-not (Test-Path -LiteralPath $programDataMarker -PathType Leaf)) {
-        throw 'DAT ProgramData state was not preserved during upgrade.'
+    foreach ($marker in @($programDataMarker, $sharedMarker)) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+            throw "DAT ProgramData state was not preserved during upgrade: $marker"
+        }
+    }
+    foreach ($shortcut in $shortcuts) {
+        if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
+            throw "MSI shortcut is missing: $shortcut"
+        }
     }
 
     $launcherPath = Join-Path $installDirectory 'Start-DriverAutomationTool.ps1'
@@ -132,23 +149,32 @@ try {
     }
     $arp = Get-ItemProperty -LiteralPath $arpKey
     foreach ($name in @('DisplayName', 'DisplayVersion', 'Publisher', 'InstallLocation', 'HelpLink', 'URLInfoAbout', 'URLUpdateInfo')) {
-        if ([string]::IsNullOrWhiteSpace([string]$arp.PSObject.Properties[$name].Value)) {
+        if ($null -eq $arp.PSObject.Properties[$name] -or [string]::IsNullOrWhiteSpace([string]$arp.PSObject.Properties[$name].Value)) {
             throw "ARP entry is missing '$name'."
         }
     }
+    if ($arp.Publisher -ne 'Driver Automation Tool') { throw "Unexpected ARP publisher: $($arp.Publisher)" }
+    if ($arp.HelpLink -ne 'https://github.com/maurice-daly/DriverAutomationTool/issues') { throw "Unexpected ARP help link: $($arp.HelpLink)" }
 
     Invoke-MsiExec -Operation 'MSI uninstall' -Arguments @(
         '/x', $currentProductCode, '/qn', '/norestart',
         '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-uninstall.log'))
     )
     if ((Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
-        (Test-Path -LiteralPath $installDirectory) -or
-        (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DriverAutomationTool') -or
-        (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DriverAutomationTool'))) {
-        throw "MSI uninstall verification failed for $currentProductCode or DAT-owned state."
+        (Test-Path -LiteralPath $installDirectory)) {
+        throw "MSI uninstall verification failed for $currentProductCode."
+    }
+    foreach ($shortcut in $shortcuts) {
+        if (Test-Path -LiteralPath $shortcut) { throw "MSI shortcut remains after uninstall: $shortcut" }
+    }
+    if ((Get-ItemProperty -LiteralPath $registryPath -Name 'UpgradeTestMarker').UpgradeTestMarker -ne 'PreserveDuringUpgrade') {
+        throw 'DAT registry settings were not preserved during uninstall.'
+    }
+    foreach ($marker in @($programDataMarker, $sharedMarker)) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "DAT state was not preserved during uninstall: $marker" }
     }
     $uninstallVerified = $true
-    Write-Host "MSI install, upgrade, repair, ARP detection, and uninstall verified."
+    Write-Host "MSI install, upgrade, repair, ARP detection, uninstall, and state preservation verified."
 } catch {
     $failure = $_
 } finally {

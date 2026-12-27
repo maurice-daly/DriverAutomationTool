@@ -19,8 +19,16 @@ Assert-Contains ($package.msi.properties | ConvertTo-Json -Depth 5) 'ARPHELPLINK
 Assert-Contains ($package.msi.properties | ConvertTo-Json -Depth 5) 'ARPURLUPDATEINFO' 'package defines ARP update metadata'
 Assert-Contains $package.msi.installDialog.packageDescription 'Automates OEM driver' 'package defines a visible description'
 Assert-Contains $package.shortcuts[0].description 'graphical launcher' 'shortcut defines a tooltip description'
-Assert-Contains ($package.msi.customActions.powershell[0].condition) 'REMOVE~="ALL"' 'uninstall cleanup is scoped to true uninstall'
-Assert-Contains ($package.msi.customActions.powershell[0].condition) 'NOT UPGRADINGPRODUCTCODE' 'uninstall cleanup is excluded from upgrades'
+if ($package.publisher -ne 'Driver Automation Tool') { throw 'FAILED: unexpected publisher' }
+if ($null -ne $package.msi.customActions) { throw 'FAILED: uninstall must not remove shared DAT state' }
+if (@($package.shortcuts | Where-Object { $_.location -eq '%PUBLIC%\Desktop' }).Count -ne 1 -or
+    @($package.shortcuts | Where-Object { $_.location -eq '%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs' }).Count -ne 1) {
+    throw 'FAILED: expected desktop and Start menu shortcuts'
+}
+foreach ($shortcut in $package.shortcuts) {
+    Assert-Contains $shortcut.arguments 'Join-Path $dir' 'launcher path is resolved before elevation'
+    Assert-Contains $shortcut.arguments '-NoShortcut' 'MSI launcher does not rewrite managed shortcuts'
+}
 
 $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:)')
 if (-not $trigger.Success) {
@@ -39,8 +47,10 @@ Assert-Contains $workflow '82dfdc333a67aa1a4a91744d5a154244880f63d5df63d246efd20
 Assert-Contains $workflow 'cdn.masterpackager.com' 'installer download is restricted to the official CDN'
 Assert-Contains $workflow 'Get-FileHash -LiteralPath $installerPath -Algorithm SHA256' 'installer download is SHA-256 verified'
 Assert-Contains $workflow 'System32\msiexec.exe' 'verified MSI is installed with Windows Installer'
-Assert-Contains $workflow 'Verify release tag is in main' 'tag releases require ancestry in main'
-Assert-Contains $workflow 'git merge-base --is-ancestor $env:GITHUB_SHA origin/main' 'tag target is checked against main'
+Assert-Contains $workflow 'Verify release tag is in master' 'tag releases require ancestry in master'
+Assert-Contains $workflow '+refs/heads/master:refs/remotes/origin/master' 'fetch updates the trusted branch reference'
+Assert-Contains $workflow 'git merge-base --is-ancestor $env:GITHUB_SHA origin/master' 'tag target is checked against master'
+Assert-Contains $workflow 'Scan upgrade fixture with Microsoft Defender' 'upgrade fixture is scanned before installation'
 Assert-Contains $workflow 'VT_API_KEY is required' 'VirusTotal key is required for release builds'
 Assert-Contains $workflow '$stats.malicious -gt 0 -or $stats.suspicious -gt 0' 'malicious or suspicious VirusTotal detections block release'
 
@@ -81,8 +91,8 @@ Write-Host 'PASS: MSI smoke test is PR-only and has preflight and cleanup guards
 $eventGuard = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
 $stepConditions = @{
     'Scan MSI with VirusTotal' = "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
-    'Sign MSI with SignPath' = "$eventGuard && vars.SIGNPATH_ORGANIZATION_ID != ''"
-    'Upload signed MSI' = "$eventGuard && vars.SIGNPATH_ORGANIZATION_ID != ''"
+    'Sign MSI with SignPath' = "$eventGuard && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''"
+    'Upload signed MSI' = "$eventGuard && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''"
 }
 foreach ($name in $stepConditions.Keys) {
     $pattern = '(?m)^      - name: ' + [regex]::Escape($name) + '\r?\n        if: \$\{\{ (?<condition>.*?) \}\}\r?$'

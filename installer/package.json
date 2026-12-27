@@ -5,7 +5,7 @@
   ],
   "outputDirectory": "output",
   "packageName": "Driver Automation Tool",
-  "publisher": "Vartaxe",
+  "publisher": "Driver Automation Tool",
   "version": "10.5.9",
   "platform": "x64",
   "installDir": "%ProgramFiles%\\Driver Automation Tool",
@@ -20,9 +20,19 @@
     {
       "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "name": "Driver Automation Tool",
-      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory (Get-Location).Path -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File Start-DriverAutomationTool.ps1'\"",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=[char]34; $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
       "workingDirectory": "$.installDir",
       "description": "Open the Driver Automation Tool graphical launcher",
+      "location": "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
+      "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
+    },
+    {
+      "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "name": "Driver Automation Tool",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"$q=[char]34; $dir=(Get-Location).Path; $script=Join-Path $dir 'Start-DriverAutomationTool.ps1'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $dir -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File '+$q+$script+$q+' -NoShortcut')\"",
+      "workingDirectory": "$.installDir",
+      "description": "Open the Driver Automation Tool graphical launcher",
+      "location": "%PUBLIC%\\Desktop",
       "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
     }
   ],
@@ -30,25 +40,16 @@
     "upgradeCode": "{177E82F1-8AA7-49F1-8745-49975CDBA4A9}",
     "properties": [
       { "name": "ARPCOMMENTS", "value": "Automates OEM driver and BIOS package creation." },
-      { "name": "ARPCONTACT", "value": "https://github.com/vartaxe/DriverAutomationTool/issues" },
-      { "name": "ARPHELPLINK", "value": "https://github.com/vartaxe/DriverAutomationTool/issues" },
-      { "name": "ARPREADME", "value": "https://github.com/vartaxe/DriverAutomationTool#readme" },
-      { "name": "ARPURLINFOABOUT", "value": "https://github.com/vartaxe/DriverAutomationTool" },
-      { "name": "ARPURLUPDATEINFO", "value": "https://github.com/vartaxe/DriverAutomationTool/releases" }
+      { "name": "ARPCONTACT", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
+      { "name": "ARPHELPLINK", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
+      { "name": "ARPREADME", "value": "https://github.com/maurice-daly/DriverAutomationTool#readme" },
+      { "name": "ARPURLINFOABOUT", "value": "https://github.com/maurice-daly/DriverAutomationTool" },
+      { "name": "ARPURLUPDATEINFO", "value": "https://github.com/maurice-daly/DriverAutomationTool/releases" }
     ],
     "installDialog": {
       "packageDescription": "Automates OEM driver and BIOS package creation for Windows enterprise deployments.",
-      "publisherUrl": "https://github.com/vartaxe",
-      "releaseNotesUrl": "https://github.com/vartaxe/DriverAutomationTool/releases"
-    },
-    "customActions": {
-      "powershell": [
-        {
-          "filePath": "installer\\Remove-DATMsiState.ps1",
-          "condition": "REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE",
-          "sequence": "EndOfExecution"
-        }
-      ]
+      "publisherUrl": "https://github.com/maurice-daly/DriverAutomationTool",
+      "releaseNotesUrl": "https://github.com/maurice-daly/DriverAutomationTool/releases"
     }
   }
 }

@@ -29,17 +29,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify release tag is in main
+      - name: Run MSI regression harnesses
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:Path = (Join-Path $env:ProgramFiles 'Git\bin') + ';' + $env:Path
+          .\Tests\Test-MsiVersion.ps1
+          .\Tests\Test-MsiWorkflow.ps1
+          .\Tests\Test-MsiDefenderScan.ps1
+
+      - name: Verify release tag is in master
         if: ${{ github.ref_type == 'tag' }}
         shell: powershell
         run: |
-          git fetch --quiet origin main
           if ((git rev-parse --is-shallow-repository) -eq 'true') {
-            git fetch --quiet --unshallow origin main
+            git fetch --quiet --unshallow origin '+refs/heads/master:refs/remotes/origin/master'
+          } else {
+            git fetch --quiet origin '+refs/heads/master:refs/remotes/origin/master'
           }
-          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch master ancestry.' }
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/master
           if ($LASTEXITCODE -ne 0) {
-            throw "Release tag $env:GITHUB_REF_NAME does not point to a commit in main."
+            throw "Release tag $env:GITHUB_REF_NAME does not point to a commit in master."
           }
 
       - name: Install Master Packager Dev
@@ -104,8 +115,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "mpdev build failed with exit code $LASTEXITCODE" }
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $core = [version]$msiVersion
-            if ($core.Build -lt 1) { throw "Cannot create an upgrade fixture below MSI version '$msiVersion'." }
-            $upgradeVersion = '{0}.{1}.{2}' -f $core.Major, $core.Minor, ($core.Build - 1)
+            if ($core.Build -gt 0) {
+              $upgradeVersion = '{0}.{1}.{2}' -f $core.Major, $core.Minor, ($core.Build - 1)
+            } elseif ($core.Minor -gt 0) {
+              $upgradeVersion = '{0}.{1}.65535' -f $core.Major, ($core.Minor - 1)
+            } elseif ($core.Major -gt 1) {
+              $upgradeVersion = '{0}.255.65535' -f ($core.Major - 1)
+            } else {
+              throw "Cannot create an upgrade fixture below MSI version '$msiVersion'."
+            }
             $fixturePath = Join-Path $env:GITHUB_WORKSPACE 'installer\package-upgrade-fixture.json'
             $fixture = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'installer\package.json') -Raw | ConvertFrom-Json
             $fixture.version = $upgradeVersion
@@ -119,6 +137,14 @@ jobs:
       - name: Scan MSI with Microsoft Defender
         shell: powershell
         run: .\installer\Invoke-MsiDefenderScan.ps1
+
+      - name: Scan upgrade fixture with Microsoft Defender
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath output-upgrade -Filter '*.msi' -File)
+          if ($fixtures.Count -ne 1) { throw "Expected one upgrade fixture; found $($fixtures.Count)." }
+          .\installer\Invoke-MsiDefenderScan.ps1 -MsiPath $fixtures[0].FullName
 
       - name: Smoke test MSI lifecycle
         if: ${{ github.event_name == 'pull_request' }}
@@ -165,7 +191,7 @@ jobs:
           if-no-files-found: error
 
       - name: Sign MSI with SignPath
-        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
         # signpath/github-action-submit-signing-request v2
         uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627
         with:
@@ -178,7 +204,7 @@ jobs:
           output-artifact-directory: signed
 
       - name: Upload signed MSI
-        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
         # actions/upload-artifact v7.0.2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
