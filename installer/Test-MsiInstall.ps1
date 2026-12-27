@@ -420,13 +420,16 @@ try {
             for ($index = 0; $index + 1 -lt $pending.Count; $index += 2) {
                 $source = [string]$pending[$index] -replace '^!?(\\\?\?\\)', ''
                 $destination = [string]$pending[$index + 1] -replace '^!?(\\\?\?\\)', ''
+                if ($source -like '*Driver Automation Tool*' -or $destination -like '*Driver Automation Tool*') {
+                    Write-Host "Pending MSI file operation: source='$source' destination='$destination' sourceExists=$($source -and (Test-Path -LiteralPath $source -PathType Leaf))"
+                }
                 if ($destination -ieq $launcherPath -and (Test-Path -LiteralPath $source -PathType Leaf) -and
                     (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -eq $currentLauncherHash) {
                     $replacementFound = $true
                     break
                 }
             }
-            if (-not $replacementFound) { throw 'No pending replacement containing the current launcher was found.' }
+            if (-not $replacementFound) { throw "No pending replacement containing the current launcher was found among $($pending.Count) registry entries." }
         }
     } else {
         throw "Unexpected locked-file upgrade exit code: $($lockedUpgrade.ExitCode)"
