@@ -20,7 +20,14 @@ Assert-Contains ($package.msi.properties | ConvertTo-Json -Depth 5) 'ARPURLUPDAT
 Assert-Contains $package.msi.installDialog.packageDescription 'Automates OEM driver' 'package defines a visible description'
 Assert-Contains $package.shortcuts[0].description 'graphical launcher' 'shortcut defines a tooltip description'
 if ($package.publisher -ne 'Driver Automation Tool') { throw 'FAILED: unexpected publisher' }
-if ($null -ne $package.msi.customActions) { throw 'FAILED: uninstall must not remove shared DAT state' }
+$actions = $package.msi.customActions
+if (@($actions.PSObject.Properties.Name).Count -ne 1 -or
+    @($actions.setProperty).Count -ne 1 -or
+    $actions.setProperty[0].propertyName -ne 'ARPINSTALLLOCATION' -or
+    $actions.setProperty[0].propertyValue -ne '[ProgramFiles64Folder]Driver Automation Tool' -or
+    $actions.setProperty[0].sequence -ne '1100') {
+    throw 'FAILED: unexpected MSI custom action'
+}
 foreach ($entry in @(
     @{ Source = 'installer\DAT-MSI.txt'; Target = '$.installDir\DAT-MSI.txt' }
 )) {

@@ -54,6 +54,15 @@
       "packageDescription": "Automates OEM driver and BIOS package creation for Windows enterprise deployments.",
       "publisherUrl": "https://www.driverautomationtool.com",
       "releaseNotesUrl": "https://github.com/maurice-daly/DriverAutomationTool/releases"
+    },
+    "customActions": {
+      "setProperty": [
+        {
+          "propertyName": "ARPINSTALLLOCATION",
+          "propertyValue": "[ProgramFiles64Folder]Driver Automation Tool",
+          "sequence": "1100"
+        }
+      ]
     }
   }
 }
