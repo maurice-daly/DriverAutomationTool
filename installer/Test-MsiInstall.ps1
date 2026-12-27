@@ -416,20 +416,25 @@ try {
                 throw 'The locked-file upgrade did not replace the launcher immediately without pending operations.'
             }
         } else {
-            $replacementFound = $false
+            $replacementIndex = -1
+            $removalIndex = -1
             for ($index = 0; $index + 1 -lt $pending.Count; $index += 2) {
-                $source = [string]$pending[$index] -replace '^!?(\\\?\?\\)', ''
-                $destination = [string]$pending[$index + 1] -replace '^!?(\\\?\?\\)', ''
+                $source = [string]$pending[$index] -replace '^(?:\*1)?!?\\\?\?\\', ''
+                $destination = [string]$pending[$index + 1] -replace '^(?:\*1)?!?\\\?\?\\', ''
                 if ($source -like '*Driver Automation Tool*' -or $destination -like '*Driver Automation Tool*') {
                     Write-Host "Pending MSI file operation: source='$source' destination='$destination' sourceExists=$($source -and (Test-Path -LiteralPath $source -PathType Leaf))"
                 }
+                if ($source -ieq $launcherPath -and [string]::IsNullOrEmpty($destination)) {
+                    $removalIndex = $index
+                }
                 if ($destination -ieq $launcherPath -and (Test-Path -LiteralPath $source -PathType Leaf) -and
                     (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -eq $currentLauncherHash) {
-                    $replacementFound = $true
-                    break
+                    $replacementIndex = $index
                 }
             }
-            if (-not $replacementFound) { throw "No pending replacement containing the current launcher was found among $($pending.Count) registry entries." }
+            if ($replacementIndex -lt 0 -or $replacementIndex -lt $removalIndex) {
+                throw "No final pending replacement containing the current launcher was found among $($pending.Count) registry entries."
+            }
         }
     } else {
         throw "Unexpected locked-file upgrade exit code: $($lockedUpgrade.ExitCode)"
