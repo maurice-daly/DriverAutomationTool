@@ -1,0 +1,90 @@
+﻿$ErrorActionPreference = 'Stop'
+
+$workflowPath = Join-Path (Split-Path -Parent $PSScriptRoot) '.github\workflows\build-installer.yml'
+$workflow = Get-Content -LiteralPath $workflowPath -Raw
+
+function Assert-Contains {
+    param ([string]$Text, [string]$Expected, [string]$Description)
+
+    if (-not $Text.Contains($Expected)) {
+        throw "FAILED: $Description"
+    }
+    Write-Host "PASS: $Description"
+}
+
+$trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:)')
+if (-not $trigger.Success) {
+    throw 'FAILED: workflow triggers not found'
+}
+foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', '.github/workflows/build-installer.yml')) {
+    Assert-Contains $trigger.Groups['body'].Value "'$path'" "PR includes $path"
+}
+Assert-Contains $trigger.Groups['body'].Value '  pull_request:' 'pull request trigger exists'
+Assert-Contains $workflow "REF_TYPE: `${{ github.event_name == 'pull_request' && 'branch' || github.ref_type }}" `
+    'PR merge ref is treated as a branch'
+Assert-Contains $workflow 'persist-credentials: false' 'checkout does not persist credentials'
+Assert-Contains $workflow 'runs-on: windows-2022' 'MSI build uses the supported Windows Server 2022 image'
+Assert-Contains $workflow 'mpdev_self_contained_x64_2.4.0.msi' 'installer uses a pinned Master Packager Dev release'
+Assert-Contains $workflow '82dfdc333a67aa1a4a91744d5a154244880f63d5df63d246efd20b1fdf7b2377' 'installer uses a pinned approved SHA-256'
+Assert-Contains $workflow 'cdn.masterpackager.com' 'installer download is restricted to the official CDN'
+Assert-Contains $workflow 'Get-FileHash -LiteralPath $installerPath -Algorithm SHA256' 'installer download is SHA-256 verified'
+Assert-Contains $workflow 'System32\msiexec.exe' 'verified MSI is installed with Windows Installer'
+Assert-Contains $workflow 'Verify release tag is in main' 'tag releases require ancestry in main'
+Assert-Contains $workflow 'git merge-base --is-ancestor $env:GITHUB_SHA origin/main' 'tag target is checked against main'
+Assert-Contains $workflow 'VT_API_KEY is required' 'VirusTotal key is required for release builds'
+Assert-Contains $workflow '$stats.malicious -gt 0 -or $stats.suspicious -gt 0' 'malicious or suspicious VirusTotal detections block release'
+
+$smokeStep = @'
+      - name: Smoke test MSI install and uninstall
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: .\installer\Test-MsiInstall.ps1
+'@
+if (-not $workflow.Replace("`r`n", "`n").Contains($smokeStep.Replace("`r`n", "`n"))) {
+    throw 'FAILED: MSI smoke test must run only for pull requests'
+}
+$smoke = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\Test-MsiInstall.ps1') -Raw
+foreach ($required in @(
+    '$env:GITHUB_ACTIONS -ne ''true''',
+    '$env:GITHUB_EVENT_NAME -ne ''pull_request''',
+    '$env:RUNNER_ENVIRONMENT -ne ''github-hosted''',
+    'Refusing to overwrite an existing installation directory',
+    '(Get-MsiProductState) -ne -1',
+    "InvokeMember('ProductState', 'GetProperty'",
+    "'/i',",
+    "'/x', `$productCode",
+    "'/qn', '/norestart'",
+    'Start-DriverAutomationTool.ps1',
+    'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1',
+    'UI\MainApplication.ps1',
+    'if ($installAttempted -and -not $uninstallVerified)',
+    "Invoke-MsiExec -Operation 'MSI cleanup'"
+)) {
+    Assert-Contains $smoke $required "smoke test contains $required"
+}
+Write-Host 'PASS: MSI smoke test is PR-only and has preflight and cleanup guards'
+
+$eventGuard = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+$stepConditions = @{
+    'Scan MSI with VirusTotal' = "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+    'Sign MSI with SignPath' = "$eventGuard && vars.SIGNPATH_ORGANIZATION_ID != ''"
+    'Upload signed MSI' = "$eventGuard && vars.SIGNPATH_ORGANIZATION_ID != ''"
+}
+foreach ($name in $stepConditions.Keys) {
+    $pattern = '(?m)^      - name: ' + [regex]::Escape($name) + '\r?\n        if: \$\{\{ (?<condition>.*?) \}\}\r?$'
+    $match = [regex]::Match($workflow, $pattern)
+    if (-not $match.Success -or $match.Groups['condition'].Value -cne $stepConditions[$name]) {
+        throw "FAILED: $name must have the expected non-PR event guard"
+    }
+    Write-Host "PASS: $name has the non-PR event guard"
+}
+
+$release = [regex]::Match($workflow, '(?ms)^  release:\r?\n(?<body>.*)$')
+if (-not $release.Success) {
+    throw 'FAILED: release job not found'
+}
+Assert-Contains $release.Groups['body'].Value `
+    ('if: ${{ ' + $eventGuard + " && github.ref_type == 'tag' }}") `
+    'release requires a push or manual dispatch on a tag'
+Assert-Contains $workflow 'name: Upload unsigned MSI' 'unsigned MSI artifact is available'
+Write-Host 'MSI workflow guard regression harness completed successfully.'

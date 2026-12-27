@@ -1,0 +1,31 @@
+{
+  "$schema": "https://www.masterpackager.com/support-master-packager-dev/mpdev-schema.json",
+  "outputTypes": [
+    "msi"
+  ],
+  "outputDirectory": "output",
+  "packageName": "Driver Automation Tool",
+  "publisher": "Vartaxe",
+  "version": "10.5.9",
+  "platform": "x64",
+  "installDir": "%ProgramFiles%\\Driver Automation Tool",
+  "icon": "Driver Automation Tool\\Branding\\DATLogo.ico",
+  "fileSystemEntries": [
+    {
+      "sourcePath": "Driver Automation Tool",
+      "targetPath": "$.installDir"
+    }
+  ],
+  "shortcuts": [
+    {
+      "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "name": "Driver Automation Tool",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -Command \"Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory (Get-Location).Path -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File Start-DriverAutomationTool.ps1'\"",
+      "workingDirectory": "$.installDir",
+      "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
+    }
+  ],
+  "msi": {
+    "upgradeCode": "{177E82F1-8AA7-49F1-8745-49975CDBA4A9}"
+  }
+}
