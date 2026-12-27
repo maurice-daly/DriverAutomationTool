@@ -72,10 +72,13 @@ function Get-MsiProductCode {
 $currentProductCode = Get-MsiProductCode -MsiPath $packages[0].FullName
 $upgradeProductCode = Get-MsiProductCode -MsiPath $upgradePackages[0].FullName
 $sameProductCode = Get-MsiProductCode -MsiPath $samePackages[0].FullName
+$currentVersion = [version](Get-MsiProperty -MsiPath $packages[0].FullName -Name 'ProductVersion')
+$upgradeVersion = [version](Get-MsiProperty -MsiPath $upgradePackages[0].FullName -Name 'ProductVersion')
+$sameVersion = [version](Get-MsiProperty -MsiPath $samePackages[0].FullName -Name 'ProductVersion')
 if ($currentProductCode -eq $sameProductCode -or $currentProductCode -eq $upgradeProductCode -or
-    (Get-MsiProperty -MsiPath $packages[0].FullName -Name 'ProductVersion') -ne
-    (Get-MsiProperty -MsiPath $samePackages[0].FullName -Name 'ProductVersion')) {
-    throw 'MSI fixtures do not have the expected distinct product codes and matching current versions.'
+    $sameProductCode -eq $upgradeProductCode -or $currentVersion -ne $sameVersion -or
+    $upgradeVersion -ge $currentVersion) {
+    throw 'MSI fixtures do not have the expected distinct product codes and version ordering.'
 }
 
 function Get-MsiProductState {
@@ -100,6 +103,15 @@ function Invoke-MsiExec {
     if ($process.ExitCode -ne 0) {
         throw "$Operation failed with msiexec exit code $($process.ExitCode)."
     }
+}
+
+function Get-InstalledFileHashes {
+    $hashes = @{}
+    foreach ($file in Get-ChildItem -LiteralPath $installDirectory -File -Recurse -Force) {
+        $relative = $file.FullName.Substring($installDirectory.Length).TrimStart('\')
+        $hashes[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    return $hashes
 }
 
 function New-MsiRollbackFixture {
@@ -155,7 +167,14 @@ try {
     }
 
     $launcherPath = Join-Path $installDirectory 'Start-DriverAutomationTool.ps1'
-    $oldLauncherHash = (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+    $oldFiles = Get-InstalledFileHashes
+    $oldArpKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$upgradeProductCode"
+    $oldArpVersion = (Get-ItemProperty -LiteralPath $oldArpKey -Name 'DisplayVersion').DisplayVersion
+    foreach ($shortcut in $shortcuts) {
+        if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
+            throw "Upgrade fixture shortcut is missing before rollback: $shortcut"
+        }
+    }
     New-MsiRollbackFixture -Path $failurePackage
     & (Join-Path $env:GITHUB_WORKSPACE 'installer\Invoke-MsiDefenderScan.ps1') -MsiPath $failurePackage
     $failureLog = Join-Path $env:RUNNER_TEMP 'dat-msi-rollback.log'
@@ -173,9 +192,31 @@ try {
     }
     if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne 5 -or
         (Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
-        -not (Test-Path -LiteralPath $launcherPath -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $oldLauncherHash) {
-        throw 'The previous MSI product and launcher were not restored after the failed upgrade.'
+        (Get-ItemProperty -LiteralPath $oldArpKey -Name 'DisplayVersion').DisplayVersion -ne $oldArpVersion) {
+        throw 'The previous MSI registration was not restored after the failed upgrade.'
+    }
+    $restoredFiles = Get-InstalledFileHashes
+    if ($oldFiles.Count -eq 0 -or $restoredFiles.Count -ne $oldFiles.Count) {
+        throw 'The previous installation file set was not restored after the failed upgrade.'
+    }
+    foreach ($relative in $oldFiles.Keys) {
+        if (-not $restoredFiles.ContainsKey($relative) -or $restoredFiles[$relative] -ne $oldFiles[$relative]) {
+            throw "The previous installation file was not restored after the failed upgrade: $relative"
+        }
+    }
+    foreach ($shortcut in $shortcuts) {
+        if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
+            throw "The previous MSI shortcut was not restored after the failed upgrade: $shortcut"
+        }
+    }
+    if ((Get-ItemProperty -LiteralPath $registryPath -Name 'UpgradeTestMarker').UpgradeTestMarker -ne 'PreserveDuringUpgrade') {
+        throw 'DAT registry settings were not preserved during rollback.'
+    }
+    foreach ($marker in @($programDataMarker, $sharedMarker)) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            (Get-Content -LiteralPath $marker -Raw).Trim() -ne 'PreserveDuringUpgrade') {
+            throw "DAT ProgramData state was not preserved during rollback: $marker"
+        }
     }
 
     Invoke-MsiExec -Operation 'MSI upgrade' -Arguments @(
@@ -229,6 +270,18 @@ try {
         (Get-MsiProductState -ProductCode $sameProductCode) -ne -1 -or
         (Get-MsiProductState -ProductCode $currentProductCode) -ne 5) {
         throw 'Same-version fixture did not safely reject the second product.'
+    }
+
+    $currentLauncherHash = (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+    $downgradeLog = Join-Path $env:RUNNER_TEMP 'dat-msi-downgrade.log'
+    $downgrade = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+        -ArgumentList @('/i', ('"{0}"' -f $upgradePackages[0].FullName), '/qn', '/norestart', '/l*v', ('"{0}"' -f $downgradeLog)) -Wait -PassThru
+    if ($downgrade.ExitCode -ne 1603 -or
+        (Get-Content -LiteralPath $downgradeLog -Raw) -notmatch 'A higher version is already installed\.' -or
+        (Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1 -or
+        (Get-MsiProductState -ProductCode $currentProductCode) -ne 5 -or
+        (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $currentLauncherHash) {
+        throw 'The older MSI did not safely reject a downgrade.'
     }
 
     $localPackage = $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($currentProductCode, 'LocalPackage'))
@@ -313,7 +366,7 @@ try {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "DAT state was not preserved during uninstall: $marker" }
     }
     $uninstallVerified = $true
-    Write-Host "MSI install, upgrade, repair, ARP detection, uninstall, and state preservation verified."
+    Write-Host 'MSI install, upgrade, rollback, version guards, repair, ARP detection, uninstall, and state preservation verified.'
 } catch {
     $failure = $_
 } finally {

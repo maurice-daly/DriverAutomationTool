@@ -15,7 +15,7 @@
 
 These are configuration and design intentions. A disposable hosted runner
 checks the MSI lifecycle for pull requests; a passing run applies only to
-that tested revision. Interactive UAC, shortcut launches, downgrade handling,
+that tested revision. Interactive UAC, shortcut launches,
 and management-system detection need separate validation before production use.
 
 ## Versioning and build
@@ -38,7 +38,9 @@ repair without the original source, and repairs and re-caches from that exact
 source. Require a successful runner execution for the revision being evaluated;
 the test also attempts a same-version install with a distinct ProductCode and
 injects a test-only failure after removal of the prior version, checking
-rollback. The test does not cover interactive elevation or UAC.
+rollback of installed file hashes, product registration, shortcuts and shared
+test markers. It also checks that the older fixture rejects a downgrade. The
+test does not cover interactive elevation or UAC.
 
 The UpgradeCode identifies the product family and must remain stable for major
 upgrades. The ProductCode identifies a product release; the PackageCode

@@ -97,6 +97,8 @@ foreach ($required in @(
     'New-MsiRollbackFixture',
     'RemoveExistingProducts',
     'DAT_TEST_FAIL',
+    'Get-InstalledFileHashes',
+    'dat-msi-downgrade.log',
     "Invoke-MsiExec -Operation 'MSI upgrade'",
     "Invoke-MsiExec -Operation 'MSI repair'",
     "ARP uninstall entry",
