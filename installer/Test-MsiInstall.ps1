@@ -14,6 +14,10 @@ $upgradePackages = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE
 if ($upgradePackages.Count -ne 1) {
     throw "Expected exactly one upgrade fixture MSI in output-upgrade; found $($upgradePackages.Count)."
 }
+$samePackages = @(Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'output-same-version') -Filter '*.msi' -File)
+if ($samePackages.Count -ne 1) {
+    throw "Expected exactly one same-version fixture MSI; found $($samePackages.Count)."
+}
 
 $installDirectory = Join-Path $env:ProgramFiles 'Driver Automation Tool'
 $registryPath = 'HKLM:\SOFTWARE\DriverAutomationTool'
@@ -22,6 +26,7 @@ $sharedMarker = Join-Path $env:ProgramData 'DriverAutomationTool\UpgradeTestMark
 $sourceDirectory = Join-Path $env:RUNNER_TEMP 'dat-msi-test-source'
 $sourcePackage = Join-Path $sourceDirectory 'DriverAutomationTool.msi'
 $unavailablePackage = Join-Path $sourceDirectory 'DriverAutomationTool.unavailable'
+$failurePackage = Join-Path $sourceDirectory 'DriverAutomationTool-failure.msi'
 $shortcuts = @(
     (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Driver Automation Tool.lnk'),
     (Join-Path $env:PUBLIC 'Desktop\Driver Automation Tool.lnk')
@@ -33,25 +38,30 @@ foreach ($path in @($installDirectory, $registryPath, $programDataMarker, $share
 }
 
 $installer = New-Object -ComObject WindowsInstaller.Installer
-function Get-MsiProductCode {
-    param ([Parameter(Mandatory)][string]$MsiPath)
+function Get-MsiProperty {
+    param ([Parameter(Mandatory)][string]$MsiPath, [Parameter(Mandatory)][ValidateSet('ProductCode', 'ProductVersion')][string]$Name)
     $database = $null
     $view = $null
     $record = $null
     try {
         $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($MsiPath, 0))
-        $query = "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'"
+        $query = "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '$Name'"
         $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @($query))
         [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
         $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-        if ($null -eq $record) { throw "MSI ProductCode is missing in $MsiPath." }
-        $rawProductCode = $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @(1))
+        if ($null -eq $record) { throw "MSI property $Name is missing in $MsiPath." }
+        return $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @(1))
     } finally {
         if ($null -ne $view) { [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) }
         foreach ($object in @($record, $view, $database)) {
             if ($null -ne $object) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
         }
     }
+}
+
+function Get-MsiProductCode {
+    param ([Parameter(Mandatory)][string]$MsiPath)
+    $rawProductCode = Get-MsiProperty -MsiPath $MsiPath -Name 'ProductCode'
     $guid = [guid]::Empty
     if (-not [guid]::TryParse($rawProductCode, [ref]$guid) -or $guid -eq [guid]::Empty) {
         throw "MSI ProductCode is invalid: $rawProductCode"
@@ -61,6 +71,12 @@ function Get-MsiProductCode {
 
 $currentProductCode = Get-MsiProductCode -MsiPath $packages[0].FullName
 $upgradeProductCode = Get-MsiProductCode -MsiPath $upgradePackages[0].FullName
+$sameProductCode = Get-MsiProductCode -MsiPath $samePackages[0].FullName
+if ($currentProductCode -eq $sameProductCode -or $currentProductCode -eq $upgradeProductCode -or
+    (Get-MsiProperty -MsiPath $packages[0].FullName -Name 'ProductVersion') -ne
+    (Get-MsiProperty -MsiPath $samePackages[0].FullName -Name 'ProductVersion')) {
+    throw 'MSI fixtures do not have the expected distinct product codes and matching current versions.'
+}
 
 function Get-MsiProductState {
     param ([Parameter(Mandatory)][string]$ProductCode)
@@ -68,7 +84,8 @@ function Get-MsiProductState {
 }
 
 if ((Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
-    (Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1) {
+    (Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1 -or
+    (Get-MsiProductState -ProductCode $sameProductCode) -ne -1) {
     throw 'Refusing to modify an existing MSI product.'
 }
 
@@ -82,6 +99,38 @@ function Invoke-MsiExec {
         -ArgumentList $Arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         throw "$Operation failed with msiexec exit code $($process.ExitCode)."
+    }
+}
+
+function New-MsiRollbackFixture {
+    param ([Parameter(Mandatory)][string]$Path)
+
+    Copy-Item -LiteralPath $sourcePackage -Destination $Path
+    $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($Path, 1))
+    try {
+        $queries = @(
+            "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Target``) VALUES ('DAT_TEST_FAIL', 19, 'Intentional rollback test failure.')",
+            "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Sequence``) VALUES ('DAT_TEST_FAIL', 1502)"
+        )
+        foreach ($query in $queries) {
+            $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @($query))
+            try {
+                [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+            } finally {
+                [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
+                [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            }
+        }
+        $summary = $database.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $database, @(1))
+        try {
+            [void]$summary.GetType().InvokeMember('Property', 'SetProperty', $null, $summary, @(9, [guid]::NewGuid().ToString('B').ToUpperInvariant()))
+            [void]$summary.GetType().InvokeMember('Persist', 'InvokeMethod', $null, $summary, $null)
+        } finally {
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)
+        }
+        [void]$database.GetType().InvokeMember('Commit', 'InvokeMethod', $null, $database, $null)
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
     }
 }
 
@@ -103,6 +152,27 @@ try {
     foreach ($marker in @($programDataMarker, $sharedMarker)) {
         New-Item -Path (Split-Path -Parent $marker) -ItemType Directory -Force | Out-Null
         Set-Content -LiteralPath $marker -Value 'PreserveDuringUpgrade'
+    }
+
+    $launcherPath = Join-Path $installDirectory 'Start-DriverAutomationTool.ps1'
+    $oldLauncherHash = (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+    New-MsiRollbackFixture -Path $failurePackage
+    & (Join-Path $env:GITHUB_WORKSPACE 'installer\Invoke-MsiDefenderScan.ps1') -MsiPath $failurePackage
+    $failureLog = Join-Path $env:RUNNER_TEMP 'dat-msi-rollback.log'
+    $failedUpgrade = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+        -ArgumentList @('/i', ('"{0}"' -f $failurePackage), '/qn', '/norestart', '/l*v', ('"{0}"' -f $failureLog)) -Wait -PassThru
+    $rollbackLog = Get-Content -LiteralPath $failureLog -Raw
+    if ($failedUpgrade.ExitCode -ne 1603 -or
+        $rollbackLog -notmatch ('RemoveExistingProducts: Application: ' + [regex]::Escape($upgradeProductCode)) -or
+        $rollbackLog -notmatch '(?s)Action ended [^\r\n]*: RemoveExistingProducts\. Return value 1\..*Action start [^\r\n]*: DAT_TEST_FAIL\.' -or
+        $rollbackLog -notmatch 'Intentional rollback test failure') {
+        throw 'Rollback fixture did not fail after successful RemoveExistingProducts execution.'
+    }
+    if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne 5 -or
+        (Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
+        -not (Test-Path -LiteralPath $launcherPath -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $oldLauncherHash) {
+        throw 'The previous MSI product and launcher were not restored after the failed upgrade.'
     }
 
     Invoke-MsiExec -Operation 'MSI upgrade' -Arguments @(
@@ -148,7 +218,16 @@ try {
         }
     }
 
-    $launcherPath = Join-Path $installDirectory 'Start-DriverAutomationTool.ps1'
+    $sameLog = Join-Path $env:RUNNER_TEMP 'dat-msi-same-version.log'
+    $sameInstall = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+        -ArgumentList @('/i', ('"{0}"' -f $samePackages[0].FullName), '/qn', '/norestart', '/l*v', ('"{0}"' -f $sameLog)) -Wait -PassThru
+    if ($sameInstall.ExitCode -ne 1603 -or
+        (Get-Content -LiteralPath $sameLog -Raw) -notmatch 'The same or a newer version is already installed\.' -or
+        (Get-MsiProductState -ProductCode $sameProductCode) -ne -1 -or
+        (Get-MsiProductState -ProductCode $currentProductCode) -ne 5) {
+        throw 'Same-version fixture did not safely reject the second product.'
+    }
+
     $localPackage = $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($currentProductCode, 'LocalPackage'))
     $cacheDirectory = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'Installer')).TrimEnd('\') + '\'
     if (-not [IO.Path]::GetFullPath($localPackage).StartsWith($cacheDirectory, [StringComparison]::OrdinalIgnoreCase) -or
@@ -237,7 +316,7 @@ try {
 } finally {
     if ($installAttempted -and -not $uninstallVerified) {
         try {
-            foreach ($registeredCode in @($upgradeProductCode, $currentProductCode)) {
+            foreach ($registeredCode in @($upgradeProductCode, $currentProductCode, $sameProductCode)) {
                 if ((Get-MsiProductState -ProductCode $registeredCode) -ne -1) {
                     Invoke-MsiExec -Operation 'MSI cleanup' -Arguments @('/x', $registeredCode, '/qn', '/norestart')
                     if ((Get-MsiProductState -ProductCode $registeredCode) -ne -1) {

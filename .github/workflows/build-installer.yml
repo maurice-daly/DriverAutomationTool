@@ -12,6 +12,7 @@ on:
       - 'Tests/Test-MsiVersion.ps1'
       - 'Tests/Test-MsiWorkflow.ps1'
       - 'Tests/Test-MsiInstallInfo.ps1'
+      - 'Tests/Test-MsiUpgradePolicy.ps1'
       - '.github/workflows/build-installer.yml'
   workflow_dispatch:
 
@@ -108,6 +109,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.event_name == 'pull_request' && 'branch' || github.ref_type }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $buildArgs = @('build', 'installer/package.json', '--working-dir', $env:GITHUB_WORKSPACE)
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'
           $versionResolver = Join-Path $env:GITHUB_WORKSPACE 'installer\Resolve-MsiVersion.ps1'
@@ -115,6 +117,10 @@ jobs:
           $buildArgs += @('--properties', "`$.version=$msiVersion")
           mpdev @buildArgs
           if ($LASTEXITCODE -ne 0) { throw "mpdev build failed with exit code $LASTEXITCODE" }
+          $current = @(Get-ChildItem -LiteralPath output -Filter '*.msi' -File)
+          if ($current.Count -ne 1) { throw "Expected one current MSI; found $($current.Count)." }
+          .\Tests\Test-MsiUpgradePolicy.ps1 -MsiPath $current[0].FullName
+          .\installer\Set-MsiUpgradePolicy.ps1 -MsiPath $current[0].FullName
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $core = [version]$msiVersion
             if ($core.Build -gt 0) {
@@ -133,6 +139,14 @@ jobs:
             $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
             mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
             if ($LASTEXITCODE -ne 0) { throw "mpdev upgrade fixture build failed with exit code $LASTEXITCODE" }
+            $fixture.version = $msiVersion
+            $fixture.outputDirectory = 'output-same-version'
+            $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
+            mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0) { throw "mpdev same-version fixture build failed with exit code $LASTEXITCODE" }
+            $same = @(Get-ChildItem -LiteralPath output-same-version -Filter '*.msi' -File)
+            if ($same.Count -ne 1) { throw "Expected one same-version fixture; found $($same.Count)." }
+            .\installer\Set-MsiUpgradePolicy.ps1 -MsiPath $same[0].FullName
             Remove-Item -LiteralPath $fixturePath -Force -ErrorAction SilentlyContinue
           }
 
@@ -146,6 +160,14 @@ jobs:
         run: |
           $fixtures = @(Get-ChildItem -LiteralPath output-upgrade -Filter '*.msi' -File)
           if ($fixtures.Count -ne 1) { throw "Expected one upgrade fixture; found $($fixtures.Count)." }
+          .\installer\Invoke-MsiDefenderScan.ps1 -MsiPath $fixtures[0].FullName
+
+      - name: Scan same-version fixture with Microsoft Defender
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath output-same-version -Filter '*.msi' -File)
+          if ($fixtures.Count -ne 1) { throw "Expected one same-version fixture; found $($fixtures.Count)." }
           .\installer\Invoke-MsiDefenderScan.ps1 -MsiPath $fixtures[0].FullName
 
       - name: Smoke test MSI lifecycle

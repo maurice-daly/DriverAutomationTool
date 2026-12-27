@@ -23,10 +23,11 @@ and management-system detection need separate validation before production use.
 The MSI `ProductVersion` is derived from the DAT module manifest's numeric
 `MAJOR.MINOR.PATCH` version. A SemVer prerelease or build-metadata suffix does
 not change that MSI version. Consequently, prerelease tags sharing the same
-numeric version can produce MSIs with the same `ProductVersion`; Windows
-Installer may not treat one such prerelease as an upgrade to another. Do not
-rely on same-version prerelease upgrades without verifying the actual installer
-behavior.
+numeric version can produce MSIs with the same `ProductVersion`. The build
+configures Windows Installer to reject another ProductCode with the same or a
+newer numeric version, rather than treating it as an upgrade. Increment the
+numeric version when shipping a new release; an equal-version rebuild is not
+an upgrade.
 
 Pull request builds are configured to run a silent lifecycle smoke test on a
 disposable GitHub-hosted runner. The test builds an earlier-version fixture and
@@ -35,19 +36,26 @@ uninstall, and preservation of settings and ProgramData markers. It also checks
 the registered Windows Installer cache, reinstalls the same MSI, observes
 repair without the original source, and repairs and re-caches from that exact
 source. Require a successful runner execution for the revision being evaluated;
-the test does not cover
-interactive elevation or UAC. Also test upgrades between prereleases with the
-same numeric version and from prerelease to stable on a disposable system.
+the test also attempts a same-version install with a distinct ProductCode and
+injects a test-only failure after removal of the prior version, checking
+rollback. The test does not cover interactive elevation or UAC.
 
 The UpgradeCode identifies the product family and must remain stable for major
 upgrades. The ProductCode identifies a product release; the PackageCode
 identifies an MSI package. Windows Installer registers these identities when
 installing; there is no central GUID reservation. Different builds can have
-different ProductCodes even when their numeric versions match. The current MSI
-does not identify equal-version builds as major upgrades. Same-version rebuild
-or prerelease installation behavior is not validated; do not assume these
-packages can replace each other. Publish and retain one exact artifact per
-release and resolve identity and prerelease policy before production use.
+different ProductCodes even when their numeric versions match. Equal-version
+packages are not major upgrades, and a distinct ProductCode is configured to be
+rejected. Publish and retain one exact artifact per release; repairing or
+reinstalling that exact MSI is a separate maintenance operation.
+
+The build adjusts the unsigned MSI database before scanning: the detect-only
+upgrade range includes its lower bound, and `RemoveExistingProducts` runs just
+after `InstallInitialize` so removal participates in rollback. It assigns a
+new PackageCode after the database change. The build rejects unexpected input
+table layouts instead of silently applying these changes. Validate a passing
+hosted-runner lifecycle on the specific release revision, and sign and validate
+the final artifact before publication.
 
 Pull requests affecting the application, installer or MSI
 tests run the regression harnesses and build an unsigned MSI. Tag pushes

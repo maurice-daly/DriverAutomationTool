@@ -49,7 +49,7 @@ $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:
 if (-not $trigger.Success) {
     throw 'FAILED: workflow triggers not found'
 }
-foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', 'Tests/Test-MsiInstallInfo.ps1', '.github/workflows/build-installer.yml')) {
+foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', 'Tests/Test-MsiInstallInfo.ps1', 'Tests/Test-MsiUpgradePolicy.ps1', '.github/workflows/build-installer.yml')) {
     Assert-Contains $trigger.Groups['body'].Value "'$path'" "PR includes $path"
 }
 Assert-Contains $trigger.Groups['body'].Value '  pull_request:' 'pull request trigger exists'
@@ -66,6 +66,12 @@ Assert-Contains $workflow 'Verify release tag is in master' 'tag releases requir
 Assert-Contains $workflow '+refs/heads/master:refs/remotes/origin/master' 'fetch updates the trusted branch reference'
 Assert-Contains $workflow 'git merge-base --is-ancestor $env:GITHUB_SHA origin/master' 'tag target is checked against master'
 Assert-Contains $workflow 'Scan upgrade fixture with Microsoft Defender' 'upgrade fixture is scanned before installation'
+Assert-Contains $workflow 'Scan same-version fixture with Microsoft Defender' 'same-version fixture is scanned before installation'
+$policyPosition = $workflow.IndexOf('.\installer\Set-MsiUpgradePolicy.ps1')
+if ($policyPosition -lt 0 -or $policyPosition -ge $workflow.IndexOf('      - name: Scan MSI with Microsoft Defender') -or
+    -not $workflow.Contains('.\Tests\Test-MsiUpgradePolicy.ps1 -MsiPath')) {
+    throw 'FAILED: MSI policy must be checked and applied before scanning'
+}
 if ($workflow -match 'signpath|virustotal') { throw 'FAILED: workflow must not submit package contents to third parties' }
 Assert-Contains $workflow 'sha256sum DriverAutomationTool.msi' 'release checksum names the published file'
 Assert-Contains $workflow 'DAT_ALLOW_UNSIGNED_RELEASE' 'unsigned publication requires explicit opt-in'
@@ -87,6 +93,10 @@ foreach ($required in @(
     'Refusing to overwrite an existing installation directory',
     'Get-MsiProductState -ProductCode $upgradeProductCode',
     'Get-MsiProductState -ProductCode $currentProductCode',
+    'Get-MsiProductState -ProductCode $sameProductCode',
+    'New-MsiRollbackFixture',
+    'RemoveExistingProducts',
+    'DAT_TEST_FAIL',
     "Invoke-MsiExec -Operation 'MSI upgrade'",
     "Invoke-MsiExec -Operation 'MSI repair'",
     "ARP uninstall entry",
