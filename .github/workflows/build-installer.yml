@@ -202,9 +202,21 @@ jobs:
           path: output/*.msi
           if-no-files-found: error
 
+  test-release-guard:
+    name: Test release guard on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test tag verification
+        run: pwsh -NoProfile -File ./Tests/Test-ReleaseTag.ps1
+
   release:
     name: Publish GitHub release
-    needs: msi
+    needs: [msi, test-release-guard]
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
