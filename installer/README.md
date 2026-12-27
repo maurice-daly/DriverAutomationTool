@@ -41,7 +41,9 @@ injects a test-only failure after removal of the prior version, checking
 rollback of installed file hashes, product registration, shortcuts and shared
 test markers. It also checks that the older fixture rejects a downgrade. The
 test exercises an upgrade with a locked launcher and records the exit code; it
-does not check post-reboot completion or interactive elevation and UAC.
+uses distinct launcher bytes for the older fixture and checks either immediate
+replacement or a pending replacement containing the current launcher. It does
+not check post-reboot completion or interactive elevation and UAC.
 
 The UpgradeCode identifies the product family and must remain stable for major
 upgrades. The ProductCode identifies a product release; the PackageCode

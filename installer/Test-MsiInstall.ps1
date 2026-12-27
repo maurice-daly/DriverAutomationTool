@@ -377,6 +377,9 @@ try {
         '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-lock-install.log'))
     )
     $lockedHash = (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+    if ($lockedHash -eq $currentLauncherHash) {
+        throw 'The older fixture launcher must differ from the current payload.'
+    }
     $lockedLog = Join-Path $env:RUNNER_TEMP 'dat-msi-locked-upgrade.log'
     $stream = [IO.File]::Open($launcherPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
@@ -402,16 +405,28 @@ try {
     } elseif ($lockedUpgrade.ExitCode -eq 0 -or $lockedUpgrade.ExitCode -eq 3010) {
         if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1 -or
             (Get-MsiProductState -ProductCode $currentProductCode) -ne 5 -or
-            -not (Test-Path -LiteralPath $launcherPath -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $lockedHash) {
+            -not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
             throw 'The locked-file upgrade reported success without the expected product and launcher.'
         }
+        $sessionManager = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+        $pending = @($sessionManager.GetValue('PendingFileRenameOperations'))
         if ($lockedUpgrade.ExitCode -eq 0) {
-            $sessionManager = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-            $pending = @($sessionManager.GetValue('PendingFileRenameOperations'))
-            if (@($pending | Where-Object { $_ -and $_.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
-                throw 'The locked-file upgrade reported success without a restart but scheduled the launcher for replacement or removal.'
+            if ((Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $currentLauncherHash -or
+                @($pending | Where-Object { $_ -and $_.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
+                throw 'The locked-file upgrade did not replace the launcher immediately without pending operations.'
             }
+        } else {
+            $replacementFound = $false
+            for ($index = 0; $index + 1 -lt $pending.Count; $index += 2) {
+                $source = [string]$pending[$index] -replace '^!?(\\\?\?\\)', ''
+                $destination = [string]$pending[$index + 1] -replace '^!?(\\\?\?\\)', ''
+                if ($destination -ieq $launcherPath -and (Test-Path -LiteralPath $source -PathType Leaf) -and
+                    (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -eq $currentLauncherHash) {
+                    $replacementFound = $true
+                    break
+                }
+            }
+            if (-not $replacementFound) { throw 'No pending replacement containing the current launcher was found.' }
         }
     } else {
         throw "Unexpected locked-file upgrade exit code: $($lockedUpgrade.ExitCode)"

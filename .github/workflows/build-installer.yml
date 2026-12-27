@@ -136,9 +136,15 @@ jobs:
             $fixture = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'installer\package.json') -Raw | ConvertFrom-Json
             $fixture.version = $upgradeVersion
             $fixture.outputDirectory = 'output-upgrade'
+            $fixturePayload = Join-Path $env:GITHUB_WORKSPACE 'dat-msi-upgrade-fixture'
+            if (Test-Path -LiteralPath $fixturePayload) { throw 'Upgrade fixture payload directory already exists.' }
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool') -Destination $fixturePayload -Recurse
+            Add-Content -LiteralPath (Join-Path $fixturePayload 'Start-DriverAutomationTool.ps1') -Value '# Older MSI test fixture' -Encoding utf8
+            $fixture.fileSystemEntries[0].sourcePath = 'dat-msi-upgrade-fixture'
             $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
             mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
             if ($LASTEXITCODE -ne 0) { throw "mpdev upgrade fixture build failed with exit code $LASTEXITCODE" }
+            $fixture.fileSystemEntries[0].sourcePath = 'Driver Automation Tool'
             $fixture.version = $msiVersion
             $fixture.outputDirectory = 'output-same-version'
             $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
@@ -148,6 +154,7 @@ jobs:
             if ($same.Count -ne 1) { throw "Expected one same-version fixture; found $($same.Count)." }
             .\installer\Set-MsiUpgradePolicy.ps1 -MsiPath $same[0].FullName
             Remove-Item -LiteralPath $fixturePath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $fixturePayload -Recurse -Force
           }
 
       - name: Scan MSI with Microsoft Defender
