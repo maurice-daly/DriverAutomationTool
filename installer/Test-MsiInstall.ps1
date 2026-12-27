@@ -162,9 +162,12 @@ try {
     $failedUpgrade = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
         -ArgumentList @('/i', ('"{0}"' -f $failurePackage), '/qn', '/norestart', '/l*v', ('"{0}"' -f $failureLog)) -Wait -PassThru
     $rollbackLog = Get-Content -LiteralPath $failureLog -Raw
+    $removalPattern = '(?s)Action start [^\r\n]*: RemoveExistingProducts\..*?\*{7}\s+Product: ' +
+        [regex]::Escape($upgradeProductCode) + '.*?Command Line: UPGRADINGPRODUCTCODE=' +
+        [regex]::Escape($currentProductCode) + '[^\r\n]*\bREMOVE=ALL\b.*?' +
+        'Action ended [^\r\n]*: RemoveExistingProducts\. Return value 1\..*?Action start [^\r\n]*: DAT_TEST_FAIL\.'
     if ($failedUpgrade.ExitCode -ne 1603 -or
-        $rollbackLog -notmatch ('RemoveExistingProducts: Application: ' + [regex]::Escape($upgradeProductCode)) -or
-        $rollbackLog -notmatch '(?s)Action ended [^\r\n]*: RemoveExistingProducts\. Return value 1\..*Action start [^\r\n]*: DAT_TEST_FAIL\.' -or
+        $rollbackLog -notmatch $removalPattern -or
         $rollbackLog -notmatch 'Intentional rollback test failure') {
         throw 'Rollback fixture did not fail after successful RemoveExistingProducts execution.'
     }
