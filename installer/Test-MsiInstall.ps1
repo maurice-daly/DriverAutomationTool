@@ -19,11 +19,14 @@ $installDirectory = Join-Path $env:ProgramFiles 'Driver Automation Tool'
 $registryPath = 'HKLM:\SOFTWARE\DriverAutomationTool'
 $programDataMarker = Join-Path $env:ProgramData 'Driver Automation Tool\UpgradeTestMarker.txt'
 $sharedMarker = Join-Path $env:ProgramData 'DriverAutomationTool\UpgradeTestMarker.txt'
+$sourceDirectory = Join-Path $env:RUNNER_TEMP 'dat-msi-test-source'
+$sourcePackage = Join-Path $sourceDirectory 'DriverAutomationTool.msi'
+$unavailablePackage = Join-Path $sourceDirectory 'DriverAutomationTool.unavailable'
 $shortcuts = @(
     (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Driver Automation Tool.lnk'),
     (Join-Path $env:PUBLIC 'Desktop\Driver Automation Tool.lnk')
 )
-foreach ($path in @($installDirectory, $registryPath, $programDataMarker, $sharedMarker) + $shortcuts) {
+foreach ($path in @($installDirectory, $registryPath, $programDataMarker, $sharedMarker, $sourceDirectory) + $shortcuts) {
     if (Test-Path -LiteralPath $path) {
         throw "Refusing to overwrite an existing installation directory or test resource: $path"
     }
@@ -69,6 +72,9 @@ if ((Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
     throw 'Refusing to modify an existing MSI product.'
 }
 
+New-Item -Path $sourceDirectory -ItemType Directory | Out-Null
+Copy-Item -LiteralPath $packages[0].FullName -Destination $sourcePackage
+
 function Invoke-MsiExec {
     param ([string[]]$Arguments, [string]$Operation)
 
@@ -100,7 +106,7 @@ try {
     }
 
     Invoke-MsiExec -Operation 'MSI upgrade' -Arguments @(
-        '/i', ('"{0}"' -f $packages[0].FullName), '/qn', '/norestart',
+        '/i', ('"{0}"' -f $sourcePackage), '/qn', '/norestart',
         '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-upgrade.log'))
     )
     if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1) {
@@ -143,9 +149,45 @@ try {
     }
 
     $launcherPath = Join-Path $installDirectory 'Start-DriverAutomationTool.ps1'
+    $localPackage = $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($currentProductCode, 'LocalPackage'))
+    $cacheDirectory = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'Installer')).TrimEnd('\') + '\'
+    if (-not [IO.Path]::GetFullPath($localPackage).StartsWith($cacheDirectory, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath $localPackage -PathType Leaf)) {
+        throw 'Windows Installer did not register a local cached package in the expected runner cache.'
+    }
+
+    Invoke-MsiExec -Operation 'same MSI reinstall' -Arguments @(
+        '/i', ('"{0}"' -f $sourcePackage), '/qn', '/norestart',
+        '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-reinstall.log'))
+    )
+    if ((Get-MsiProductState -ProductCode $currentProductCode) -ne 5) {
+        throw 'The original MSI is not registered after reinstall.'
+    }
+
     Remove-Item -LiteralPath $launcherPath -Force
+    $offlineLog = Join-Path $env:RUNNER_TEMP 'dat-msi-offline-repair.log'
+    Move-Item -LiteralPath $sourcePackage -Destination $unavailablePackage
+    try {
+        $offlineRepair = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+            -ArgumentList @('/fa', $currentProductCode, '/qn', '/norestart', '/l*v', ('"{0}"' -f $offlineLog)) -Wait -PassThru
+    } finally {
+        Move-Item -LiteralPath $unavailablePackage -Destination $sourcePackage
+    }
+    if ($offlineRepair.ExitCode -eq 0) {
+        if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
+            throw 'Offline repair reported success but did not restore the launcher.'
+        }
+        Write-Host 'Repair without the original source succeeded on this runner.'
+    } elseif ($offlineRepair.ExitCode -eq 1612 -or
+        ($offlineRepair.ExitCode -eq 1603 -and (Get-Content -LiteralPath $offlineLog -Raw) -match '1706')) {
+        Write-Host "Repair without the original source requires source media (exit $($offlineRepair.ExitCode))."
+    } else {
+        throw "Unexpected offline repair failure: $($offlineRepair.ExitCode)."
+    }
+
+    if (Test-Path -LiteralPath $launcherPath) { Remove-Item -LiteralPath $launcherPath -Force }
     Invoke-MsiExec -Operation 'MSI repair' -Arguments @(
-        '/fa', ('"{0}"' -f $packages[0].FullName), '/qn', '/norestart',
+        '/fvomus', ('"{0}"' -f $sourcePackage), '/qn', '/norestart',
         '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-repair.log'))
     )
     if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {

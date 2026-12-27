@@ -31,10 +31,23 @@ behavior.
 Pull request builds are configured to run a silent lifecycle smoke test on a
 disposable GitHub-hosted runner. The test builds an earlier-version fixture and
 checks install, upgrade, repair, Add/Remove Programs metadata, shortcuts,
-uninstall, and preservation of settings and ProgramData markers. Require a
-successful runner execution for the revision being evaluated; the test does not cover
+uninstall, and preservation of settings and ProgramData markers. It also checks
+the registered Windows Installer cache, reinstalls the same MSI, observes
+repair without the original source, and repairs and re-caches from that exact
+source. Require a successful runner execution for the revision being evaluated;
+the test does not cover
 interactive elevation or UAC. Also test upgrades between prereleases with the
 same numeric version and from prerelease to stable on a disposable system.
+
+The UpgradeCode identifies the product family and must remain stable for major
+upgrades. The ProductCode identifies a product release; the PackageCode
+identifies an MSI package. Windows Installer registers these identities when
+installing; there is no central GUID reservation. Different builds can have
+different ProductCodes even when their numeric versions match. The current MSI
+does not identify equal-version builds as major upgrades. Same-version rebuild
+or prerelease installation behavior is not validated; do not assume these
+packages can replace each other. Publish and retain one exact artifact per
+release and resolve identity and prerelease policy before production use.
 
 Pull requests affecting the application, installer or MSI
 tests run the regression harnesses and build an unsigned MSI. Tag pushes
@@ -78,6 +91,25 @@ msiexec.exe /x "{PRODUCT-CODE}" /qn /norestart /l*v "C:\Temp\DAT-uninstall.log"
 Replace the product code with the installed MSI's product code and ensure the
 log directory exists. Use `/l*` instead of `/l*v` for non-verbose logging.
 Logging is not enabled automatically by this package.
+
+Windows Installer manages its own cache, normally `%windir%\Installer`; do not
+copy files there or delete its contents. Its registered source list normally
+starts with the original MSI location. A cache entry does not guarantee that
+the file payload is available for offline repair, so retain the exact released
+MSI in a trusted, access-controlled location. With that original source
+available, `msiexec /fvomus "DAT.msi" /qn /norestart /l*v "C:\Temp\DAT-recache.log"`
+requests repair and re-caching. Do not use the `v` option for first install.
+`REINSTALLMODE=vamus` additionally forces every file to be reinstalled; it is
+not the default and may overwrite newer files. Re-caching does not guarantee
+recovery from a damaged or missing Windows Installer cache.
+
+The MSI sets `REBOOT=ReallySuppress` and
+`MSIRESTARTMANAGERCONTROL=DisableShutdown`. Windows Installer can detect files
+in use but is not configured to close applications via Restart Manager. A
+suppressed restart can still be required. Deployment systems should interpret
+`3010` as success requiring restart, `1641` as success with restart initiated,
+and `1618` as another installation in progress. Locked-file behavior and
+post-restart completion still require testing.
 
 Installer-related pull requests build an unsigned MSI on GitHub-hosted Windows
 runners. They do not publish a release. The
