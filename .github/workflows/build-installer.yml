@@ -13,6 +13,7 @@ on:
       - 'Tests/Test-MsiWorkflow.ps1'
       - 'Tests/Test-MsiInstallInfo.ps1'
       - 'Tests/Test-MsiUpgradePolicy.ps1'
+      - 'Tests/Test-ReleaseTag.ps1'
       - '.github/workflows/build-installer.yml'
   workflow_dispatch:
 
@@ -40,6 +41,7 @@ jobs:
           .\Tests\Test-MsiWorkflow.ps1
           .\Tests\Test-MsiDefenderScan.ps1
           .\Tests\Test-MsiInstallInfo.ps1
+          .\Tests\Test-ReleaseTag.ps1
 
       - name: Verify release tag is in master
         if: ${{ github.ref_type == 'tag' }}
@@ -208,6 +210,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out built revision
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Download MSI
         # actions/download-artifact v8.0.2
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -237,5 +246,7 @@ jobs:
           flags=(--draft)
           TAG_VERSION="${TAG%%+*}"
           [[ "$TAG_VERSION" == *-* ]] && flags+=(--prerelease)
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/installer/Assert-ReleaseTag.ps1" \
+            -Repository "$GH_REPO" -Tag "$TAG" -ExpectedCommit "$GITHUB_SHA"
           gh release create "$TAG" *.msi SHA256SUMS.txt "${flags[@]}" --verify-tag --title "$TAG" \
             --notes "Per-machine x64 MSI built by the build-installer workflow. **Unsigned**: Windows SmartScreen may warn. Silent install: msiexec /i <file>.msi /qn /norestart. Verify the download against SHA256SUMS.txt. Licensed under PolyForm Shield 1.0.0."

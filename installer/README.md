@@ -76,6 +76,9 @@ final signed artifact are required before treating them as production-ready.
 Automatic unsigned release creation is blocked unless the repository owner
 explicitly sets `DAT_ALLOW_UNSIGNED_RELEASE` to `true`. Even with this opt-in,
 the workflow creates only a draft release; it does not sign the MSI.
+Immediately before release creation, the workflow checks that the current tag
+still resolves to the commit that was built. Protect release tags against
+changes: this check cannot prevent a tag from moving after it runs.
 
 The package is configured for a per-machine x64 install, with Start menu and
 public desktop shortcuts, an icon, a branded install-dialog description, and

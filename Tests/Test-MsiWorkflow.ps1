@@ -50,7 +50,7 @@ $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:
 if (-not $trigger.Success) {
     throw 'FAILED: workflow triggers not found'
 }
-foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', 'Tests/Test-MsiInstallInfo.ps1', 'Tests/Test-MsiUpgradePolicy.ps1', '.github/workflows/build-installer.yml')) {
+foreach ($path in @('Driver Automation Tool/**', 'installer/**', 'Tests/Test-MsiDefenderScan.ps1', 'Tests/Test-MsiVersion.ps1', 'Tests/Test-MsiWorkflow.ps1', 'Tests/Test-MsiInstallInfo.ps1', 'Tests/Test-MsiUpgradePolicy.ps1', 'Tests/Test-ReleaseTag.ps1', '.github/workflows/build-installer.yml')) {
     Assert-Contains $trigger.Groups['body'].Value "'$path'" "PR includes $path"
 }
 Assert-Contains $trigger.Groups['body'].Value '  pull_request:' 'pull request trigger exists'
@@ -77,6 +77,8 @@ if ($workflow -match 'signpath|virustotal') { throw 'FAILED: workflow must not s
 Assert-Contains $workflow 'sha256sum DriverAutomationTool.msi' 'release checksum names the published file'
 Assert-Contains $workflow 'DAT_ALLOW_UNSIGNED_RELEASE' 'unsigned publication requires explicit opt-in'
 Assert-Contains $workflow 'flags=(--draft)' 'unsigned release is always created as a draft'
+Assert-Contains $workflow 'installer/Assert-ReleaseTag.ps1' 'release verifies the current tag target'
+Assert-Contains $workflow '.\Tests\Test-ReleaseTag.ps1' 'tag verification regression tests run'
 
 $smokeStep = @'
       - name: Smoke test MSI lifecycle
