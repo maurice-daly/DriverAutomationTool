@@ -32011,6 +32011,17 @@ $script:txt_UpdateProgress = $Window.FindName('txt_UpdateProgress')
 # for every install type; a PowerShell Gallery install is updated with Update-Module rather than
 # by the in-place self-update, because PowerShellGet manages its versioned module folder.
 $script:InstallInfo = Get-DATInstallInfo
+function Set-DATShortcutLocationForInstall {
+    param ($InstallType, $Description, $Options)
+
+    if ($InstallType -eq 'MSI') {
+        $Description.Text = 'Windows Installer manages the Public desktop and Start menu shortcuts for this installation.'
+        $Options.Visibility = 'Collapsed'
+    }
+}
+Set-DATShortcutLocationForInstall -InstallType $script:InstallInfo.InstallType `
+    -Description ($Window.FindName('txt_ShortcutLocationDescription')) `
+    -Options ($Window.FindName('grid_ShortcutLocation'))
 $script:pnl_ModuleUpdate = $Window.FindName('pnl_ModuleUpdate')
 $script:txt_ModuleUpdateCommand = $Window.FindName('txt_ModuleUpdateCommand')
 $script:txt_ModuleUpdateMessage = $Window.FindName('txt_ModuleUpdateMessage')
@@ -34960,7 +34971,9 @@ try {
 
         # Restore Desktop Shortcut location
         Write-Host "  Shortcut      : " -NoNewline -ForegroundColor DarkGray
-        if ($savedConfig.DesktopShortcutCurrentUserOnly -eq 1) {
+        if ($script:InstallInfo.InstallType -eq 'MSI') {
+            Write-Host "Managed by Windows Installer" -ForegroundColor White
+        } elseif ($savedConfig.DesktopShortcutCurrentUserOnly -eq 1) {
             $chk_ShortcutCurrentUserOnly.IsChecked = $true
             Write-Host "Current user's desktop" -ForegroundColor White
         } else {

@@ -10,6 +10,56 @@ foreach ($name in @('Get-DATInstallInfo', 'Update-DATApplication', 'ConvertTo-DA
     if ($null -eq $definition) { throw "Missing function $name" }
     Invoke-Expression $definition.Extent.Text
 }
+$uiPath = Join-Path $repoRoot 'Driver Automation Tool\UI\MainApplication.ps1'
+$uiAst = [System.Management.Automation.Language.Parser]::ParseFile($uiPath, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { throw 'Application UI has PowerShell parse errors.' }
+$shortcutFunction = $uiAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-DATShortcutLocationForInstall' }, $true)
+if ($null -eq $shortcutFunction) { throw 'Missing shortcut UI configuration function.' }
+Invoke-Expression $shortcutFunction.Extent.Text
+$xamlPath = Join-Path $repoRoot 'Driver Automation Tool\UI\MainWindow.xaml'
+[xml]$xaml = Get-Content -LiteralPath $xamlPath -Raw
+$namespace = New-Object System.Xml.XmlNamespaceManager($xaml.NameTable)
+$namespace.AddNamespace('w', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
+$namespace.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+$card = $xaml.SelectSingleNode("//w:Border[w:StackPanel/w:StackPanel[@x:Name='zone_ShortcutLocation']]", $namespace)
+if ($null -eq $card -or
+    $null -eq $card.SelectSingleNode(".//w:TextBlock[@x:Name='txt_ShortcutLocationDescription']", $namespace) -or
+    $null -eq $card.SelectSingleNode(".//w:Grid[@x:Name='grid_ShortcutLocation']/w:CheckBox[@x:Name='chk_ShortcutCurrentUserOnly']", $namespace)) {
+    throw 'Shortcut UI controls are missing from the desktop shortcut card.'
+}
+foreach ($installType in @('MSI', 'Standalone', 'Module', 'Gallery')) {
+    $description = [pscustomobject]@{ Text = 'Original' }
+    $options = [pscustomobject]@{ Visibility = 'Visible' }
+    Set-DATShortcutLocationForInstall -InstallType $installType -Description $description -Options $options
+    if ($installType -eq 'MSI') {
+        if ($options.Visibility -ne 'Collapsed' -or $description.Text -notlike '*Windows Installer*') {
+            throw 'MSI shortcut settings are not identified as installer-managed.'
+        }
+    } elseif ($options.Visibility -ne 'Visible' -or $description.Text -ne 'Original') {
+        throw "$installType shortcut settings changed unexpectedly."
+    }
+}
+$restore = $uiAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -eq "`$script:InstallInfo.InstallType -eq 'MSI'" -and
+        $node.Extent.Text -like '*DesktopShortcutCurrentUserOnly*'
+}, $true)
+if ($null -eq $restore) { throw 'Missing shortcut preference restoration.' }
+foreach ($testCase in @(
+    @{ Type = 'MSI'; Saved = 0; Expected = 'unchanged' }
+    @{ Type = 'MSI'; Saved = 1; Expected = 'unchanged' }
+    @{ Type = 'Standalone'; Saved = 0; Expected = $false }
+    @{ Type = 'Standalone'; Saved = 1; Expected = $true }
+)) {
+    $script:InstallInfo = [pscustomobject]@{ InstallType = $testCase.Type }
+    $savedConfig = [pscustomobject]@{ DesktopShortcutCurrentUserOnly = $testCase.Saved }
+    $chk_ShortcutCurrentUserOnly = [pscustomobject]@{ IsChecked = 'unchanged' }
+    Invoke-Expression $restore.Extent.Text
+    if ($chk_ShortcutCurrentUserOnly.IsChecked -cne $testCase.Expected) {
+        throw "Shortcut preference restoration failed for $($testCase.Type), saved value $($testCase.Saved)."
+    }
+}
 function Write-DATLogEntry { param ($Value, $Severity) $script:updateLog = $Value }
 function Get-DATWebRequestProxy { return @{} }
 function Invoke-WebRequest { param ($Uri, [switch]$UseBasicParsing, $TimeoutSec) return [pscustomobject]@{ Content = '10.6.0' } }
