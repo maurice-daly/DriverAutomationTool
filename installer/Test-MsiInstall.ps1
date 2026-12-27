@@ -365,6 +365,61 @@ try {
     foreach ($marker in @($programDataMarker, $sharedMarker)) {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "DAT state was not preserved during uninstall: $marker" }
     }
+    Invoke-MsiExec -Operation 'locked-file fixture install' -Arguments @(
+        '/i', ('"{0}"' -f $upgradePackages[0].FullName), '/qn', '/norestart',
+        '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-lock-install.log'))
+    )
+    $lockedHash = (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+    $lockedLog = Join-Path $env:RUNNER_TEMP 'dat-msi-locked-upgrade.log'
+    $stream = [IO.File]::Open($launcherPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $blocked = $false
+        try {
+            $probe = [IO.File]::Open($launcherPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            $probe.Dispose()
+        } catch [IO.IOException] {
+            $blocked = $true
+        }
+        if (-not $blocked) { throw 'The fixture did not prevent writes to the locked file.' }
+        $lockedUpgrade = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+            -ArgumentList @('/i', ('"{0}"' -f $sourcePackage), '/qn', '/norestart', '/l*v', ('"{0}"' -f $lockedLog)) -Wait -PassThru
+    } finally {
+        $stream.Dispose()
+    }
+    if ($lockedUpgrade.ExitCode -eq 1603) {
+        if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne 5 -or
+            (Get-MsiProductState -ProductCode $currentProductCode) -ne -1 -or
+            (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $lockedHash) {
+            throw 'The failed locked-file upgrade did not preserve the previous product and launcher.'
+        }
+    } elseif ($lockedUpgrade.ExitCode -eq 0 -or $lockedUpgrade.ExitCode -eq 3010) {
+        if ((Get-MsiProductState -ProductCode $upgradeProductCode) -ne -1 -or
+            (Get-MsiProductState -ProductCode $currentProductCode) -ne 5 -or
+            -not (Test-Path -LiteralPath $launcherPath -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne $lockedHash) {
+            throw 'The locked-file upgrade reported success without the expected product and launcher.'
+        }
+        if ($lockedUpgrade.ExitCode -eq 0) {
+            $sessionManager = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+            $pending = @($sessionManager.GetValue('PendingFileRenameOperations'))
+            if (@($pending | Where-Object { $_ -and $_.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
+                throw 'The locked-file upgrade reported success without a restart but scheduled the launcher for replacement or removal.'
+            }
+        }
+    } else {
+        throw "Unexpected locked-file upgrade exit code: $($lockedUpgrade.ExitCode)"
+    }
+    Write-Host "Locked-file upgrade returned $($lockedUpgrade.ExitCode); post-reboot completion is not checked."
+    foreach ($registeredCode in @($upgradeProductCode, $currentProductCode)) {
+        if ((Get-MsiProductState -ProductCode $registeredCode) -ne -1) {
+            $cleanup = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+                -ArgumentList @('/x', $registeredCode, '/qn', '/norestart', '/l*v', ('"{0}"' -f (Join-Path $env:RUNNER_TEMP 'dat-msi-lock-cleanup.log'))) -Wait -PassThru
+            if ($cleanup.ExitCode -notin @(0, 3010) -or (Get-MsiProductState -ProductCode $registeredCode) -ne -1) {
+                throw "Locked-file fixture cleanup failed with exit code $($cleanup.ExitCode)."
+            }
+            if ($cleanup.ExitCode -eq 3010) { Write-Host 'Locked-file fixture cleanup requires a restart.' }
+        }
+    }
     $uninstallVerified = $true
     Write-Host 'MSI install, upgrade, rollback, version guards, repair, ARP detection, uninstall, and state preservation verified.'
 } catch {

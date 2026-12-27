@@ -99,6 +99,7 @@ foreach ($required in @(
     'DAT_TEST_FAIL',
     'Get-InstalledFileHashes',
     'dat-msi-downgrade.log',
+    'dat-msi-locked-upgrade.log',
     "Invoke-MsiExec -Operation 'MSI upgrade'",
     "Invoke-MsiExec -Operation 'MSI repair'",
     "ARP uninstall entry",
