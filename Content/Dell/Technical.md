@@ -39,6 +39,13 @@ components that worked, and its package is usually not published. This fix is in
 so it covers every Dell Latest Drivers build. Lenovo's Latest Drivers have the same check and are
 not changed here.
 
+With the toggle on, the set must also match in what the release IDs do not show. The manifest entry
+keeps a second key (`supportBuildKey`, from `Get-DATDellSupportBuildKey`) of the file name of every
+DUP, as Dell can publish a new version under the same release ID, the driver pack the gaps are
+filled from, and a version of the rules for that (`$script:DATDellSupportBuildRules`, raised when
+they change). If any of them differs, the model is built again and the package gets a new version.
+An entry written without the key is built again once. With the toggle off the key plays no part.
+
 ### With the toggle off
 
 The build then takes the same path as upstream: the DCU selection, the download, the extraction and

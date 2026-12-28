@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
-$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Get-DATDellSupportEnglishText', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage', 'Get-DATInfRank', 'Compare-DATInfRank'
+$needed = 'Get-DATDellDupFileKey', 'ConvertTo-DATDellVersionInfo', 'Compare-DATDellRelease', 'Merge-DATDellSupportPageComponent', 'Get-DATDellSupportEnglishText', 'Select-DATDellSupportProduct', 'Get-DATInfHardwareId', 'Add-DATDellReportHardwareId', 'Test-DATDellLatestSetUnchanged', 'Get-DATDellSupportBuildKey', 'Select-DATDellLatestComponent', 'Get-DcuGraphicsFamilyTokens', 'ConvertTo-DATDellReportRow', 'ConvertTo-DATDellReportDate', 'Select-DATDellSameInfRelease', 'Set-DATDellReportNonDriverRow', 'Add-DATDellDriverPackFallback', 'Test-DATDellOtherModelHardwareId', 'Get-DATHardwareIdForm', 'Test-DATHardwareIdCovered', 'Add-DATDellDriverPackCoverage', 'Get-DATInfRank', 'Compare-DATInfRank'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($needed -contains $f.Name) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
@@ -397,6 +397,33 @@ Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fin
 Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = 'other'; incompleteCount = 0 }) -Fingerprint $fp)) 'another fingerprint is rebuilt'
 Assert-That (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp }) -Fingerprint $fp) 'an entry from before incompleteCount existed counts as complete'
 Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry $null -Fingerprint $fp)) 'no entry is rebuilt'
+
+# With the support page button: the DUP files and the driver pack count too (Get-DATDellSupportBuildKey)
+$script:DATDellSupportBuildRules = 1
+$dups = @(
+    [pscustomobject]@{ Identifier = 'TV5XX'; FileName = 'Intel-BE2xx-AX4xx-AX2xx-9xxx-and-Killer-BE17xx-AX16xx_TV5XX_WIN64_24.70.0.4_A78_01.EXE' }
+    [pscustomobject]@{ Identifier = 'MVVNT'; FileName = 'Realtek-High-Definition-Audio-Driver_MVVNT_WIN64_6.0.9954.2_A90.EXE' }
+)
+$pack = [pscustomobject]@{ Identifier = 'RRD1V'; Version = 'A13' }
+$key = Get-DATDellSupportBuildKey -Components $dups -DriverPackInfo $pack
+Assert-That ($key -match '^[0-9a-f]{64}$') 'the support build key is a SHA-256'
+Assert-That ($key -eq (Get-DATDellSupportBuildKey -Components @($dups[1], $dups[0]) -DriverPackInfo $pack)) 'the key does not depend on the order of the DUPs'
+$newFile = @([pscustomobject]@{ Identifier = 'TV5XX'; FileName = 'Intel-BE2xx-AX4xx-AX2xx-9xxx-and-Killer-BE17xx-AX16xx_TV5XX_WIN64_24.70.0.4_A78_02.EXE' }, $dups[1])
+Assert-That ($key -ne (Get-DATDellSupportBuildKey -Components $newFile -DriverPackInfo $pack)) 'a new file under the same release ID changes the key'
+Assert-That ($key -ne (Get-DATDellSupportBuildKey -Components $dups -DriverPackInfo ([pscustomobject]@{ Identifier = 'RRD1V'; Version = 'A14' }))) 'a new driver pack changes the key'
+Assert-That ($key -ne (Get-DATDellSupportBuildKey -Components $dups -DriverPackInfo $null)) 'no driver pack changes the key'
+$script:DATDellSupportBuildRules = 2
+Assert-That ($key -ne (Get-DATDellSupportBuildKey -Components $dups -DriverPackInfo $pack)) 'new rules change the key'
+$script:DATDellSupportBuildRules = 1
+Assert-That ('' -eq (Get-DATDellSupportBuildKey -Components @() -DriverPackInfo $pack)) 'no components give no key'
+Assert-That (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 0; supportBuildKey = $key }) -Fingerprint $fp -SupportBuildKey $key) 'same fingerprint and same key: current'
+Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 0; supportBuildKey = 'other' }) -Fingerprint $fp -SupportBuildKey $key)) 'same fingerprint, another key: rebuilt'
+Assert-That (-not (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 0 }) -Fingerprint $fp -SupportBuildKey $key)) 'an entry without a key (the 5430 from 2026-12-22) is rebuilt with the button'
+Assert-That (Test-DATDellLatestSetUnchanged -Entry ([pscustomobject]@{ fingerprint = $fp; incompleteCount = 0 }) -Fingerprint $fp) 'without the button the key plays no part, as upstream'
+$buildText = ($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-DATDellLatestDriverPackage' }, $false) | Select-Object -First 1).Extent.Text
+Assert-That ($buildText.Contains('-SupportBuildKey $supportBuildKey') -and $buildText.Contains('supportBuildKey    = "$supportBuildKey"')) 'the build checks the key and writes it to the manifest'
+$psm1Text = Get-Content -Raw -LiteralPath $psm1
+Assert-That ($psm1Text -match '(?m)^\$script:DATDellSupportBuildRules = \d+') 'the rules version is set in the module'
 
 Write-Host 'Which product on the support site is the model'
 function New-Dl($Id, $Type = 'DRVR', [string[]]$Older = @()) { [pscustomobject]@{ DriverId = $Id; Type = $Type; OtherVersions = $Older; Predecessor = '' } }

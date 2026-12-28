@@ -15432,6 +15432,41 @@ function Compare-DATDellRelease {
     return [pscustomobject]@{ Result = 0; Basis = 'None'; VersionDisagrees = $false }
 }
 
+# The rules that decide what a support page build takes from the driver pack. Raise it when they
+# change, so that every model built with the button is built again once (Get-DATDellSupportBuildKey).
+$script:DATDellSupportBuildRules = 1
+
+function Get-DATDellSupportBuildKey {
+    <#
+    .SYNOPSIS
+        The key of what a Dell Latest Drivers build with the support page button puts in the
+        package, beyond the release IDs of the DUPs: the file of every DUP (Dell can publish a new
+        version under the same release ID), the driver pack the gaps are filled from, and the
+        version of the rules for that. Returns a lowercase SHA-256, or '' without components.
+    .DESCRIPTION
+        The fingerprint of Maurice's check counts release IDs only. With the button the package
+        also holds drivers from the driver pack, so the same release IDs could give a different
+        package: the Latitude 5430 went from 1838 to 2314 files on 2026-12-28 with the same
+        fingerprint. The build is taken as unchanged only when this key matches too.
+    #>
+    param (
+        [object[]]$Components = @(),
+        $DriverPackInfo
+    )
+    $parts = @(@($Components) | Where-Object { $_ } | ForEach-Object {
+            "dup:$("$($_.Identifier)".ToUpperInvariant())|$("$($_.FileName)".ToLowerInvariant())"
+        } | Select-Object -Unique | Sort-Object)
+    if ($parts.Count -eq 0) { return '' }
+    $packText = if ($DriverPackInfo) { "pack:$($DriverPackInfo.Identifier)|$($DriverPackInfo.Version)" } else { 'pack:none' }
+    $joined = (@($parts) + $packText + "rules:$script:DATDellSupportBuildRules") -join "`n"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Test-DATDellLatestSetUnchanged {
     <#
     .SYNOPSIS
@@ -15446,9 +15481,12 @@ function Test-DATDellLatestSetUnchanged {
         Latitude 5430: the build at 10:29 lacked the zipped Customer Kit Tool, and every later
         run kept the old package.
     #>
-    param ($Entry, [string]$Fingerprint)
+    param ($Entry, [string]$Fingerprint, [string]$SupportBuildKey = '')
     if ($null -eq $Entry -or [string]::IsNullOrEmpty($Fingerprint)) { return $false }
     if ("$($Entry.fingerprint)" -ne $Fingerprint) { return $false }
+    # With the support page button, the files and the driver pack must match too. An entry written
+    # without the key (before it existed, or by a build without the button) is built again.
+    if ($SupportBuildKey -and "$($Entry.supportBuildKey)" -ne $SupportBuildKey) { return $false }
     $incomplete = 0
     [void][int]::TryParse("$($Entry.incompleteCount)", [ref]$incomplete)
     return ($incomplete -eq 0)
@@ -17098,7 +17136,12 @@ function Invoke-DATDellLatestDriverPackage {
     $fingerprint = Get-DATDellDUPFingerprint -Identifiers $identifiers
     $manifest = Get-DATDellLatestManifest
     $entry = $manifest[$manifestKey]
-    $listUnchanged = Test-DATDellLatestSetUnchanged -Entry $entry -Fingerprint $fingerprint
+    $supportBuildKey = ''
+    if ($merge) { $supportBuildKey = Get-DATDellSupportBuildKey -Components $selected -DriverPackInfo $(if ($packContent) { $packContent.Pack }) }
+    $listUnchanged = Test-DATDellLatestSetUnchanged -Entry $entry -Fingerprint $fingerprint -SupportBuildKey $supportBuildKey
+    if (-not $listUnchanged -and $supportBuildKey -and $entry -and "$($entry.fingerprint)" -eq $fingerprint -and "$($entry.supportBuildKey)" -ne $supportBuildKey) {
+        Write-DATLogEntry -Value "[Dell] The release IDs are the same as in the last build for $Model, but a DUP file, the driver pack or the rules for it changed since -- building a new package" -Severity 1
+    }
 
     if ($listUnchanged) {
         $packageStillExists = $true
@@ -17399,6 +17442,7 @@ function Invoke-DATDellLatestDriverPackage {
             incompleteCount    = [int]$failedComponents
             intuneAppId        = if ($existingRef) { "$($existingRef.intuneAppId)" } else { '' }
             configMgrPackageId = if ($existingRef) { "$($existingRef.configMgrPackageId)" } else { '' }
+            supportBuildKey    = "$supportBuildKey"
         }
         [void](Save-DATDellLatestManifest -Manifest $manifestSave)
         if ($failedComponents -gt 0) {
