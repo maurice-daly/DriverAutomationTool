@@ -184,7 +184,9 @@ builds again. If the catalog has no pack for the model, the build continues
    pack has the release as a driver (`DriverPack_Id` on the row), that is packaged instead (`From
    the driver pack - the DUP holds no driver`, `Included_Source` *Driver pack*). On the QBM1250 the
    *Dell Watchdog Timer Driver* KDC02 DUP holds an installer, while the driver pack's KDC02 has
-   `WDTKernel.inf` (`ROOT\WDT`).
+   `WDTKernel.inf` (`ROOT\WDT`). When Dell's helper cannot write to staging, the second pass through a
+   short working folder keeps such files too, so the DUP is recognised as an application there as
+   well.
 2. **The pairs above** never leave out an older driver that has a hardware ID of the driver pack
    the newer lacks.
 3. **The driver pack decides per hardware ID** (since 24 December 2026). A pack driver is copied
@@ -313,6 +315,7 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts (DCU, the support page and the driver pack sum to the package), every text encoded, nothing fetched, and written only with the toggle on. Offline |
 | `Tests/KeptDownloads.Tests.ps1` | New: with the toggle on, a file an earlier build left is kept when its size matches, and downloaded again when it does not. With it off, and for Lenovo, every file is downloaded again and nothing is removed. Offline |
 | `Tests/DellDriverPackExtract.Tests.ps1` | New: the driver pack runs through the DUP extraction (Dell's log beside the pack, the second pass and 7-Zip), a pack that extracts nothing says why, and a pack that cannot be read makes the build incomplete. Offline |
+| `Tests/DellExtractApplicationPayload.Tests.ps1` | New: an application DUP whose first pass cannot write to staging is recognised as an application after the second pass, a driver DUP still extracts on the second pass, and a model name with two products (`Pro Micro Plus QBM1250/Dell Pro Micro QCM1250`) looks up each name. Offline |
 | `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |
 
 </details>

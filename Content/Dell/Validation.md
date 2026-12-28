@@ -26,6 +26,7 @@ include installing the drivers on physical machines.
 | [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No missing or older driver found for the model-specific IDs checked |
 | [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless; a build of two models to Configuration Manager runs through |
 | [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
+| [Rebuild of 13 models](#rebuild-of-13-models) | 13 models | 11 driver packages built; CP3D4 extracted on the second pass. Two faults found and fixed: an application DUP counted as failed, and a model name with two products |
 
 ### Several models in one run
 
@@ -274,6 +275,35 @@ hardware IDs, among them `DEV_B640` and `DEV_7D60`; the package of 28 December h
 for them. The pack is now extracted as a DUP is (Dell's log, a second pass through a short working
 folder, 7-Zip), and a pack that still cannot be read makes the build incomplete, so a deployed
 package is kept. The cause of the exit code was not found before the change.
+
+</details>
+
+### Rebuild of 13 models
+
+<details>
+<summary>Build of 28 December 2026</summary>
+
+Thirteen Dell models were rebuilt to Configuration Manager in one run of five hours, with *Clean
+temporary storage on exit* on. 11 driver packages and 12 BIOS packages were built, and between 17
+and 30 GB was freed after each model, so the temporary storage never ran short.
+
+- **Dell Pro 14 Plus PB14250:** the driver pack CP3D4 that [did not extract](#driver-pack-that-did-not-extract-dell-pro-14-plus-pb14250)
+  extracted on the second pass, through a short working folder (exit code of the first pass 0,
+  407 INF files, 24 drivers).
+- **OptiPlex 7000:** the build was incomplete, so the existing package was kept. The *Dell
+  Watchdog Timer Driver* KDC02 holds an installer and no driver. On this machine Dell's helper could
+  not write to staging (*User does not have write permission to extraction directory*), as for 89
+  other DUPs in the run. The second pass unpacked the installer, but the files were thrown away with
+  the work folder because they had no INF, so the DUP was not recognised as an application and
+  counted as a failed extraction. On machines where the first pass can write to staging, it was
+  left out as an application and the driver pack's driver was packaged. **Fixed:** the second pass
+  keeps its files when staging is empty, so the same check decides.
+- **Pro Micro Plus QBM1250/Dell Pro Micro QCM1250:** the catalog names two products in one model,
+  and the support site lookup searched for the whole name, so it found no product (*Products tried:
+  none*). **Fixed:** each name is looked up, and the SystemIDs pick the product, as for any model
+  with several products.
+
+Both fixes are covered by `Tests/DellExtractApplicationPayload.Tests.ps1`.
 
 </details>
 

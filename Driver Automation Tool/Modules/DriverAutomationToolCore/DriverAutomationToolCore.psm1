@@ -14515,9 +14515,17 @@ function Invoke-DATLatestDriverExtract {
             }
 
             $retryInf = @(Get-ChildItem -LiteralPath $work -Recurse -Filter *.inf -ErrorAction SilentlyContinue).Count
-            if ($retryInf -gt 0) {
-                $result.UsedFallback = $true
-                $result.FallbackMethod = 'ShortPath'
+            # Files with no INF are moved too, when the first pass staged nothing: an application
+            # payload (an installer, no INF, CAT or SYS) is then recognised as one below, as it is
+            # when the first pass can write to staging, instead of being thrown away with the work
+            # folder and reported as a failed extraction.
+            $retryFiles = @(Get-ChildItem -LiteralPath $work -Recurse -File -ErrorAction SilentlyContinue).Count
+            $stagingEmpty = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue).Count -eq 0
+            if ($retryInf -gt 0 -or ($retryFiles -gt 0 -and $stagingEmpty)) {
+                if ($retryInf -gt 0) {
+                    $result.UsedFallback = $true
+                    $result.FallbackMethod = 'ShortPath'
+                }
                 try {
                     foreach ($item in @(Get-ChildItem -LiteralPath $work -Force -ErrorAction Stop)) {
                         Move-Item -LiteralPath $item.FullName -Destination $Destination -Force -ErrorAction Stop
@@ -15050,20 +15058,25 @@ function Get-DATDellSupportDriverList {
             $modelJs = ConvertTo-Json -InputObject "$Model" -Compress
             $lookup = Invoke-DATEdgeScript -Session $session -Expression @"
 (async () => {
-  const want = $modelJs.toLowerCase().replace(/\s+/g, ' ').trim();
+  const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // One catalog model can name several products, as 'Pro Micro Plus QBM1250/Dell Pro Micro QCM1250':
+  // each name is looked up, and the SystemIDs pick the product
+  const wants = $modelJs.split('/').map(n => norm(n).replace(/^dell /, '')).filter(n => n);
   for (let i = 0; i < 10; i++) {
     const r = await fetch('/support/productsmfe/en-us/api/catalog/autosuggest?language=en&country=us', { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Accept-Language': 'en-US,en;q=0.9' }, credentials: 'include' });
     if (r.status === 200) {
       const all = await r.json();
-      const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      const exact = all.filter(p => norm(p.PN) === want || norm(p.PN) === 'dell ' + want);
-      const words = want.split(' ');
       const has = (p, w) => norm(p.PN).split(' ').includes(w);
+      const uniq = list => list.filter((p, i) => list.findIndex(q => q.PC === p.PC) === i);
+      const exact = uniq(all.filter(p => wants.some(want => norm(p.PN) === want || norm(p.PN) === 'dell ' + want)));
       // Close names: every word of the model's name, or its family and its numbers
       // (OptiPlex SFF 7020 is called OptiPlex Small Form Factor 7020 on the site)
-      const key = words.filter((w, i) => i === 0 || /\d/.test(w));
-      const near = all.filter(p => words.every(w => has(p, w)))
-        .concat(all.filter(p => key.every(w => has(p, w)) && !words.every(w => has(p, w)))).slice(0, 15);
+      const near = uniq([].concat(...wants.map(want => {
+        const words = want.split(' ');
+        const key = words.filter((w, i) => i === 0 || /\d/.test(w));
+        return all.filter(p => words.every(w => has(p, w)))
+          .concat(all.filter(p => key.every(w => has(p, w)) && !words.every(w => has(p, w))));
+      }))).slice(0, 15);
       return JSON.stringify({ status: 200, count: all.length, exact: exact, near: near });
     }
     await new Promise(res => setTimeout(res, 3000));
