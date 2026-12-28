@@ -255,6 +255,26 @@ the same for all five: 78FNP, 904JJ and 98DKH have every hardware ID covered, D4
 and 051CR 20 of 289, all IDs the newer releases dropped. The report is 50 KB, and the hardware ID
 report has 39,281 rows, 620 of them driver pack IDs that no INF in the package lists.
 
+On 28 December all four rows still said *Only in driver pack - not in package*, which read as gaps.
+They now say what the comparison found: 78FNP, 904JJ and 98DKH *Covered by the package - not
+needed*, and D4RPV *Not needed - left out on purpose*, with its five IDs by reason (`DEV_D270`,
+which the package's newer `heci.inf` no longer lists, and four iCLS and DAL software components).
+
+</details>
+
+### Driver pack that did not extract, Dell Pro 14 Plus PB14250
+
+<details>
+<summary>Build of 28 December 2026</summary>
+
+The pack CP3D4 A09 passed its MD5 and Dell's signature, but its own extractor returned exit code 1
+after ten seconds, and the build published the package without the pack's additions. The same
+file extracted in the build of 24 December, when W8X2C from it added Intel graphics for eight
+hardware IDs, among them `DEV_B640` and `DEV_7D60`; the package of 28 December had no graphics INF
+for them. The pack is now extracted as a DUP is (Dell's log, a second pass through a short working
+folder, 7-Zip), and a pack that still cannot be read makes the build incomplete, so a deployed
+package is kept. The cause of the exit code was not found before the change.
+
 </details>
 
 ### Configuration Manager, Latitude 5430

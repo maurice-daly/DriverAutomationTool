@@ -69,7 +69,9 @@ Resolve the download or verification error and rerun the affected model.
 
 To avoid downloading a large pack repeatedly, turn off *Clean temporary storage on exit*.
 DAT can reuse the pack until Dell replaces it and checks the catalog hash again when available.
-The Latitude 5440 pack alone took about four minutes to download (2.2 GB).
+The Latitude 5440 pack alone took about four minutes to download (2.2 GB). The kept files take
+15-20 GB per model, though, and in a rebuild on 28 December only 6 of 27 DUPs could be reused,
+which saved under a minute: where builds are rare or the drive is small, leave the setting on.
 
 ## Why is an older release included?
 

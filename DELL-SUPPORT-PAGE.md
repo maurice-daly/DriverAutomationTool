@@ -1,6 +1,6 @@
 # Dell drivers from Dell's support page
 
-[Quick start](#getting-started) · [Read the report](#understanding-the-report) · [Flowchart](#how-it-works) · [Troubleshooting](#troubleshooting) · [Test results](#validation)
+[Quick start](#getting-started) · [Read the report](#understanding-the-report) · [Flowchart](#how-it-works) · [Troubleshooting](#troubleshooting) · [Test results](Content/Dell/Validation.md#test-results)
 
 Use **Latest Drivers** to combine the Dell Command Update (DCU) catalog with the
 *Drivers & Downloads* page for your model. Driver Automation Tool (DAT) compares releases,
@@ -126,8 +126,11 @@ Files for the same run share the prefix `<model>_<OS>_<time>`.
 - **If Dell's support page fails**, DAT stops that model and continues with the next.
   It never silently switches to DCU alone. With package type *All*, the BIOS build for
   that model also stops. [Diagnose a failed build](Content/Dell/Troubleshooting.md#when-the-support-page-cannot-be-read).
-- **If the driver pack is unavailable**, the build can continue without the pack comparison
-  or additions. Check the log before interpreting an empty driver pack column.
+- **If the driver pack cannot be read**, DAT tries again through a short working folder and with
+  7-Zip, and logs Dell's own log path. If it still fails, the build counts as incomplete: a
+  deployed package is kept and the next run builds again. Only when Dell's catalog has no pack for
+  the model does the build continue without the pack comparison or additions.
+  [What to check](Content/Dell/Troubleshooting.md#why-are-hardware-ids-missing)
 - **Coverage depends on Dell's data.** DAT compares INF files for the selected model.
   It cannot find a driver missing from all three sources. The tests did not verify installation
   on physical devices. [See the limits of the comparison](Content/Dell/Technical.md#coverage-and-systemids).
