@@ -7268,16 +7268,18 @@ function Set-DATBuildDiskBanner {
         that are low), Recovered (space is back above the threshold, Resume to continue) or Hidden.
     #>
     param (
-        [ValidateSet('Low', 'Recovered', 'Hidden')][string]$State,
-        [object[]]$Drives = @()
+        [ValidateSet('Low', 'Recovered', 'PackageSpace', 'Hidden')][string]$State,
+        [object[]]$Drives = @(),
+        # PackageSpace: the build's own message, with the drive and the space needed
+        [string]$Detail = ''
     )
     $banner = $script:BuildModalDiskBanner
     if ($null -eq $banner) { return }
     if ($State -eq 'Hidden') { $banner.Border.Visibility = 'Collapsed'; return }
 
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
-    $key = if ($State -eq 'Low') { 'StatusWarning' } else { 'StatusSuccess' }
-    $backgroundKey = if ($State -eq 'Low') { 'StatusWarningBackground' } else { 'InputBackground' }
+    $key = if ($State -in @('Low', 'PackageSpace')) { 'StatusWarning' } else { 'StatusSuccess' }
+    $backgroundKey = if ($State -in @('Low', 'PackageSpace')) { 'StatusWarningBackground' } else { 'InputBackground' }
     $brush = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.ColorConverter]::ConvertFromString($theme[$key]))
     $banner.Border.BorderBrush = $brush
     $banner.Border.Background = [System.Windows.Media.SolidColorBrush]::new(
@@ -7291,6 +7293,10 @@ function Set-DATBuildDiskBanner {
         $banner.Icon.Text = [string][char]0xE7BA
         $banner.Title.Text = 'Low disk space -- build paused'
         $banner.Body.Text = "$(Format-DATLowDiskList -Drives $Drives)`nThe build pauses when a build drive has less than $($script:BuildLowDiskThresholdGB) GB free. A download or packaging step already running finishes first. Free up space, then click Resume."
+    } elseif ($State -eq 'PackageSpace') {
+        $banner.Icon.Text = [string][char]0xE7BA
+        $banner.Title.Text = 'Not enough disk space to package -- build paused'
+        $banner.Body.Text = "$Detail`nThe model is packaged when you click Resume. If there is still too little space then, the model fails and the build goes on with the next one."
     } else {
         $banner.Icon.Text = [string][char]0xE73E
         $banner.Title.Text = 'Disk space recovered'
@@ -7310,6 +7316,21 @@ function Invoke-DATBuildDiskSpaceGuard {
     # Nothing left to pause once the build has finished or been aborted
     if ([string]$reg.RunningState -in @('Completed', 'CompletedWithWarnings', 'CompletedWithErrors', 'Aborted')) { return }
     $reason = [string]$reg.BuildPauseReason
+    # The build paused itself before packaging, as the drive has less space than the package needs
+    # (Confirm-DATPackageDiskSpace): tell the user once, and leave the pause to Resume
+    if ($reason -eq 'PackageSpace') {
+        if (-not $script:BuildPackageSpaceShown) {
+            $script:BuildPackageSpaceShown = $true
+            $detail = [string]$reg.BuildPauseDetail
+            Set-DATBuildDiskBanner -State PackageSpace -Detail $detail
+            Update-DATBuildPauseUI
+            Write-DATActivityLog "Not enough disk space to package -- build paused" -Level Warn
+            Show-DATInfoDialog -Title 'Not Enough Disk Space' -Type Warning -ButtonLabel 'OK' `
+                -Message "The build has been paused before packaging:`n`n$detail`n`nFree up space, then click Resume in the Build Progress window. If there is still too little space then, the model fails and the build goes on with the next one. You can also abort the build."
+        }
+        return
+    }
+    $script:BuildPackageSpaceShown = $false
     $low = @(Get-DATLowDiskSpace -Target (Get-DATBuildDiskTargets) -ThresholdGB $script:BuildLowDiskThresholdGB)
 
     if ($low.Count -eq 0) {
