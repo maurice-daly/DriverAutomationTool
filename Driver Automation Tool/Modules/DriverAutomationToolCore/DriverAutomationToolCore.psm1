@@ -34949,6 +34949,17 @@ function Invoke-DATSecurityWebRequest {
     return Invoke-RestMethod -Uri $Uri -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop @proxy
 }
 
+function Test-DATHostMarkedUnreachable {
+    <#
+    .SYNOPSIS
+        Returns $true when the startup connectivity check of this DAT process found the host
+        unreachable. Kept in AppDomain data, so the builds that run in runspaces of the UI see it;
+        a scheduled or headless build runs no startup check and is not affected.
+    #>
+    param ([Parameter(Mandatory)][string]$HostName)
+    return [bool]([System.AppDomain]::CurrentDomain.GetData("DAT.UnreachableHost|$($HostName.ToLowerInvariant())"))
+}
+
 function Get-DATCachedSecurityData {
     <#
     .SYNOPSIS
@@ -34959,7 +34970,10 @@ function Get-DATCachedSecurityData {
     param (
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][scriptblock]$Fetch,
-        [int]$MaxAgeHours = 24
+        [int]$MaxAgeHours = 24,
+        # The host Fetch downloads from. When the startup connectivity check of this DAT process
+        # found it unreachable (Test-DATHostMarkedUnreachable), no download is tried.
+        [string]$SourceHost = ''
     )
     $file = Join-Path (Get-DATSecurityDataDirectory) "$Name.json"
     $cached = $null
@@ -34969,6 +34983,14 @@ function Get-DATCachedSecurityData {
     if ($cached -and $cached.FetchedUtc) {
         $age = ((Get-Date).ToUniversalTime() - ([datetime]$cached.FetchedUtc).ToUniversalTime()).TotalHours
         if ($age -lt $MaxAgeHours) { return $cached.Data }
+    }
+    if ($SourceHost -and (Test-DATHostMarkedUnreachable -HostName $SourceHost)) {
+        if ($cached) {
+            Write-DATLogEntry -Value "[Security] $SourceHost was not reachable in the startup connectivity check -- using the copy of $Name from $($cached.FetchedUtc)" -Severity 2
+            return $cached.Data
+        }
+        Write-DATLogEntry -Value "[Security] $SourceHost was not reachable in the startup connectivity check -- $Name skipped" -Severity 2
+        return $null
     }
     try {
         # @() keeps a one-item result an array; the cache always holds a list
@@ -34995,7 +35017,7 @@ function Get-DATKevCatalog {
     param ([switch]$Force)
     $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $maxAge = if ($Force) { 0 } else { 24 }
-    $ids = Get-DATCachedSecurityData -Name 'cisa-kev' -MaxAgeHours $maxAge -Fetch {
+    $ids = Get-DATCachedSecurityData -Name 'cisa-kev' -MaxAgeHours $maxAge -SourceHost 'www.cisa.gov' -Fetch {
         $kev = Invoke-DATSecurityWebRequest -Uri 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
         @($kev.vulnerabilities | ForEach-Object { [string]$_.cveID } | Where-Object { $_ })
     }
@@ -35190,7 +35212,7 @@ function Get-DATNvdAdvisories {
     )
     $cacheName = 'nvd-' + (($Product.Cpe -replace '^cpe:2\.3:a:', '') -replace '[^A-Za-z0-9_.-]', '_')
     $maxAge = if ($Force) { 0 } else { 24 }
-    $records = Get-DATCachedSecurityData -Name $cacheName -MaxAgeHours $maxAge -Fetch {
+    $records = Get-DATCachedSecurityData -Name $cacheName -MaxAgeHours $maxAge -SourceHost 'services.nvd.nist.gov' -Fetch {
         $all = [System.Collections.Generic.List[object]]::new()
         $start = 0
         $headers = @{}

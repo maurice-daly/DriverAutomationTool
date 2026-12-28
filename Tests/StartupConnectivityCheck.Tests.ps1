@@ -33,12 +33,12 @@ foreach ($h in @($hosts) + 'authority', 'graph') {
 $local = { param($h) "http://127.0.0.1:$($listeners[$h].LocalEndpoint.Port)/" }
 foreach ($h in $hosts) { $probeText = $probeText.Replace("'$h'", "'$(& $local $h)'") }
 
-function Invoke-Check([string[]]$AllowedOEMs, [bool]$IncludeIntune) {
+function Invoke-Check([string[]]$AllowedOEMs, [bool]$IncludeIntune, [bool]$IncludeCve = $false) {
     $state = [hashtable]::Synchronized(@{ Current = 0; Total = 0; Url = ''; Done = $false; Results = $null })
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
     $rs.SessionStateProxy.SetVariable('ConnState', $state)
     $ps = [powershell]::Create(); $ps.Runspace = $rs
-    [void]$ps.AddScript($probeText).AddArgument((& $local 'authority')).AddArgument((& $local 'graph')).AddArgument($AllowedOEMs).AddArgument($IncludeIntune)
+    [void]$ps.AddScript($probeText).AddArgument((& $local 'authority')).AddArgument((& $local 'graph')).AddArgument($AllowedOEMs).AddArgument($IncludeIntune).AddArgument($IncludeCve)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     [void]$ps.Invoke()
     $sw.Stop()
@@ -61,6 +61,11 @@ Assert-That (($urls -join ',') -eq ((@('https://raw.githubusercontent.com', 'htt
 $run = Invoke-Check -AllowedOEMs @('Dell') -IncludeIntune $true
 $urls = @($run.State.Results | ForEach-Object { $_.URL })
 Assert-That ($urls -contains (& $local 'authority') -and $urls -contains (& $local 'graph') -and $urls.Count -eq 7) 'with Intune, Entra ID and Graph are probed too'
+
+# CVE check on: CISA and NVD are probed too
+$run = Invoke-Check -AllowedOEMs @('Dell') -IncludeIntune $false -IncludeCve $true
+$urls = @($run.State.Results | ForEach-Object { $_.URL })
+Assert-That ($urls.Count -eq 7 -and $urls -contains (& $local 'https://www.cisa.gov') -and $urls -contains (& $local 'https://services.nvd.nist.gov')) 'with the CVE check on, CISA and NVD are probed too'
 
 # The caller passes whether the platform is Intune
 $uiText = Get-Content -Raw -LiteralPath $ui
