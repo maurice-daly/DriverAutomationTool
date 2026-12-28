@@ -15237,8 +15237,20 @@ function Expand-DATDellDriverPack {
         if (-not (Test-DATFileSignature -FilePath $packFile -AllowedPublishers $script:DATDellFlashPublishers -Context 'Dell driver pack')) {
             throw "the driver pack $($Pack.Identifier) is not signed by Dell, so it was not run"
         }
-        $p = Start-Process -FilePath $packFile -ArgumentList "/s /e=`"$Destination`"" -Wait -PassThru -WindowStyle Hidden
-        if ($p.ExitCode -ne 0) { throw "the driver pack did not extract (exit code $($p.ExitCode))" }
+        # Through the same extraction as a DUP (Invoke-DATLatestDriverExtract): Dell's own log beside
+        # the pack, a second pass through a short working folder, and 7-Zip when Dell's helper is
+        # blocked, so a pack that will not extract says why in the log
+        $packLog = Join-Path $PackDirectory "$([IO.Path]::GetFileNameWithoutExtension($packFile)).packlog.txt"
+        Remove-Item -LiteralPath $packLog -Force -ErrorAction SilentlyContinue
+        $extract = Invoke-DATLatestDriverExtract -OEM 'Dell' -PackagePath $packFile -Destination $Destination `
+            -ArgumentTemplate '/s /e="{TARGET}" /l="{LOG}"' -LogPath $packLog -SevenZipFallback
+        if ($extract.InfCount -eq 0) {
+            throw "the driver pack $($Pack.Identifier) did not extract (exit code $($extract.ExitCode)): $($extract.Reason). Dell's log: $packLog"
+        }
+        if ($extract.FallbackMethod) {
+            $how = if ($extract.FallbackMethod -eq '7Zip') { 'with 7-Zip, as Dell''s extraction helper staged nothing' } else { 'on the second pass, through a short working folder' }
+            Write-DATLogEntry -Value "[Dell Support] Driver pack $($Pack.Identifier) extracted $how (exit code of the first pass $($extract.ExitCode), $($extract.InfCount) INF file(s))" -Severity 1
+        }
     }
 }
 
@@ -16866,6 +16878,8 @@ function Invoke-DATDellLatestDriverPackage {
     $OEM = 'Dell'
     $global:DATLatestBuildIncomplete = 0
     $global:DATLatestBuildComponentTotal = 0
+    # Set when the driver pack for the support page cannot be read (see below)
+    $packReadFailed = $false
     # Filesystem-safe folder segments (issue #956) -- see ConvertTo-DATSafePathSegment.
     $OEMPath = ConvertTo-DATSafePathSegment -Segment "$OEM"
     $ModelPath = ConvertTo-DATSafePathSegment -Segment "$Model"
@@ -17137,7 +17151,12 @@ function Invoke-DATDellLatestDriverPackage {
             $packContent = Get-DATDellDriverPackContent -Model $Model -SystemSKUs $systemSKUs -WindowsVersion $WindowsVersion `
                 -Architecture $Architecture -WorkDirectory $catalogDir -OEMLinks $OEMLinks -KeepDirectory (Join-Path $dellRoot 'DriverPackDrivers')
         } catch {
-            Write-DATLogEntry -Value "[Dell Support] The driver pack could not be read for the report: $($_.Exception.Message)" -Severity 2
+            # The driver pack fills the hardware the package lacks, so without it the package may be
+            # missing drivers: the build counts as incomplete below, which keeps a deployed package
+            # and builds again on the next run
+            $packReadFailed = $true
+            Write-DATLogEntry -Value "[Dell Support] [Warning] - The driver pack could not be read, so the package is not checked against it and may lack drivers for hardware only the driver pack covers: $($_.Exception.Message)" -Severity 2 -UpdateUI
+            Add-DATDriverDownloadFailure -OEM 'Dell' -Model $Model -Driver 'Driver pack (DriverPackCatalog)' -Reason "Could not be read: $($_.Exception.Message)"
         }
         $merge = Merge-DATDellSupportPageComponent -CatalogSelected $selected -SupportDrivers $supportList.Drivers `
             -DriverPack @(if ($packContent) { $packContent.Drivers }) -DriverPackInfo $(if ($packContent) { $packContent.Pack }) -CatalogApplicable $applicable
@@ -17416,6 +17435,9 @@ function Invoke-DATDellLatestDriverPackage {
     # Only genuine extraction failures leave the package incomplete; excluded application payloads
     # are a settled outcome and must not force a rebuild every run (#936).
     $failedComponents = $total - $dellComponents.Count - $nonDriverIdentifiers.Count - $sameInfIdentifiers.Count
+    # A driver pack that could not be read (support page on) counts as one more component that
+    # staged no drivers, as the hardware only it covers is not filled
+    if ($packReadFailed) { $failedComponents = [Math]::Max(0, [int]$failedComponents) + 1; $total++ }
     # Reported back to Start-DATModelProcessing, which decides whether an incomplete package may
     # replace the one already deployed (see Get-DATIncompleteBuildAction).
     $global:DATLatestBuildIncomplete = [Math]::Max(0, [int]$failedComponents)

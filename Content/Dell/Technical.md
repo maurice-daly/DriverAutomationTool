@@ -172,7 +172,12 @@ some with no public page; those are not taken, and the report notes them.
 ### Driver pack coverage
 
 When DAT can read the model's driver pack, it checks for gaps in three steps after extraction.
-If the pack is unavailable, the build continues [without this comparison](../../DELL-SUPPORT-PAGE.md#known-limitations).
+The pack is extracted through the same steps as a DUP (`Invoke-DATLatestDriverExtract`: Dell's
+log, a second pass through a short working folder, 7-Zip). If the catalog has a pack for the model
+but it cannot be downloaded or extracted, the build counts as incomplete, as when a DUP stages no
+drivers: a deployed package is kept, the failure is listed in View Failures, and the next run
+builds again. If the catalog has no pack for the model, the build continues
+[without this comparison](../../DELL-SUPPORT-PAGE.md#known-limitations).
 
 1. **A DUP that holds no driver.** A DUP that extracts to no INF, CAT or SYS is an application,
    and the build leaves it out (`No driver files (an application) - left out`). When the driver

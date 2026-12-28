@@ -50,9 +50,12 @@ DAT writes the initial CSV before extraction, so its presence alone cannot confi
 - **No hardware ID CSV.** Check the log for an unchanged driver set. DAT skips extraction
   after a complete, unchanged build. Select **Force Update** to rebuild and populate the IDs.
   If extraction did run, look for *The hardware IDs could not be added to the report*.
-- **No driver pack data.** Look for *The driver pack could not be read for the report*.
-  Check access to `downloads.dell.com` and review the [pack checks](Technical.md#the-driver-pack-and-hardware-ids).
-  Rerun after resolving the error to compare coverage.
+- **No driver pack data.** Look for *The driver pack could not be read*. The pack is extracted as
+  a DUP is: Dell's log beside the pack (`<pack>.packlog.txt` in `Catalog\DriverPack`), a second
+  pass through a short working folder, then 7-Zip, and the warning gives the exit code, the reason
+  and the log. Check access to `downloads.dell.com` and review the
+  [pack checks](Technical.md#the-driver-pack-and-hardware-ids). The build counts as incomplete:
+  a deployed package is kept, and the next run builds again.
 - **A specific ID is missing.** Copy the hardware ID from Device Manager and look it up in
   [the hardware ID CSV](Reports.md#the-hardware-id-report). Check its model and subsystem before
   concluding that the device lacks a driver. Some IDs belong to other models.
