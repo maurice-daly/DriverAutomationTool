@@ -36784,7 +36784,7 @@ $Window.Add_ContentRendered({
         $connDlg.Show()
 
         # Run the connectivity probes in a BACKGROUND runspace so the blocking HTTP HEAD
-        # calls (up to 8s each x 10 endpoints) never freeze the UI thread. Progress is written
+        # calls (up to 8s each, all endpoints at once) never freeze the UI thread. Progress is written
         # to a synchronized hashtable; a DispatcherTimer mirrors it onto the overlay, and a
         # DispatcherFrame keeps the UI message pump alive while we wait -- so the calling code
         # below (update check, etc.) still runs sequentially after completion.
@@ -36800,12 +36800,13 @@ $Window.Add_ContentRendered({
         $connPS.Runspace = $connRunspace
         $intuneConnectivityEnvironment = Get-DATIntuneEnvironment
         [void]$connPS.AddScript({
-            param ($AuthorityHost, $GraphResource, $AllowedOEMs)
+            param ($AuthorityHost, $GraphResource, $AllowedOEMs, $IncludeIntune, $IncludeCve)
             [System.Net.ServicePointManager]::SecurityProtocol =
                 [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 
             # OEM = the manufacturer whose catalog lives on this host; $null marks shared
-            # infrastructure that is required no matter which vendors are enabled.
+            # infrastructure that is required no matter which vendors are enabled. Intune marks the
+            # hosts only the Intune platform uses.
             $endpoints = @(
                 @{ URL = 'https://raw.githubusercontent.com'; Description = 'GitHub Raw Content (OEM catalogs, updates, release notes)'; OEM = $null }
                 @{ URL = 'https://github.com';                Description = 'GitHub (self-update, Intune packaging tools)'; OEM = $null }
@@ -36815,8 +36816,10 @@ $Window.Add_ContentRendered({
                 @{ URL = 'https://ftp.hp.com';                 Description = 'HP driver catalog and SoftPaqs'; OEM = 'HP' }
                 @{ URL = 'https://download.lenovo.com';        Description = 'Lenovo driver catalog'; OEM = 'Lenovo' }
                 @{ URL = 'https://global-download.acer.com';   Description = 'Acer driver and BIOS catalog'; OEM = 'Acer' }
-                @{ URL = $AuthorityHost;                       Description = 'Microsoft Entra ID (Intune authentication)'; OEM = $null }
-                @{ URL = $GraphResource;                       Description = 'Microsoft Graph API (Intune management)'; OEM = $null }
+                @{ URL = $AuthorityHost;                       Description = 'Microsoft Entra ID (Intune authentication)'; OEM = $null; Intune = $true }
+                @{ URL = $GraphResource;                       Description = 'Microsoft Graph API (Intune management)'; OEM = $null; Intune = $true }
+                @{ URL = 'https://www.cisa.gov';               Description = 'CISA Known Exploited Vulnerabilities (CVE check)'; OEM = $null; Cve = $true }
+                @{ URL = 'https://services.nvd.nist.gov';      Description = 'NIST National Vulnerability Database (CVE check)'; OEM = $null; Cve = $true }
             )
 
             # Skip catalog hosts for manufacturers the user has switched off, so a disabled vendor
@@ -36825,22 +36828,31 @@ $Window.Add_ContentRendered({
             if ($null -ne $AllowedOEMs -and @($AllowedOEMs).Count -gt 0) {
                 $endpoints = @($endpoints | Where-Object { -not $_.OEM -or $AllowedOEMs -contains $_.OEM })
             }
+            # Entra ID and Graph are only needed when the platform is Intune
+            if (-not $IncludeIntune) {
+                $endpoints = @($endpoints | Where-Object { -not $_.Intune })
+            }
+            # CISA and NVD only when the CVE check is on
+            if (-not $IncludeCve) {
+                $endpoints = @($endpoints | Where-Object { -not $_.Cve })
+            }
             $ConnState.Total = $endpoints.Count
-            # One retry (2 attempts) clears the common cold-start timeout without dragging startup
-            # out. Only endpoints that fail the first attempt pay for the retry.
-            $connMaxAttempts = 2
-            $results = foreach ($ep in $endpoints) {
+
+            # One probe per endpoint. One retry (2 attempts) clears the common cold-start timeout
+            # without dragging startup out. Only endpoints that fail the first attempt pay for the
+            # retry. The first hit to a host pays the full cold-start DNS + TCP + TLS cost (which
+            # can exceed the timeout at startup or behind a proxy); retries reuse cached
+            # DNS/connections and clear most false failures. Only DNS/TCP/TLS/timeout errors count
+            # as unreachable, and only after every attempt has failed.
+            $probe = {
+                param ($Url)
+                [System.Net.ServicePointManager]::SecurityProtocol =
+                    [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+                $connMaxAttempts = 2
                 $reachable = $false
-                # Retry transient failures. The first hit to a host pays the full cold-start
-                # DNS + TCP + TLS cost (which can exceed the timeout at startup or behind a proxy);
-                # retries reuse cached DNS/connections and clear most false failures. Only DNS/TCP/
-                # TLS/timeout errors count as unreachable, and only after every attempt has failed.
                 for ($connAttempt = 1; $connAttempt -le $connMaxAttempts; $connAttempt++) {
-                    # Surface the current activity (including retries) so the overlay label never
-                    # sits frozen while a slow endpoint is being re-probed.
-                    $ConnState.Url = if ($connAttempt -eq 1) { $ep.URL } else { "$($ep.URL)  --  retry $connAttempt of $connMaxAttempts" }
                     try {
-                        $request = [System.Net.HttpWebRequest]::Create($ep.URL)
+                        $request = [System.Net.HttpWebRequest]::Create($Url)
                         $request.Method = 'HEAD'
                         # Give the cold first attempt more headroom; retries hit warm DNS/connections.
                         $request.Timeout = if ($connAttempt -eq 1) { 8000 } else { 5000 }
@@ -36861,8 +36873,42 @@ $Window.Add_ContentRendered({
                     if ($reachable) { break }
                     if ($connAttempt -lt $connMaxAttempts) { Start-Sleep -Milliseconds (400 * $connAttempt) }
                 }
-                $ConnState.Current++
-                [PSCustomObject]@{ URL = $ep.URL; Description = $ep.Description; Reachable = $reachable }
+                $reachable
+            }
+
+            # The endpoints are probed at the same time, so the check takes as long as the slowest
+            # one (at most about 14 s) instead of the sum of all of them. Each probe is unchanged.
+            $results = @()
+            if ($endpoints.Count -gt 0) {
+                $pool = [runspacefactory]::CreateRunspacePool(1, $endpoints.Count)
+                $pool.Open()
+                try {
+                    $jobs = @(foreach ($ep in $endpoints) {
+                        $ps = [powershell]::Create()
+                        $ps.RunspacePool = $pool
+                        [void]$ps.AddScript($probe).AddArgument($ep.URL)
+                        [pscustomobject]@{ Endpoint = $ep; PowerShell = $ps; Handle = $ps.BeginInvoke(); Counted = $false }
+                    })
+                    while (@($jobs | Where-Object { -not $_.Counted }).Count -gt 0) {
+                        foreach ($job in @($jobs | Where-Object { -not $_.Counted -and $_.Handle.IsCompleted })) {
+                            $job.Counted = $true
+                            $ConnState.Current++
+                        }
+                        # Surface what is still being checked so the overlay label never sits frozen
+                        $pending = @($jobs | Where-Object { -not $_.Counted } | ForEach-Object { $_.Endpoint.URL })
+                        if ($pending.Count -gt 0) { $ConnState.Url = $pending -join "`n" }
+                        Start-Sleep -Milliseconds 100
+                    }
+                    $results = foreach ($job in $jobs) {
+                        $reachable = $false
+                        try { $reachable = [bool](@($job.PowerShell.EndInvoke($job.Handle)) | Select-Object -Last 1) } catch { $reachable = $false }
+                        $job.PowerShell.Dispose()
+                        [PSCustomObject]@{ URL = $job.Endpoint.URL; Description = $job.Endpoint.Description; Reachable = $reachable }
+                    }
+                } finally {
+                    $pool.Close()
+                    $pool.Dispose()
+                }
             }
             $ConnState.Results = @($results)
             $ConnState.Done = $true
@@ -36872,14 +36918,18 @@ $Window.Add_ContentRendered({
         # Resolve the enabled manufacturers HERE, on the UI thread -- Get-DATAllowedOEMs reads WPF
         # checkboxes, which the background runspace cannot touch.
         [void]$connPS.AddArgument(@(Get-DATAllowedOEMs))
+        [void]$connPS.AddArgument([bool]($null -ne $cmb_Platform.SelectedItem -and [string]$cmb_Platform.SelectedItem.Content -eq 'Intune'))
+        $connCveOn = $false
+        try { $connCveOn = [bool](Get-DATSecuritySettings).CveCheckEnabled } catch { $connCveOn = $false }
+        [void]$connPS.AddArgument($connCveOn)
         $connAsync = $connPS.BeginInvoke()
 
         # DispatcherFrame keeps the UI pumping; the timer ends the frame when the probe finishes.
         $connFrame = [System.Windows.Threading.DispatcherFrame]::new()
         $connTimer = [System.Windows.Threading.DispatcherTimer]::new()
         $connTimer.Interval = [TimeSpan]::FromMilliseconds(120)
-        # Failsafe: never let the overlay block startup indefinitely. Worst-case sequential
-        # probing (all endpoints failing both attempts) is well under this budget, so the
+        # Failsafe: never let the overlay block startup indefinitely. Worst-case probing (all
+        # endpoints failing both attempts, at the same time) is well under this budget, so the
         # deadline only fires if the background runspace stalls or crashes.
         $connDeadlineTick = [Environment]::TickCount + 150000
         $connTimer.Add_Tick({
@@ -36910,6 +36960,16 @@ $Window.Add_ContentRendered({
         $connPS.Dispose()
         $connRunspace.Dispose()
         $connectivityResults = @($connState.Results)
+
+        # Remember which hosts did not answer, for this DAT process: the CVE check skips a feed
+        # whose host is marked (Test-DATHostMarkedUnreachable) instead of waiting for it to time
+        # out during every build. A host that answered is cleared.
+        foreach ($connResult in $connectivityResults) {
+            try {
+                $connHost = ([uri]$connResult.URL).Host.ToLowerInvariant()
+                [System.AppDomain]::CurrentDomain.SetData("DAT.UnreachableHost|$connHost", $(if ($connResult.Reachable) { $null } else { $true }))
+            } catch { }
+        }
 
         # Close the progress overlay
         $connDlg.Close()
