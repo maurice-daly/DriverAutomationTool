@@ -1,4 +1,4 @@
-<#
+﻿<#
     Driver Automation Tool v2.0 -- Launcher
     Run this script to start the application
 
@@ -535,7 +535,8 @@ function Get-DATShortcutLaunchCommand {
 # registry toggle (default on) and the -NoShortcut switch for admins who manage shortcuts
 # manually. A shortcut failure is reported and never stops the tool from starting.
 $shortcutSettings = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
-$shortcutDisabled = $NoShortcut -or ($shortcutSettings.CreateDesktopShortcut -eq 0)
+$shortcutDisabled = $NoShortcut -or ($shortcutSettings.CreateDesktopShortcut -eq 0) -or
+    (Test-Path -LiteralPath (Join-Path $AppRoot 'DAT-MSI.txt') -PathType Leaf)
 
 if ($shortcutDisabled) {
     Write-Host "Desktop shortcut management skipped (disabled)." -ForegroundColor DarkGray

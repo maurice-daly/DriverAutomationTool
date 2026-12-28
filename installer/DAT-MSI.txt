@@ -1,0 +1,2 @@
+This installation is managed by Windows Installer.
+Update it using an approved Driver Automation Tool MSI release.

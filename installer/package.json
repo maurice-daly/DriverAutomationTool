@@ -1,0 +1,72 @@
+{
+  "$schema": "https://www.masterpackager.com/support-master-packager-dev/mpdev-schema.json",
+  "outputTypes": [
+    "msi"
+  ],
+  "outputDirectory": "output",
+  "packageName": "Driver Automation Tool",
+  "publisher": "Driver Automation Tool",
+  "version": "10.5.9",
+  "platform": "x64",
+  "installDir": "%ProgramFiles%\\Driver Automation Tool",
+  "icon": "Driver Automation Tool\\Branding\\DATLogo.ico",
+  "fileSystemEntries": [
+    {
+      "sourcePath": "Driver Automation Tool",
+      "targetPath": "$.installDir"
+    },
+    {
+      "sourcePath": "installer\\DAT-MSI.txt",
+      "targetPath": "$.installDir\\DAT-MSI.txt"
+    },
+    {
+      "sourcePath": "installer\\Start-DATShortcut.ps1",
+      "targetPath": "$.installDir\\Start-DATShortcut.ps1"
+    }
+  ],
+  "shortcuts": [
+    {
+      "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "name": "Driver Automation Tool",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -File \".\\Start-DATShortcut.ps1\"",
+      "workingDirectory": "$.installDir",
+      "description": "Open the Driver Automation Tool graphical launcher",
+      "location": "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
+      "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
+    },
+    {
+      "target": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "name": "Driver Automation Tool",
+      "arguments": "-NoProfile -ExecutionPolicy Bypass -File \".\\Start-DATShortcut.ps1\"",
+      "workingDirectory": "$.installDir",
+      "description": "Open the Driver Automation Tool graphical launcher",
+      "location": "%PUBLIC%\\Desktop",
+      "icon": "Driver Automation Tool\\Branding\\DATLogo.ico"
+    }
+  ],
+  "msi": {
+    "upgradeCode": "{177E82F1-8AA7-49F1-8745-49975CDBA4A9}",
+    "properties": [
+      { "name": "ARPCOMMENTS", "value": "Automates OEM driver and BIOS package creation." },
+      { "name": "ARPCONTACT", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
+      { "name": "ARPHELPLINK", "value": "https://github.com/maurice-daly/DriverAutomationTool/issues" },
+      { "name": "ARPREADME", "value": "https://www.driverautomationtool.com/setup-guide" },
+      { "name": "ARPURLINFOABOUT", "value": "https://www.driverautomationtool.com" },
+      { "name": "ARPURLUPDATEINFO", "value": "https://github.com/maurice-daly/DriverAutomationTool/releases" }
+    ],
+    "installDialog": {
+      "packageDescription": "Automates OEM driver and BIOS package creation for Windows enterprise deployments.",
+      "publisherUrl": "https://www.driverautomationtool.com",
+      "releaseNotesUrl": "https://github.com/maurice-daly/DriverAutomationTool/releases"
+    },
+    "customActions": {
+      "setProperty": [
+        {
+          "propertyName": "ARPINSTALLLOCATION",
+          "propertyValue": "[ProgramFiles64Folder]Driver Automation Tool",
+          "sequence": "1100"
+        }
+      ]
+    }
+  }
+}

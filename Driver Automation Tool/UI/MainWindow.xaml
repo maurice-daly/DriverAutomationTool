@@ -7608,12 +7608,12 @@
                                                     <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
                                                 </Border>
                                             </StackPanel>
-                                            <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                            <TextBlock x:Name="txt_ShortcutLocationDescription" TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12">
                                                 Choose where the tool's desktop shortcut goes. By default it is on the Public desktop, so everyone who signs in to this computer sees it. The shortcut moves the next time the tool starts, and the one in the old location is removed.
                                             </TextBlock>
 
-                                            <Grid>
+                                            <Grid x:Name="grid_ShortcutLocation">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>

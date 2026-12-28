@@ -1,0 +1,264 @@
+name: Build installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'Driver Automation Tool/**'
+      - 'installer/**'
+      - 'Tests/Test-MsiDefenderScan.ps1'
+      - 'Tests/Test-MsiVersion.ps1'
+      - 'Tests/Test-MsiWorkflow.ps1'
+      - 'Tests/Test-MsiInstallInfo.ps1'
+      - 'Tests/Test-MsiUpgradePolicy.ps1'
+      - 'Tests/Test-ReleaseTag.ps1'
+      - '.github/workflows/build-installer.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  msi:
+    name: Build MSI
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Run MSI regression harnesses
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:Path = (Join-Path $env:ProgramFiles 'Git\bin') + ';' + $env:Path
+          .\Tests\Test-MsiVersion.ps1
+          .\Tests\Test-MsiWorkflow.ps1
+          .\Tests\Test-MsiDefenderScan.ps1
+          .\Tests\Test-MsiInstallInfo.ps1
+          .\Tests\Test-ReleaseTag.ps1
+
+      - name: Verify release tag is in master
+        if: ${{ github.ref_type == 'tag' }}
+        shell: powershell
+        run: |
+          if ((git rev-parse --is-shallow-repository) -eq 'true') {
+            git fetch --quiet --unshallow origin '+refs/heads/master:refs/remotes/origin/master'
+          } else {
+            git fetch --quiet origin '+refs/heads/master:refs/remotes/origin/master'
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch master ancestry.' }
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/master
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag $env:GITHUB_REF_NAME does not point to a commit in master."
+          }
+
+      - name: Install Master Packager Dev
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $downloadUri = [Uri]'https://cdn.masterpackager.com/installer/dev/2.4.0/mpdev_self_contained_x64_2.4.0.msi'
+          $expectedHash = '82dfdc333a67aa1a4a91744d5a154244880f63d5df63d246efd20b1fdf7b2377'
+          $expectedInstaller = 'mpdev_self_contained_x64_2.4.0.msi'
+          if ($downloadUri.Scheme -ne 'https' -or $downloadUri.Host -ne 'cdn.masterpackager.com' -or
+              $downloadUri.AbsolutePath -notmatch '^/installer/dev/[0-9]+\.[0-9]+\.[0-9]+/mpdev_self_contained_x64_[0-9]+\.[0-9]+\.[0-9]+\.msi$' -or
+              [IO.Path]::GetFileName($downloadUri.AbsolutePath) -ne $expectedInstaller) {
+            throw 'Master Packager Dev installer URL was not on the approved HTTPS CDN path.'
+          }
+          $installerPath = Join-Path $env:RUNNER_TEMP $expectedInstaller
+          Invoke-WebRequest -Uri $downloadUri.AbsoluteUri -OutFile $installerPath -TimeoutSec 120 -UseBasicParsing -ErrorAction Stop
+          $actualHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256 -ErrorAction Stop).Hash
+          if ($actualHash -ne $expectedHash) { throw 'Master Packager Dev installer SHA-256 verification failed.' }
+          $install = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+            -ArgumentList @('/i', "`"$installerPath`"", '/qn', '/norestart') -Wait -PassThru
+          if ($install.ExitCode -notin @(0, 3010)) { throw "mpdev installation failed with exit code $($install.ExitCode)" }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $mpdev = Get-Command mpdev -ErrorAction SilentlyContinue
+          if (-not $mpdev) {
+            $found = Get-ChildItem -Path $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA -Filter mpdev.exe -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if (-not $found) { throw 'mpdev.exe was not found after installation.' }
+            $mpdev = [pscustomobject]@{ Source = $found.FullName }
+          }
+          Split-Path -Parent $mpdev.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify bundled third-party binaries
+        shell: powershell
+        run: |
+          $expected = @{
+            'Driver Automation Tool\Tools\Wimlib\wimlib-imagex.exe' = '34c0c4165591ad1f592837ed99d08273c58d6ed3fe0ed6360cf34e7b0739b353'
+            'Driver Automation Tool\Tools\Wimlib\libwim-15.dll'     = 'ba853ee1e3fc5f5798581f02e8e066ba07a0a2375f0bf444fe981431fd508495'
+            'Driver Automation Tool\Tools\IntuneWinAppUtil.exe'     = 'c1ba45b5cb939e84af064bb7ff4b38fb3dfe33c8dc1078fd9b157672eae671f6'
+          }
+          $failures = foreach ($relative in $expected.Keys) {
+            $actual = (Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $relative) -Algorithm SHA256).Hash
+            if ($actual -ne $expected[$relative]) { "$relative expected $($expected[$relative]) but found $actual" }
+          }
+          $unlisted = Get-ChildItem -Path (Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool') -Recurse -File -Include '*.exe', '*.dll' |
+            ForEach-Object { $_.FullName.Substring($env:GITHUB_WORKSPACE.Length + 1) } |
+            Where-Object { -not $expected.ContainsKey($_) }
+          if ($unlisted) { $failures += $unlisted | ForEach-Object { "$_ is not in the approved binary list" } }
+          if ($failures) { $failures | ForEach-Object { Write-Error $_ }; exit 1 }
+
+      - name: Build MSI
+        shell: powershell
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.event_name == 'pull_request' && 'branch' || github.ref_type }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildArgs = @('build', 'installer/package.json', '--working-dir', $env:GITHUB_WORKSPACE)
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1'
+          $versionResolver = Join-Path $env:GITHUB_WORKSPACE 'installer\Resolve-MsiVersion.ps1'
+          $msiVersion = & $versionResolver -ManifestPath $manifestPath -RefType $env:REF_TYPE -RefName $env:REF_NAME
+          $buildArgs += @('--properties', "`$.version=$msiVersion")
+          mpdev @buildArgs
+          if ($LASTEXITCODE -ne 0) { throw "mpdev build failed with exit code $LASTEXITCODE" }
+          $current = @(Get-ChildItem -LiteralPath output -Filter '*.msi' -File)
+          if ($current.Count -ne 1) { throw "Expected one current MSI; found $($current.Count)." }
+          .\Tests\Test-MsiUpgradePolicy.ps1 -MsiPath $current[0].FullName
+          .\installer\Set-MsiUpgradePolicy.ps1 -MsiPath $current[0].FullName
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $core = [version]$msiVersion
+            if ($core.Build -gt 0) {
+              $upgradeVersion = '{0}.{1}.{2}' -f $core.Major, $core.Minor, ($core.Build - 1)
+            } elseif ($core.Minor -gt 0) {
+              $upgradeVersion = '{0}.{1}.65535' -f $core.Major, ($core.Minor - 1)
+            } elseif ($core.Major -gt 1) {
+              $upgradeVersion = '{0}.255.65535' -f ($core.Major - 1)
+            } else {
+              throw "Cannot create an upgrade fixture below MSI version '$msiVersion'."
+            }
+            $fixturePath = Join-Path $env:GITHUB_WORKSPACE 'installer\package-upgrade-fixture.json'
+            $fixture = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'installer\package.json') -Raw | ConvertFrom-Json
+            $fixture.version = $upgradeVersion
+            $fixture.outputDirectory = 'output-upgrade'
+            $fixturePayload = Join-Path $env:GITHUB_WORKSPACE 'dat-msi-upgrade-fixture'
+            if (Test-Path -LiteralPath $fixturePayload) { throw 'Upgrade fixture payload directory already exists.' }
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'Driver Automation Tool') -Destination $fixturePayload -Recurse
+            Add-Content -LiteralPath (Join-Path $fixturePayload 'Start-DriverAutomationTool.ps1') -Value '# Older MSI test fixture' -Encoding utf8
+            $fixture.fileSystemEntries[0].sourcePath = 'dat-msi-upgrade-fixture'
+            $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
+            mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0) { throw "mpdev upgrade fixture build failed with exit code $LASTEXITCODE" }
+            $fixture.fileSystemEntries[0].sourcePath = 'Driver Automation Tool'
+            $fixture.version = $msiVersion
+            $fixture.outputDirectory = 'output-same-version'
+            $fixture | ConvertTo-Json -Depth 20 | Out-File -LiteralPath $fixturePath -Encoding utf8
+            mpdev build $fixturePath --working-dir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0) { throw "mpdev same-version fixture build failed with exit code $LASTEXITCODE" }
+            $same = @(Get-ChildItem -LiteralPath output-same-version -Filter '*.msi' -File)
+            if ($same.Count -ne 1) { throw "Expected one same-version fixture; found $($same.Count)." }
+            .\installer\Set-MsiUpgradePolicy.ps1 -MsiPath $same[0].FullName
+            Remove-Item -LiteralPath $fixturePath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $fixturePayload -Recurse -Force
+          }
+
+      - name: Scan MSI with Microsoft Defender
+        shell: powershell
+        run: .\installer\Invoke-MsiDefenderScan.ps1
+
+      - name: Scan upgrade fixture with Microsoft Defender
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath output-upgrade -Filter '*.msi' -File)
+          if ($fixtures.Count -ne 1) { throw "Expected one upgrade fixture; found $($fixtures.Count)." }
+          .\installer\Invoke-MsiDefenderScan.ps1 -MsiPath $fixtures[0].FullName
+
+      - name: Scan same-version fixture with Microsoft Defender
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath output-same-version -Filter '*.msi' -File)
+          if ($fixtures.Count -ne 1) { throw "Expected one same-version fixture; found $($fixtures.Count)." }
+          .\installer\Invoke-MsiDefenderScan.ps1 -MsiPath $fixtures[0].FullName
+
+      - name: Smoke test MSI lifecycle
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: powershell
+        run: .\installer\Test-MsiInstall.ps1
+
+      - name: Upload MSI smoke test logs on failure
+        if: ${{ failure() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: msi-smoke-logs
+          path: ${{ runner.temp }}/dat-msi-*.log
+          if-no-files-found: ignore
+
+      - name: Upload unsigned MSI
+        if: ${{ success() && hashFiles('output/*.msi') != '' }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: msi-unsigned
+          path: output/*.msi
+          if-no-files-found: error
+
+  test-release-guard:
+    name: Test release guard on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test tag verification
+        run: pwsh -NoProfile -File ./Tests/Test-ReleaseTag.ps1
+
+  release:
+    name: Publish GitHub release
+    needs: [msi, test-release-guard]
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out built revision
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download MSI
+        # actions/download-artifact v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: msi-unsigned
+          path: release
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          ALLOW_UNSIGNED: ${{ vars.DAT_ALLOW_UNSIGNED_RELEASE }}
+        run: |
+          if [[ "$ALLOW_UNSIGNED" != 'true' ]]; then
+            echo 'Unsigned publication is disabled; configure an approved signing process before release.' >&2
+            exit 1
+          fi
+          cd release
+          shopt -s nullglob
+          packages=( *.msi )
+          [[ ${#packages[@]} -eq 1 ]] || { echo "Expected exactly one MSI" >&2; exit 1; }
+          if [[ "${packages[0]}" != 'DriverAutomationTool.msi' ]]; then
+            mv -- "${packages[0]}" DriverAutomationTool.msi
+          fi
+          sha256sum DriverAutomationTool.msi > SHA256SUMS.txt
+          flags=(--draft)
+          TAG_VERSION="${TAG%%+*}"
+          [[ "$TAG_VERSION" == *-* ]] && flags+=(--prerelease)
+          pwsh -NoProfile -File "$GITHUB_WORKSPACE/installer/Assert-ReleaseTag.ps1" \
+            -Repository "$GH_REPO" -Tag "$TAG" -ExpectedCommit "$GITHUB_SHA"
+          gh release create "$TAG" *.msi SHA256SUMS.txt "${flags[@]}" --verify-tag --title "$TAG" \
+            --notes "Per-machine x64 MSI built by the build-installer workflow. **Unsigned**: Windows SmartScreen may warn. Silent install: msiexec /i <file>.msi /qn /norestart. Verify the download against SHA256SUMS.txt. Licensed under PolyForm Shield 1.0.0."

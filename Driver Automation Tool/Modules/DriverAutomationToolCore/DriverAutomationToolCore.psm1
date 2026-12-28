@@ -1,4 +1,4 @@
-<#
+﻿<#
     ===========================================================================
      Created by:    Maurice Daly
      Organization:  Maurice Daly
@@ -240,6 +240,7 @@ function Get-DATInstallInfo {
                         PowerShellGet and PSResourceGet write beside it.
           Module     -- the module layout without PSGetModuleInfo.xml: a staged build or a
                         module folder copied by hand.
+          MSI        -- installed by Windows Installer, identified by its packaged marker.
           Standalone -- the ZIP / GitHub layout (no module manifest at the root).
 
         The standalone build never carries the module manifest at its root: the Gallery
@@ -272,7 +273,10 @@ function Get-DATInstallInfo {
             }
         }
     }
-    if ($manifestFound) {
+    if (-not [string]::IsNullOrEmpty($ProgramDirectory) -and
+        (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath 'DAT-MSI.txt') -PathType Leaf)) {
+        $installType = 'MSI'
+    } elseif ($manifestFound) {
         $installType = if (Test-Path -LiteralPath (Join-Path -Path $ProgramDirectory -ChildPath 'PSGetModuleInfo.xml')) { 'Gallery' } else { 'Module' }
 
         # <...>\<module name>\<version> -> <...>\<module name>
@@ -289,12 +293,13 @@ function Get-DATInstallInfo {
     $updateCommand = switch ($installType) {
         'Gallery' { "Update-Module $moduleName" }
         'Module'  { "Install-Module $moduleName -Scope AllUsers -Force" }
+        'MSI'     { "Start-Process 'https://github.com/maurice-daly/DriverAutomationTool/releases'" }
         default   { '' }
     }
 
     [pscustomobject]@{
         InstallType      = $installType
-        IsModuleInstall  = ($installType -ne 'Standalone')
+        IsModuleInstall  = ($installType -in @('Gallery', 'Module'))
         CanSelfUpdate    = ($installType -eq 'Standalone')
         ModuleName       = $moduleName
         ModuleRoot       = $moduleRoot
@@ -12460,7 +12465,7 @@ function Get-DATGalleryMigrationState {
     }
 
     if ($InstallInfo.InstallType -ne 'Standalone') {
-        $state.Reason = "this copy is already a PowerShell module ($($InstallInfo.InstallType))"
+        $state.Reason = "this copy is already managed ($($InstallInfo.InstallType))"
         return $state
     }
     $programDirectory = [string]$InstallInfo.ProgramDirectory
@@ -12761,8 +12766,10 @@ function Get-DATAvailableUpdate {
             $result.UpdateAvailable = $true
             if ($updateMethod -eq 'Gallery') {
                 Write-DATLogEntry -Value "[Update] Version $latestVersion of $($installInfo.ModuleName) is on the PowerShell Gallery. The tool can install it beside this version; '$($installInfo.UpdateCommand)' in an elevated PowerShell does the same." -Severity 1
+            } elseif ($installInfo.InstallType -eq 'MSI') {
+                Write-DATLogEntry -Value "[Update] Source version $latestVersion is newer; availability of a corresponding MSI has not been checked. $($installInfo.UpdateCommand)" -Severity 2
             } elseif (-not $installInfo.CanSelfUpdate) {
-                Write-DATLogEntry -Value "[Update] Version $latestVersion is available. This copy was installed as a PowerShell module ($($installInfo.InstallType)), so it is not updated in place: run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool." -Severity 2
+                Write-DATLogEntry -Value "[Update] Version $latestVersion is available. This copy is managed by $($installInfo.InstallType) and is not updated in place: $($installInfo.UpdateCommand)" -Severity 2
             }
         }
     } catch {
@@ -12794,13 +12801,13 @@ function Update-DATApplication {
 
     $installInfo = Get-DATInstallInfo -ProgramDirectory $InstallDirectory
     if (-not $installInfo.CanSelfUpdate) {
-        $message = "This copy of the Driver Automation Tool was installed as a PowerShell module ($($installInfo.InstallType)) and is not updated in place. Run '$($installInfo.UpdateCommand)' in an elevated PowerShell, then restart the tool."
+        $message = "This copy of the Driver Automation Tool is managed by $($installInfo.InstallType) and is not updated in place. Use '$($installInfo.UpdateCommand)' to find the appropriate update."
         Write-DATLogEntry -Value "[Update] $message" -Severity 2
         return @{
             Success         = $false
             BackupDir       = $null
             Error           = $message
-            ManagedByModule = $true
+            ManagedByModule = $installInfo.IsModuleInstall
             UpdateCommand   = $installInfo.UpdateCommand
         }
     }
