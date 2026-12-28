@@ -3254,6 +3254,61 @@ function Invoke-DATTakeOwnership {
     return $result.ExitCode
 }
 
+function Get-DATPackageDriveFreeGB {
+    # Free space, in GB rounded to two decimals, on the drive a package is built on
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Drive)
+    [math]::Round(([System.IO.DriveInfo]::new($Drive)).AvailableFreeSpace / 1GB, 2)
+}
+
+function Confirm-DATPackageDiskSpace {
+    <#
+    .SYNOPSIS
+        Checks that the drive a WIM is built on has room for the extracted drivers, and throws when
+        it has not.
+    .DESCRIPTION
+        The space needed is the size of the extracted drivers. In a build started from the UI, a
+        drive without that space pauses the build here, as the low disk space guard does, so the
+        user can free space and click Resume, and the model is then packaged instead of failing.
+        After Resume the space is checked again, and if it is still too little the model fails as
+        before and the build goes on with the next model. A scheduled build has no one to click
+        Resume, so it fails straight away, as it always has.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$DriverFolder,
+        [Parameter(Mandatory)][string]$WorkDirectory,
+        [Parameter(Mandatory)][string]$OEM,
+        [Parameter(Mandatory)][string]$Model
+    )
+    $driverFolderSize = (Get-ChildItem -Path $DriverFolder -Recurse -File -ErrorAction SilentlyContinue |
+        Measure-Object -Property Length -Sum).Sum
+    $requiredSpaceGB = [math]::Round($driverFolderSize / 1GB, 2)
+    $pkgDrive = [System.IO.Path]::GetPathRoot($WorkDirectory)
+    $pkgFreeGB = Get-DATPackageDriveFreeGB -Drive $pkgDrive
+    Write-DATLogEntry -Value "[$OEM] Disk space check -- Drive: $pkgDrive Free: $pkgFreeGB GB, Required: $requiredSpaceGB GB" -Severity 1
+
+    if ($pkgFreeGB -lt $requiredSpaceGB -and $global:ExecutionMode -ne 'Scheduled Task') {
+        $short = [math]::Round($requiredSpaceGB - $pkgFreeGB, 2)
+        $detail = "Not enough disk space on $pkgDrive to package $OEM ${Model}: $pkgFreeGB GB free, $requiredSpaceGB GB needed. Free at least $short GB, then click Resume."
+        Write-DATLogEntry -Value "[$OEM] $detail" -Severity 2
+        Set-DATRegistryValue -Name 'BuildPauseDetail' -Value $detail -Type String
+        Set-DATRegistryValue -Name 'BuildPauseReason' -Value 'PackageSpace' -Type String
+        Set-DATRegistryValue -Name 'BuildPauseRequested' -Value 1 -Type DWord
+        if (Wait-DATBuildPause -Checkpoint "packaging $OEM $Model") { throw "Build aborted while paused before packaging $OEM $Model" }
+        $pkgFreeGB = Get-DATPackageDriveFreeGB -Drive $pkgDrive
+        Write-DATLogEntry -Value "[$OEM] Disk space check after Resume -- Drive: $pkgDrive Free: $pkgFreeGB GB, Required: $requiredSpaceGB GB" -Severity 1
+    }
+
+    if ($pkgFreeGB -lt $requiredSpaceGB) {
+        $errorMsg = "Insufficient disk space on $pkgDrive for WIM creation. Free: $pkgFreeGB GB, Required: $requiredSpaceGB GB (based on extracted driver size for $OEM $Model)."
+        Write-DATLogEntry -Value "[Error] - $errorMsg" -Severity 3 -UpdateUI
+        Set-DATRegistryValue -Name "RunningState" -Value "Error" -Type String
+        Set-DATRegistryValue -Name "RunningMessage" -Value $errorMsg -Type String
+        throw $errorMsg
+    }
+}
+
 function Invoke-DATDriverFilePackaging {
     param (
         [string]$FilePath,
@@ -3773,22 +3828,8 @@ function Invoke-DATDriverFilePackaging {
         # paused counts
         if (Wait-DATBuildPause -Checkpoint "packaging $OEM $Model") { throw "Build aborted while paused before packaging $OEM $Model" }
 
-        # Validate disk space before WIM creation
-        $driverFolderSize = (Get-ChildItem -Path $DriverFolder -Recurse -File -ErrorAction SilentlyContinue |
-            Measure-Object -Property Length -Sum).Sum
-        $requiredSpaceGB = [math]::Round($driverFolderSize / 1GB, 2)
-        $pkgDrive = [System.IO.Path]::GetPathRoot($localWorkDir)
-        $pkgDriveInfo = [System.IO.DriveInfo]::new($pkgDrive)
-        $pkgFreeGB = [math]::Round($pkgDriveInfo.AvailableFreeSpace / 1GB, 2)
-        Write-DATLogEntry -Value "[$OEM] Disk space check -- Drive: $pkgDrive Free: $pkgFreeGB GB, Required: $requiredSpaceGB GB" -Severity 1
-
-        if ($pkgFreeGB -lt $requiredSpaceGB) {
-            $errorMsg = "Insufficient disk space on $pkgDrive for WIM creation. Free: $pkgFreeGB GB, Required: $requiredSpaceGB GB (based on extracted driver size for $OEM $Model)."
-            Write-DATLogEntry -Value "[Error] - $errorMsg" -Severity 3 -UpdateUI
-            Set-DATRegistryValue -Name "RunningState" -Value "Error" -Type String
-            Set-DATRegistryValue -Name "RunningMessage" -Value $errorMsg -Type String
-            throw $errorMsg
-        }
+        # Validate disk space before WIM creation (pauses first when the build runs in the UI)
+        Confirm-DATPackageDiskSpace -DriverFolder $DriverFolder -WorkDirectory $localWorkDir -OEM $OEM -Model $Model
 
         # Determine whether to skip WIM compression for Configuration Manager. When the
         # admin has disabled ConfigMgr WIM compression, the package is staged as the full
@@ -11112,6 +11153,11 @@ function Wait-DATBuildPause {
         Write-DATLogEntry -Value "--- Build paused for low disk space before $Checkpoint ---" -Severity 2
         Set-DATRegistryValue -Name 'BuildPaused' -Value 1 -Type DWord
         Set-DATRegistryValue -Name 'RunningMessage' -Value "Paused (low disk space) -- next: $Checkpoint" -Type String
+    } elseif ([string]$reg.BuildPauseReason -eq 'PackageSpace') {
+        # Confirm-DATPackageDiskSpace: the drive has less free space than this package needs
+        Write-DATLogEntry -Value "--- Build paused before $Checkpoint, as the drive has too little space for the package ---" -Severity 2
+        Set-DATRegistryValue -Name 'BuildPaused' -Value 1 -Type DWord
+        Set-DATRegistryValue -Name 'RunningMessage' -Value "Paused (not enough disk space to package) -- next: $Checkpoint" -Type String
     } else {
         Write-DATLogEntry -Value "--- Build paused by user before $Checkpoint ---" -Severity 1
         Set-DATRegistryValue -Name 'BuildPaused' -Value 1 -Type DWord
