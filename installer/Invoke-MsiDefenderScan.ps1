@@ -106,7 +106,7 @@ function Invoke-MsiDefenderScan {
             $retryError = $_
             $retryDetails = "ID=$($retryError.FullyQualifiedErrorId); HRESULT=0x$('{0:X8}' -f $retryError.Exception.HResult)"
             $retryIsServiceUnavailable = $retryError.FullyQualifiedErrorId -match '(?i)^HRESULT 0x800106ba,Update-MpSignature(?:,|$)'
-            if (-not $retryIsServiceUnavailable) {
+            if (-not $retryIsServiceUnavailable -or $isServiceUnavailable) {
                 throw "Microsoft Defender signature update failed after recovery: $($retryError.Exception.Message) ($retryDetails; original update: $errorDetails)"
             }
             try {

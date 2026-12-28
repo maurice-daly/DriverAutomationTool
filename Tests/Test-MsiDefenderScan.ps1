@@ -12,6 +12,9 @@ function Update-MpSignature {
     $script:updateCalls++
     $failure = $script:updateErrors[$script:updateCalls - 1]
     if ($failure) {
+        if ($script:serviceStopsOnUpdateRetry -and $script:updateCalls -eq 2) {
+            $script:defenderServiceStatus = 'Stopped'
+        }
         $errorRecord = [System.Management.Automation.ErrorRecord]::new(
             [System.Exception]::new($failure.Message), $failure.Id,
             [System.Management.Automation.ErrorCategory]::NotSpecified, $null
@@ -85,6 +88,7 @@ function Reset-Mocks {
     $script:defenderServiceStatus = 'Stopped'
     $script:defenderServiceStartCalls = 0
     $script:serviceStartFails = $false
+    $script:serviceStopsOnUpdateRetry = $false
 }
 function Assert-Equal {
     param ($Actual, $Expected, [string]$Description)
@@ -189,6 +193,15 @@ Invoke-MsiDefenderScan -Path $path
 Assert-Equal $script:updateCalls 2 'service-unavailable update retries once after service recovery'
 Assert-Equal $script:repairCalls 0 'service-unavailable update does not trigger schema repair'
 Assert-Equal $script:defenderServiceStartCalls 1 'service-unavailable update starts WinDefend once'
+
+Reset-Mocks
+$serviceUnavailableError = @{ Id = 'HRESULT 0x800106ba,Update-MpSignature'; Message = 'service unavailable' }
+$script:updateErrors = @($serviceUnavailableError, $serviceUnavailableError, $null)
+$script:serviceStopsOnUpdateRetry = $true
+Assert-Failure { Invoke-MsiDefenderScan -Path $path } 'signature update failed after recovery' 'service stopping again after retry fails closed'
+Assert-Equal $script:defenderServiceStartCalls 1 'service stopping again does not trigger a second start'
+Assert-Equal $script:updateCalls 2 'service stopping again does not trigger a third update'
+Assert-Equal $script:scanCalls 0 'failed service recovery retry prevents scan'
 
 Reset-Mocks
 $script:updateErrors = @(@{ Id = 'HRESULT 0x800106ba,Update-MpSignature'; Message = 'service unavailable' }, $null)
