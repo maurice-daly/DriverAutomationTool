@@ -4,7 +4,7 @@
      Organization:  Maurice Daly
      Filename:      DriverAutomationToolCore.psm1
      Purpose:       Core functions for Driver Automation Tool v2.0
-     Version:       10.5.9.0
+     Version:       10.5.10.0
 
      Required Notice: Copyright (c) Maurice Daly. All rights reserved.
      License:       PolyForm Shield License 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
@@ -40,8 +40,8 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
 
 #region Variables
 
-[version]$global:ScriptRelease = "10.5.9.0"
-$global:ScriptBuildDate = "21-12-2026"
+[version]$global:ScriptRelease = "10.5.10.0"
+$global:ScriptBuildDate = "28-12-2026"
 $global:ReleaseNotesURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/DriverAutomationToolNotes.txt"
 $global:DATConfigUrl = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/refs/heads/master/Data/DATAPIConfig.json"
 $OEMLinksURL = "https://raw.githubusercontent.com/maurice-daly/DriverAutomationTool/master/Data/OEMLinks.xml"
@@ -2131,51 +2131,6 @@ function Resolve-DATCurlExecutable {
     return $null
 }
 
-function Invoke-DATCurlResume {
-    <#
-    .SYNOPSIS
-        Resumes a curl download that stopped part of the way, instead of starting again from zero.
-    .DESCRIPTION
-        curl's --retry does not retry an error in the middle of a transfer (exit code 56, the
-        connection was reset), and without --continue-at a retry starts from the first byte.
-        On a 2 GB Dell driver pack that cost 17 minutes: curl stopped after 10.7 minutes and
-        HttpClient downloaded the whole file again. This runs curl again with --continue-at -,
-        so it asks the server only for the bytes that are missing, up to MaxAttempts times. The
-        download is complete when curl exits with 0 and the file has the expected size (when it
-        is known). The callers check the file's hash afterwards, as for any download.
-        A local fix (fork of maurice-daly/DriverAutomationTool): remove it when curl resumes upstream.
-    .OUTPUTS
-        $true when the file is complete, otherwise $false (the caller falls back to HttpClient).
-    #>
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param (
-        [Parameter(Mandatory)][string]$CurlPath,
-        [Parameter(Mandatory)][string]$CurlArgs,
-        [Parameter(Mandatory)][string]$Destination,
-        [long]$ExpectedSize = 0,
-        [int]$MaxAttempts = 3,
-        [string]$WindowStyle = 'Hidden',
-        [string]$WorkingDirectory
-    )
-    if (-not $WorkingDirectory) { $WorkingDirectory = Split-Path -Path $CurlPath -Parent }
-    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        if (-not (Test-Path -LiteralPath $Destination)) { return $false }
-        $have = (Get-Item -LiteralPath $Destination).Length
-        if ($have -le 0) { return $false }
-        if ($ExpectedSize -gt 0 -and $have -ge $ExpectedSize) { return ($have -eq $ExpectedSize) }
-        Write-DATLogEntry -Value "- CURL stopped after $([math]::Round($have / 1MB, 1)) MB -- resuming from there (attempt $attempt/$MaxAttempts)" -Severity 2
-        $p = Start-Process -FilePath $CurlPath -ArgumentList "--continue-at - $CurlArgs" -Wait -PassThru -WindowStyle $WindowStyle -WorkingDirectory $WorkingDirectory
-        $now = if (Test-Path -LiteralPath $Destination) { (Get-Item -LiteralPath $Destination).Length } else { 0 }
-        if ($p.ExitCode -eq 0 -and ($ExpectedSize -le 0 -or $now -eq $ExpectedSize)) {
-            Write-DATLogEntry -Value "- CURL resumed and completed the download: $now bytes" -Severity 1
-            return $true
-        }
-        Write-DATLogEntry -Value "[Warning] - CURL resume exited with code $($p.ExitCode) at $now bytes" -Severity 2
-    }
-    return $false
-}
-
 function Invoke-DATContentDownload {
     [CmdletBinding()]
     param (
@@ -2185,7 +2140,10 @@ function Invoke-DATContentDownload {
         # usable leaf), send a primed-session cookie header, and POST the form fields.
         [string]$OverrideFileName,
         [string]$CookieHeader,
-        [System.Collections.IDictionary]$PostData
+        [System.Collections.IDictionary]$PostData,
+        # The file already there is what a failed curl left behind: carry on from it. Without this a
+        # file of the wrong size is removed first, because nothing says where it came from.
+        [switch]$ResumePartial
     )
 
     [Net.ServicePointManager]::SecurityProtocol = (
@@ -2234,11 +2192,15 @@ function Invoke-DATContentDownload {
         }
     }
 
+    # Bytes already on disk that curl carries on from; 0 starts from the beginning
+    $resumeFrom = [long]0
+
     # Skip if already downloaded: size matches, or size unknown but file exists (trust it)
     if (Test-Path -LiteralPath $DownloadDestination) {
         $DownloadedFileSize = (Get-Item -LiteralPath $DownloadDestination).Length
         $sizeMatch = ($DownloadSize -gt 0 -and $DownloadSize -eq $DownloadedFileSize)
-        $sizeUnknown = ($DownloadSize -le 0 -and $DownloadedFileSize -gt 0)
+        # A known partial file is never trusted as complete, so without a size it is downloaded again
+        $sizeUnknown = ($DownloadSize -le 0 -and $DownloadedFileSize -gt 0 -and -not $ResumePartial)
         if ($sizeMatch) {
             Write-DATLogEntry -Value "- Cache hit (size verified: $DownloadedFileSize bytes matches Content-Length): $DownloadDestination" -Severity 1
             $DownloadedSizeMB = [math]::Round(($DownloadedFileSize / 1MB), 2)
@@ -2260,9 +2222,13 @@ function Invoke-DATContentDownload {
             Set-DATRegistryValue -Name "RunningMode"        -Value "Download Completed" -Type String
             return
         }
-        # Partial / size-mismatch -- remove stale file before retrying
-        Write-DATLogEntry -Value "- Removing incomplete/mismatched file before re-download: $DownloadDestination" -Severity 2
-        Remove-Item -LiteralPath $DownloadDestination -Force -ErrorAction SilentlyContinue
+        if ($ResumePartial -and -not $PostData -and $DownloadedFileSize -gt 0 -and $DownloadedFileSize -lt $DownloadSize) {
+            $resumeFrom = [long]$DownloadedFileSize
+        } else {
+            # Partial / size-mismatch -- remove stale file before retrying
+            Write-DATLogEntry -Value "- Removing incomplete/mismatched file before re-download: $DownloadDestination" -Severity 2
+            Remove-Item -LiteralPath $DownloadDestination -Force -ErrorAction SilentlyContinue
+        }
     }
 
     if ($DownloadSize -gt 0) {
@@ -2356,140 +2322,166 @@ function Invoke-DATContentDownload {
             $curlWindowStyle = if ($curlRunMode -eq 'Show Window') { 'Normal' } else { 'Hidden' }
             if ($curlWindowStyle -eq 'Normal') { Disable-DATCurlConsoleQuickEdit -CurlPath $CurlProcess }
             $curlWorkDir = Split-Path -Path $CurlProcess -Parent
-            $DownloadProcess = Start-Process -FilePath $CurlProcess -ArgumentList $CurlArgs -PassThru -WindowStyle $curlWindowStyle -WorkingDirectory $curlWorkDir
-            Set-DATRegistryValue -Name "RunningProcessID" -Type String -Value "$($DownloadProcess.Id)"
-            # Wait for CURL initialization
-            Start-Sleep -Seconds 5
-
-            # Monitor CURL progress via WMI WriteTransferCount
-            $DownloadProcessCounter = 0
-            $headerFileChecked = $false
-            $lastSpeedBytes = [long]0
-            $lastSpeedTime = $DownloadStartTime
-            # Show Window mode: notice when curl writes nothing, which is what a selection left in its
-            # window looks like (a click there before QuickEdit was turned off, or Edit > Mark)
-            $stallBytes = [long]-1
-            $stallSince = Get-Date
-            $stallHintShown = $false
-            while (-not $DownloadProcess.HasExited) {
-                # Check for abort
-                $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
-                if (Test-DATBuildAbortRequested -State $abortReg.RunningState) {
-                    Write-DATLogEntry -Value "[CURL] Abort detected -- killing curl process" -Severity 2
-                    try { $DownloadProcess.Kill() } catch { Stop-Process -Id $DownloadProcess.Id -Force -ErrorAction SilentlyContinue }
-                    return
+            # 22: the server refused the request. 23: the file could not be written. 33: the server
+            # cannot send part of a file.
+            $curlNoResumeCodes = @(22, 23, 33)
+            $maxCurlRuns = 6
+            for ($curlRun = 1; $curlRun -le $maxCurlRuns; $curlRun++) {
+                # --fail: an error page must not be added to the end of the file
+                $runArgs = if ($resumeFrom -gt 0) { "--continue-at - --fail $CurlArgs" } else { $CurlArgs }
+                if ($resumeFrom -gt 0) {
+                    Write-DATLogEntry -Value "- Resuming the download from $([math]::Round($resumeFrom / 1MB, 1)) MB (curl run $curlRun of $maxCurlRuns)" -Severity 1
+                    Set-DATRegistryValue -Name "BytesTransferred" -Value "$resumeFrom" -Type String
                 }
-                # This curl only. A name filter also matched any other curl.exe running, and two
-                # results made $CURLBytes an array: the division below then threw, which the catch
-                # took for a failed download, killing this curl and starting again with HttpClient.
-                $CURLBytes = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($DownloadProcess.Id)" -ErrorAction SilentlyContinue |
-                    Select-Object -First 1 -ExpandProperty WriteTransferCount
+                $DownloadProcess = Start-Process -FilePath $CurlProcess -ArgumentList $runArgs -PassThru -WindowStyle $curlWindowStyle -WorkingDirectory $curlWorkDir
+                Set-DATRegistryValue -Name "RunningProcessID" -Type String -Value "$($DownloadProcess.Id)"
+                # Wait for CURL initialization
+                Start-Sleep -Seconds 5
 
-                if ($curlWindowStyle -eq 'Normal') {
-                    $nowBytes = if ($null -ne $CURLBytes) { [long]$CURLBytes } else { [long]0 }
-                    if ($nowBytes -ne $stallBytes) {
-                        $stallBytes = $nowBytes
-                        $stallSince = Get-Date
-                        $stallHintShown = $false
-                    } elseif (-not $stallHintShown -and ((Get-Date) - $stallSince).TotalSeconds -ge 30) {
-                        $stallHintShown = $true
-                        $stallMessage = "CURL has written nothing for 30 seconds. If its window title starts with 'Select' or 'Mark', press Esc in that window to carry on."
-                        Write-DATLogEntry -Value "[Warning] - $stallMessage" -Severity 2
-                        Set-DATRegistryValue -Name "RunningMessage" -Type String -Value $stallMessage
+                # Monitor CURL progress via WMI WriteTransferCount
+                $DownloadProcessCounter = 0
+                $headerFileChecked = $false
+                $lastSpeedBytes = $resumeFrom
+                $lastSpeedTime = if ($curlRun -eq 1) { $DownloadStartTime } else { Get-Date }
+                # Show Window mode: notice when curl writes nothing, which is what a selection left in its
+                # window looks like (a click there before QuickEdit was turned off, or Edit > Mark)
+                $stallBytes = [long]-1
+                $stallSince = Get-Date
+                $stallHintShown = $false
+                while (-not $DownloadProcess.HasExited) {
+                    # Check for abort
+                    $abortReg = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
+                    if (Test-DATBuildAbortRequested -State $abortReg.RunningState) {
+                        Write-DATLogEntry -Value "[CURL] Abort detected -- killing curl process" -Severity 2
+                        try { $DownloadProcess.Kill() } catch { Stop-Process -Id $DownloadProcess.Id -Force -ErrorAction SilentlyContinue }
+                        return
                     }
-                }
+                    # This curl only. A name filter also matched any other curl.exe running, and two
+                    # results made $CURLBytes an array: the division below then threw, which the catch
+                    # took for a failed download, killing this curl and starting again with HttpClient.
+                    $CURLBytes = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($DownloadProcess.Id)" -ErrorAction SilentlyContinue |
+                        Select-Object -First 1 -ExpandProperty WriteTransferCount
+                    # The counter starts at 0 for each curl; the file does not
+                    if ($null -ne $CURLBytes) { $CURLBytes = [long]$CURLBytes + $resumeFrom }
 
-                # If size still unknown, try reading Content-Length from CURL's dumped response headers
-                if ($DownloadSize -le 0 -and -not $headerFileChecked -and (Test-Path -Path $CurlHeaderDumpFile)) {
-                    $headerFileChecked = $true
-                    try {
-                        $headerContent = Get-Content -Path $CurlHeaderDumpFile -ErrorAction SilentlyContinue
-                        $clLine = $headerContent | Where-Object { $_ -match "Content-Length" } | Select-Object -Last 1
-                        if ($clLine) {
-                            $clVal = ($clLine -replace "Content-Length:\s*", "").Trim()
-                            if ($clVal -match '^\d+$' -and [long]$clVal -gt 0) {
-                                $DownloadSize = [long]$clVal
-                                $DownloadSizeMB = [math]::Round(($DownloadSize / 1MB), 2)
-                                Set-DATRegistryValue -Name "DownloadSize"  -Type String -Value "$DownloadSizeMB MB"
-                                Set-DATRegistryValue -Name "DownloadBytes" -Value "$DownloadSize" -Type String
-                                Write-DATLogEntry -Value "- File size from response headers: $DownloadSizeMB MB ($DownloadSize bytes)" -Severity 1
-                            }
+                    if ($curlWindowStyle -eq 'Normal') {
+                        $nowBytes = if ($null -ne $CURLBytes) { [long]$CURLBytes } else { [long]0 }
+                        if ($nowBytes -ne $stallBytes) {
+                            $stallBytes = $nowBytes
+                            $stallSince = Get-Date
+                            $stallHintShown = $false
+                        } elseif (-not $stallHintShown -and ((Get-Date) - $stallSince).TotalSeconds -ge 30) {
+                            $stallHintShown = $true
+                            $stallMessage = "CURL has written nothing for 30 seconds. If its window title starts with 'Select' or 'Mark', press Esc in that window to carry on."
+                            Write-DATLogEntry -Value "[Warning] - $stallMessage" -Severity 2
+                            Set-DATRegistryValue -Name "RunningMessage" -Type String -Value $stallMessage
                         }
-                    } catch {
-                        Write-DATLogEntry -Value "- Warning: Could not parse CURL response headers: $($_.Exception.Message)" -Severity 2
                     }
+
+                    # If size still unknown, try reading Content-Length from CURL's dumped response headers.
+                    # Not on a resumed run, where it is the size of the part still missing.
+                    if ($resumeFrom -eq 0 -and $DownloadSize -le 0 -and -not $headerFileChecked -and (Test-Path -Path $CurlHeaderDumpFile)) {
+                        $headerFileChecked = $true
+                        try {
+                            $headerContent = Get-Content -Path $CurlHeaderDumpFile -ErrorAction SilentlyContinue
+                            $clLine = $headerContent | Where-Object { $_ -match "Content-Length" } | Select-Object -Last 1
+                            if ($clLine) {
+                                $clVal = ($clLine -replace "Content-Length:\s*", "").Trim()
+                                if ($clVal -match '^\d+$' -and [long]$clVal -gt 0) {
+                                    $DownloadSize = [long]$clVal
+                                    $DownloadSizeMB = [math]::Round(($DownloadSize / 1MB), 2)
+                                    Set-DATRegistryValue -Name "DownloadSize"  -Type String -Value "$DownloadSizeMB MB"
+                                    Set-DATRegistryValue -Name "DownloadBytes" -Value "$DownloadSize" -Type String
+                                    Write-DATLogEntry -Value "- File size from response headers: $DownloadSizeMB MB ($DownloadSize bytes)" -Severity 1
+                                }
+                            }
+                        } catch {
+                            Write-DATLogEntry -Value "- Warning: Could not parse CURL response headers: $($_.Exception.Message)" -Severity 2
+                        }
+                    }
+
+                    if ($null -ne $CURLBytes -and $CURLBytes -gt 0) {
+                        $DownloadProcessCounter++
+                        Set-DATRegistryValue -Name "BytesTransferred" -Value "$CURLBytes" -Type String
+
+                        $CURLMBDownload = [math]::Round($CURLBytes / 1MB, 2)
+                        # Calculate speed over recent interval (not total average)
+                        $now = Get-Date
+                        $intervalSeconds = ($now - $lastSpeedTime).TotalSeconds
+                        if ($intervalSeconds -ge 3) {
+                            $intervalBytes = $CURLBytes - $lastSpeedBytes
+                            $DownloadSpeed = [math]::Round(($intervalBytes / 1MB) / $intervalSeconds, 2)
+                            Set-DATRegistryValue -Name "DownloadSpeed" -Value "$DownloadSpeed MB/s" -Type String
+                            $lastSpeedBytes = $CURLBytes
+                            $lastSpeedTime = $now
+                        }
+
+                        if ($DownloadSize -gt 0) {
+                            $DownloadSizeMB = [math]::Round(($DownloadSize / 1MB), 2)
+                        }
+                        $DownloadMsg = "- Downloaded $CURLMBDownload MB of $DownloadSizeMB MB at $DownloadSpeed MB/s"
+
+                        if (($DownloadProcessCounter % 60) -eq 0) {
+                            Write-DATLogEntry -Value "$DownloadMsg" -Severity 1
+                        } else {
+                            Set-DATRegistryValue -Name "RunningMessage" -Type String -Value "$($DownloadMsg.TrimStart('- '))"
+                        }
+                    }
+
+                    Start-Sleep -Seconds 1
                 }
 
-                if ($null -ne $CURLBytes -and $CURLBytes -gt 0) {
-                    $DownloadProcessCounter++
-                    Set-DATRegistryValue -Name "BytesTransferred" -Value "$CURLBytes" -Type String
-
-                    $CURLMBDownload = [math]::Round($CURLBytes / 1MB, 2)
-                    # Calculate speed over recent interval (not total average)
-                    $now = Get-Date
-                    $intervalSeconds = ($now - $lastSpeedTime).TotalSeconds
-                    if ($intervalSeconds -ge 3) {
-                        $intervalBytes = $CURLBytes - $lastSpeedBytes
-                        $DownloadSpeed = [math]::Round(($intervalBytes / 1MB) / $intervalSeconds, 2)
-                        Set-DATRegistryValue -Name "DownloadSpeed" -Value "$DownloadSpeed MB/s" -Type String
-                        $lastSpeedBytes = $CURLBytes
-                        $lastSpeedTime = $now
-                    }
-
-                    if ($DownloadSize -gt 0) {
-                        $DownloadSizeMB = [math]::Round(($DownloadSize / 1MB), 2)
-                    }
-                    $DownloadMsg = "- Downloaded $CURLMBDownload MB of $DownloadSizeMB MB at $DownloadSpeed MB/s"
-
-                    if (($DownloadProcessCounter % 60) -eq 0) {
-                        Write-DATLogEntry -Value "$DownloadMsg" -Severity 1
-                    } else {
-                        Set-DATRegistryValue -Name "RunningMessage" -Type String -Value "$($DownloadMsg.TrimStart('- '))"
-                    }
-                }
-
-                Start-Sleep -Seconds 1
-            }
-
-            # Final file size update
-            if (Test-Path -Path $DownloadDestination) {
-                $DownloadedFileSize = (Get-Item -Path $DownloadDestination).Length
-                Set-DATRegistryValue -Name "BytesTransferred" -Value "$DownloadedFileSize" -Type String
-            }
-
-            # Clean up header dump file
-            Remove-Item -Path $CurlHeaderDumpFile -Force -ErrorAction SilentlyContinue
-
-            if ($DownloadProcess.ExitCode -eq 0) {
-                Write-DATLogEntry -Value "- CURL download completed successfully" -Severity 1
-                Set-DATRegistryValue -Name "DownloadSpeed" -Value "---" -Type String
-                Set-DATRegistryValue -Name "RunningState"  -Value "Running" -Type String
-                Set-DATRegistryValue -Name "RunningMode"   -Value "Download Completed" -Type String
-                Set-DATRegistryValue -Name "RunningProcessID" -Value " " -Type String
-                Set-DATRegistryValue -Name "RunningProcess"   -Value " " -Type String
-
-                # Verify file size if known
-                if ($DownloadSize -gt 0 -and (Test-Path -Path $DownloadDestination)) {
+                # Final file size update
+                if (Test-Path -Path $DownloadDestination) {
                     $DownloadedFileSize = (Get-Item -Path $DownloadDestination).Length
-                    if ($DownloadSize -eq $DownloadedFileSize) {
-                        Write-DATLogEntry -Value "- File size verified: $DownloadedFileSize bytes" -Severity 1
-                    } else {
-                        Write-DATLogEntry -Value "[Warning] - File size mismatch. Expected: $DownloadSize, Actual: $DownloadedFileSize" -Severity 2
-                    }
+                    Set-DATRegistryValue -Name "BytesTransferred" -Value "$DownloadedFileSize" -Type String
                 }
-                return
-            } else {
-                # Resume the partial file before falling back (Invoke-DATCurlResume, a local fix)
-                if (-not $PostData -and (Invoke-DATCurlResume -CurlPath $CurlProcess -CurlArgs $CurlArgs -Destination $DownloadDestination -ExpectedSize $DownloadSize -WindowStyle $curlWindowStyle -WorkingDirectory $curlWorkDir)) {
-                    Remove-Item -Path $CurlHeaderDumpFile -Force -ErrorAction SilentlyContinue
+
+                $curlExit = $DownloadProcess.ExitCode
+                $bytesOnDisk = if (Test-Path -LiteralPath $DownloadDestination) { [long](Get-Item -LiteralPath $DownloadDestination).Length } else { [long]0 }
+
+                # A resumed file must have the expected size when that is known: joined up wrongly, it
+                # would be as broken as a short one
+                $resumedWrong = ($curlExit -eq 0 -and $resumeFrom -gt 0 -and $DownloadSize -gt 0 -and $bytesOnDisk -ne $DownloadSize)
+                # An error after the last byte (a connection closed badly) leaves a complete file
+                $allReceived = ($DownloadSize -gt 0 -and $bytesOnDisk -eq $DownloadSize -and -not $PostData)
+                if (($curlExit -eq 0 -or $allReceived) -and -not $resumedWrong) {
+                    Write-DATLogEntry -Value "- CURL download completed successfully" -Severity 1
                     Set-DATRegistryValue -Name "DownloadSpeed" -Value "---" -Type String
                     Set-DATRegistryValue -Name "RunningState"  -Value "Running" -Type String
                     Set-DATRegistryValue -Name "RunningMode"   -Value "Download Completed" -Type String
                     Set-DATRegistryValue -Name "RunningProcessID" -Value " " -Type String
                     Set-DATRegistryValue -Name "RunningProcess"   -Value " " -Type String
+
+                    # Verify file size if known
+                    if ($DownloadSize -gt 0 -and (Test-Path -Path $DownloadDestination)) {
+                        $DownloadedFileSize = (Get-Item -Path $DownloadDestination).Length
+                        if ($DownloadSize -eq $DownloadedFileSize) {
+                            Write-DATLogEntry -Value "- File size verified: $DownloadedFileSize bytes" -Severity 1
+                        } else {
+                            Write-DATLogEntry -Value "[Warning] - File size mismatch. Expected: $DownloadSize, Actual: $DownloadedFileSize" -Severity 2
+                        }
+                    }
                     return
                 }
-                Write-DATLogEntry -Value "[Warning] - CURL exited with code $($DownloadProcess.ExitCode). Falling back to HttpClient" -Severity 2
+                if ($resumedWrong) {
+                    Write-DATLogEntry -Value "[Warning] - The resumed file has $bytesOnDisk bytes, not $DownloadSize. Falling back to HttpClient" -Severity 2
+                    break
+                }
+
+                # curl's --retry does not cover a connection lost in the middle of a transfer (exit code
+                # 56 and others), which used to start the whole file again with HttpClient (public issue
+                # #1030). Run curl again for the missing bytes, unless trying again cannot help.
+                # A run that added nothing is the last: curl has already retried the connection for up
+                # to 10 minutes by then.
+                $canResume = -not $PostData -and $curlRun -lt $maxCurlRuns -and $curlNoResumeCodes -notcontains $curlExit -and
+                    $bytesOnDisk -gt $resumeFrom -and ($DownloadSize -le 0 -or $bytesOnDisk -lt $DownloadSize)
+                if (-not $canResume) {
+                    Write-DATLogEntry -Value "[Warning] - CURL exited with code $curlExit. Falling back to HttpClient" -Severity 2
+                    break
+                }
+                Write-DATLogEntry -Value "[Warning] - CURL stopped with exit code $curlExit after $([math]::Round($bytesOnDisk / 1MB, 1)) MB" -Severity 2
+                $resumeFrom = $bytesOnDisk
             }
         } catch {
             Write-DATLogEntry -Value "[Warning] - CURL download failed: $($_.Exception.Message). Falling back to HttpClient" -Severity 2
@@ -2503,6 +2495,7 @@ function Invoke-DATContentDownload {
             if ($curlProxyCfgFile -and (Test-Path -LiteralPath $curlProxyCfgFile)) {
                 Remove-Item -LiteralPath $curlProxyCfgFile -Force -ErrorAction SilentlyContinue
             }
+            Remove-Item -LiteralPath $CurlHeaderDumpFile -Force -ErrorAction SilentlyContinue
         }
 
         # Remove partial file from failed CURL attempt before HttpClient fallback
@@ -11224,6 +11217,9 @@ function Export-DATBuildConfig {
         [string]$PackagePath,
         [bool]$DisableToast = $false,
         [bool]$DisableRestart = $false,
+        # Critical Notification, and its alarm sound (used only while Critical Notification is on)
+        [bool]$AlarmMode = $false,
+        [bool]$AlarmSound = $true,
         [string]$ToastTimeoutAction = 'RemindMeLater',
         [int]$MaxDeferrals = 0,
         [int]$BIOSRestartDelayMinutes = 10,
@@ -11246,6 +11242,8 @@ function Export-DATBuildConfig {
         [AllowEmptyString()][string]$CustomBrandingPath = '',
         [AllowEmptyString()][string]$CustomBrandingDarkPath = '',
         [AllowEmptyString()][string]$ToastThemeJson = '',
+        # Custom notification texts per notification type, as Start-DATModelProcessing takes them
+        [AllowEmptyString()][string]$CustomToastTextsJson = '',
         [bool]$ShowInstallProgress = $false,
         [bool]$SilentDuringAutopilot = $true,
         [bool]$CreateConfigMgrApplication = $false,
@@ -11300,6 +11298,8 @@ function Export-DATBuildConfig {
         PackageType                = $PackageType
         DisableToast               = $DisableToast
         DisableRestart             = $DisableRestart
+        AlarmMode                  = $AlarmMode
+        AlarmSound                 = $AlarmSound
         ToastTimeoutAction         = $ToastTimeoutAction
         MaxDeferrals               = $MaxDeferrals
         BIOSRestartDelayMinutes    = $BIOSRestartDelayMinutes
@@ -11317,6 +11317,8 @@ function Export-DATBuildConfig {
         TeamsCustomText            = if ($TeamsCustomText) { $TeamsCustomText } else { '' }
         # Written as an object ({ Mode, Background, Text, Accent }) so it can be edited by hand
         ToastTheme                 = if (-not [string]::IsNullOrWhiteSpace($ToastThemeJson)) { $ToastThemeJson | ConvertFrom-Json } else { $null }
+        # Also an object: { Toast_Drivers: { Title, Body, Greeting, Subtitle, ActionButton, DismissButton }, ... }
+        CustomToastTexts           = if (-not [string]::IsNullOrWhiteSpace($CustomToastTextsJson)) { $CustomToastTextsJson | ConvertFrom-Json } else { $null }
         ShowInstallProgress        = $ShowInstallProgress
         SilentDuringAutopilot      = $SilentDuringAutopilot
         Intune                     = if ($Intune) { $Intune } else { [ordered]@{ TenantEnvironment = 'Commercial'; TenantId = ''; AppId = ''; AppSecret = '' } }
@@ -11347,7 +11349,9 @@ function Import-DATBuildConfig {
     if (-not (Test-Path $ConfigPath)) {
         throw "Build config file not found: $ConfigPath"
     }
-    $raw = Get-Content $ConfigPath -Raw -ErrorAction Stop
+    # A file saved under PowerShell 7 has no BOM, and the scheduled task runs in Windows PowerShell,
+    # which then reads it as ANSI and garbles accented letters unless the encoding is named
+    $raw = Get-Content $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop
     $config = $raw | ConvertFrom-Json -ErrorAction Stop
 
     # Validate required fields
@@ -11428,6 +11432,10 @@ function Import-DATBuildConfig {
         # Export-DATBuildConfig has always written this, but it was never carried here, so headless
         # and scheduled builds restarted devices after a BIOS update even with it set.
         DisableRestart            = [bool]$config.DisableRestart
+        # Critical Notification. The headless runner has always read these two, but they were neither
+        # written nor carried here, so scheduled builds never had it. The sound is on unless turned off.
+        AlarmMode                 = [bool]$config.AlarmMode
+        AlarmSound                = if ($null -ne $config.AlarmSound) { [bool]$config.AlarmSound } else { $true }
         ToastTimeoutAction        = if ($config.ToastTimeoutAction) { $config.ToastTimeoutAction } else { 'RemindMeLater' }
         MaxDeferrals              = if ($config.MaxDeferrals) { [int]$config.MaxDeferrals } else { 0 }
         # A missing or 0 value falls back to 10, the same countdown the module and the UI default to
@@ -11455,6 +11463,8 @@ function Import-DATBuildConfig {
         TeamsCustomText           = if ($null -ne $config.TeamsCustomText) { [string]$config.TeamsCustomText } else { '' }
         # Back to the JSON string Start-DATModelProcessing takes; validated when the toasts are built
         ToastThemeJson            = if ($null -ne $config.ToastTheme) { $config.ToastTheme | ConvertTo-Json -Compress } else { '' }
+        # Custom notification texts; $null (the default wording) when missing or not an object
+        CustomToastTexts          = if ($config.CustomToastTexts -is [System.Management.Automation.PSCustomObject]) { $config.CustomToastTexts } else { $null }
         ShowInstallProgress       = [bool]$config.ShowInstallProgress
         # On by default: a config written before the option existed keeps it on
         SilentDuringAutopilot     = if ($null -ne $config.SilentDuringAutopilot) { [bool]$config.SilentDuringAutopilot } else { $true }
@@ -13729,6 +13739,7 @@ function Invoke-DATConcurrentDriverDownload {
         foreach ($it in $list) { $queue.Enqueue($it) }
         $activeProcs = @{}    # FileName -> @{ Proc; Item }
         $failedItems = New-Object System.Collections.Generic.List[object]
+        $partialNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         # Files that have landed and still wait for -OnDownloaded (only ever filled when it is given).
         # ::new() and .ToArray(), not New-Object and @(): @() on an empty list New-Object made throws
         # "Argument types do not match" on both engines.
@@ -13788,7 +13799,9 @@ function Invoke-DATConcurrentDriverDownload {
                     } else {
                         Write-DATLogEntry -Value "[$OEM] Download failed (curl exit $($entry.Proc.ExitCode)): $($entry.Item.Name) -- will retry sequentially" -Severity 2
                         [void]$failedItems.Add($entry.Item)
-                        if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue }
+                        # What arrived is kept for the retry below, which carries on from it (#1030)
+                        if ($sizeOk) { [void]$partialNames.Add($fn) }
+                        elseif (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue }
                     }
                 }
 
@@ -13829,9 +13842,11 @@ function Invoke-DATConcurrentDriverDownload {
                 if (Test-DATBuildAbortRequested -State $abortReg.RunningState) { throw "$OEM download aborted by user" }
                 Set-DATRegistryValue -Name "RunningMessage" -Value "Retrying $OEM driver: $($it.Name)" -Type String
                 try {
-                    Invoke-DATContentDownload -DownloadURL $it.Url -DownloadDestination $DestinationDirectory
+                    Invoke-DATContentDownload -DownloadURL $it.Url -DownloadDestination $DestinationDirectory -ResumePartial:($partialNames.Contains([string]$it.FileName))
                 } catch {
                     Write-DATLogEntry -Value "[$OEM] Retry failed for $($it.FileName): $($_.Exception.Message)" -Severity 3
+                    # Part of a file must not count as downloaded below
+                    Remove-Item -LiteralPath (Join-Path $DestinationDirectory $it.FileName) -Force -ErrorAction SilentlyContinue
                 }
                 if (-not (Test-Path -LiteralPath (Join-Path $DestinationDirectory $it.FileName))) {
                     Add-DATDriverDownloadFailure -OEM $OEM -Model $Model -Driver "$($it.Name)" -Reason 'Download failed after concurrent and sequential retry'
@@ -14162,6 +14177,10 @@ function Get-DATExtractWorkRoot {
         and its parent are owned by one of those. Otherwise the old location is returned, with a
         warning -- the per-extraction folders made by New-DATExtractWorkFolder carry their own
         ACL either way, so this decides only who could swap the folder out from under a run.
+
+        Remove-DATEmptyExtractWorkRoot takes the folders away again after each extraction. In
+        between, another account can create either one, so an empty folder that is not owned by a
+        trusted account is replaced here. One that holds something is left alone and not used.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -14174,6 +14193,14 @@ function Get-DATExtractWorkRoot {
     try {
         $callerSid = $null
         try { $callerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { }
+        $trustedOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', $callerSid)
+        $getOwner = { param ($Folder) (Get-Acl -LiteralPath $Folder -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+        foreach ($folder in @($root, (Split-Path -Parent $root))) {
+            if (-not (Test-Path -LiteralPath $folder)) { continue }
+            # Not recursive, so it fails on a folder that holds anything; the check below then decides
+            if ($trustedOwners -notcontains (& $getOwner $folder)) { try { [System.IO.Directory]::Delete($folder, $false) } catch { } }
+        }
+
         $exposure = { @(Get-DATNonAdminWriteAccess -Path $root | Where-Object { $_.Sid -ne $callerSid }) }
 
         if (-not (Test-Path -LiteralPath $root) -or (& $exposure).Count -gt 0) {
@@ -14182,15 +14209,44 @@ function Get-DATExtractWorkRoot {
             if ($left.Count -gt 0) { throw "it is still writable by $(($left | ForEach-Object { $_.Identity }) -join ', ')" }
         }
 
-        $trustedOwners = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', $callerSid)
         foreach ($folder in @($root, (Split-Path -Parent $root))) {
-            $ownerSid = (Get-Acl -LiteralPath $folder -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            $ownerSid = & $getOwner $folder
             if ($trustedOwners -notcontains $ownerSid) { throw "'$folder' is owned by $ownerSid" }
         }
         return $root
     } catch {
         Write-DATLogEntry -Value "[Latest Drivers] Not using '$root' for extraction ($($_.Exception.Message)) -- falling back to '$legacy'" -Severity 2
         return $legacy
+    }
+}
+
+function Remove-DATEmptyExtractWorkRoot {
+    <#
+    .SYNOPSIS
+        Removes %ProgramData%\DriverAutomationTool\x and its parent when they are empty.
+    .DESCRIPTION
+        Get-DATExtractWorkRoot creates them. Left behind, they sit next to the tool's own
+        %ProgramData%\Driver Automation Tool, and it is not obvious which of the two holds the logs
+        (public issue #1036).
+
+        The delete is not recursive, so a folder that holds anything stays: another extraction's
+        work, or the notification files the deployed packages keep in DriverAutomationTool. Never
+        throws: tidying up must not fail an extraction.
+    #>
+    [CmdletBinding()]
+    param ()
+
+    if ([string]::IsNullOrEmpty($env:ProgramData)) { return }
+    $parent = Join-Path $env:ProgramData 'DriverAutomationTool'
+    foreach ($folder in @((Join-Path $parent 'x'), $parent)) {
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
+        if (@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue).Count -gt 0) { return }
+        try {
+            [System.IO.Directory]::Delete($folder, $false)
+        } catch {
+            Write-DATLogEntry -Value "[Latest Drivers] Could not remove the empty extraction folder '$folder': $($_.Exception.Message)" -Severity 2
+            return
+        }
     }
 }
 
@@ -14536,6 +14592,9 @@ function Invoke-DATLatestDriverExtract {
         $result.InfCount = @(Get-ChildItem -LiteralPath $Destination -Recurse -Filter *.inf -ErrorAction SilentlyContinue).Count
         $stagedFiles = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue)
     }
+
+    # Both retries are done with it
+    if ($null -ne $workRoot) { Remove-DATEmptyExtractWorkRoot }
 
     $result.FileCount = $stagedFiles.Count
 
@@ -22016,8 +22075,13 @@ function Invoke-DATPackageRetention {
     .SYNOPSIS
         Removes superseded packages for a given make/model/OS from ConfigMgr and/or Intune,
         keeping up to $RetainCount older versions (newest first).
+    .DESCRIPTION
+        A ConfigMgr package that a task sequence or deployment uses is kept whatever the count, and
+        so is a source folder that something else uses (see Remove-DATConfigMgrPackages).
     .OUTPUTS
-        Array of [pscustomobject] with properties: Platform, Name, Version, PackageId, Action, Error
+        Array of [pscustomobject] with properties: Platform, Name, Version, PackageId, Action, Error.
+        Action is Deleted, Unassigned, Failed or, for ConfigMgr, Kept. ConfigMgr results also have
+        Detail, which says why a package or its source folder was kept.
     #>
     [CmdletBinding()]
     param (
@@ -22094,38 +22158,30 @@ function Invoke-DATPackageRetention {
             }
             $toDelete = @($toDelete)
 
-            foreach ($pkg in $toDelete) {
-                Write-DATLogEntry -Value "[Retention][CM] Removing $($pkg.Name) v$($pkg.Version) ($($pkg.PackageID))" -Severity 1
-                & $emitProgress "Removing (ConfigMgr): $($pkg.Name) v$($pkg.Version) [$($pkg.PackageID)]"
-                try {
-                    if ($null -ne $cimSess) {
-                        Get-CimInstance -CimSession $cimSess -Namespace $smsNamespace `
-                                  -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($pkg.PackageID)'" -ErrorAction Stop | Remove-CimInstance -ErrorAction Stop
-                    } else {
-                        $wmiObj = Get-WmiObject -ComputerName $SiteServer -Namespace $smsNamespace `
-                                  -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($pkg.PackageID)'" -ErrorAction Stop
-                        $wmiObj | ForEach-Object { $_.Delete() }
-                    }
-                    $results.Add([pscustomobject]@{ Platform='ConfigMgr'; Name=$pkg.Name; Version=$pkg.Version; PackageId=$pkg.PackageID; Action='Deleted'; Error='' })
-
-                    # Optionally remove the package source folder on disk. Only runs after the
-                    # SMS_Package object was removed successfully so a failed delete never orphans
-                    # content that is still referenced. Non-fatal -- a missing/locked share is
-                    # logged as a warning rather than failing the whole retention pass (#849).
-                    if ($DeleteSourceFolder -and -not [string]::IsNullOrWhiteSpace($pkg.PkgSourcePath)) {
-                        try {
-                            if (Test-Path -LiteralPath $pkg.PkgSourcePath) {
-                                Remove-Item -LiteralPath $pkg.PkgSourcePath -Recurse -Force -ErrorAction Stop
-                                Write-DATLogEntry -Value "[Retention][CM] Deleted source folder: $($pkg.PkgSourcePath)" -Severity 1
-                            } else {
-                                Write-DATLogEntry -Value "[Retention][CM] Source folder not found (skipped): $($pkg.PkgSourcePath)" -Severity 2
-                            }
-                        } catch {
-                            Write-DATLogEntry -Value "[Retention][CM] Failed to delete source folder '$($pkg.PkgSourcePath)': $($_.Exception.Message)" -Severity 2
-                        }
-                    }
-                } catch {
-                    $results.Add([pscustomobject]@{ Platform='ConfigMgr'; Name=$pkg.Name; Version=$pkg.Version; PackageId=$pkg.PackageID; Action='Failed'; Error=$_.Exception.Message })
+            if ($toDelete.Count -gt 0) {
+                # Not $emitProgress: it reads $OnProgress from its caller's scope, which inside
+                # Remove-DATConfigMgrPackages is this very callback
+                $retentionProgress = $OnProgress
+                $removeParams = @{
+                    SiteServer = $SiteServer
+                    SiteCode   = $SiteCode
+                    PackageIds = [string[]]@($toDelete | ForEach-Object { "$($_.PackageID)" })
+                    CimSession = $cimSess
+                    LogPrefix  = '[Retention][CM]'
+                    OnProgress = { param([string]$Message) if ($retentionProgress) { & $retentionProgress "Removing (ConfigMgr): $Message" } }
+                }
+                foreach ($removal in @(Remove-DATConfigMgrPackages @removeParams -DeleteSourceFolder:$DeleteSourceFolder)) {
+                    if ($removal.Status -eq 'Skipped') { continue }   # someone else deleted it first
+                    $failed = ($removal.Status -eq 'Failed')
+                    $results.Add([pscustomobject]@{
+                        Platform  = 'ConfigMgr'
+                        Name      = $removal.Name
+                        Version   = $removal.Version
+                        PackageId = $removal.PackageID
+                        Action    = $removal.Status
+                        Error     = if ($failed) { $removal.Detail } else { '' }
+                        Detail    = if ($failed) { '' } else { $removal.Detail }
+                    })
                 }
             }
         } catch {
@@ -23599,10 +23655,10 @@ try {
         # QUNS_NOT_PRESENT is a locked screen / screensaver / away user -- not a DND choice.
         # Name it separately so "the user was away" and "the user had DND on" stay distinguishable.
         $suppressReason = if ($focusState -eq 1) { "user not present -- screen locked, screensaver or away ($focusStateName)" } else { "Focus Assist / Do Not Disturb / full-screen app ($focusStateName)" }
-        # BIOSSuccess is the "restarting in N minutes" notice. In alarm mode the install script
-        # restarts regardless of DND, so this notice must bypass DND too -- otherwise the device
-        # restarts with no DAT warning at all, only the shutdown.exe message.
-        if ($DATToastAlarmMode -eq 'True' -and $DATToastType -in @('Drivers','BIOS','BIOSFinalNotice','BIOSSuccess')) {
+        # Alarm mode covers every notification in the package, not only the prompt (public issue
+        # #1029). A suppressed one leaves the user without the result, the request to restart, the
+        # chance to connect power, or a warning before the device restarts.
+        if ($DATToastAlarmMode -eq 'True') {
             # Critical / alarm mode -- override the user's DND preference for forced-update scenarios
             Write-ToastLog "[FocusAssist] Notifications blocked ($suppressReason) but alarm mode is enabled -- overriding DND and displaying toast" 'WARN'
         } elseif ($UserRequested -and $focusState -ne 1 -and $DATToastType -in @('Drivers','BIOS')) {
@@ -29183,6 +29239,9 @@ function New-DATPackageScriptSet {
         if (-not [string]::IsNullOrEmpty($CustomBrandingPath)) { $statusToastParams['CustomBrandingImagePath'] = $CustomBrandingPath }
         if (-not [string]::IsNullOrEmpty($CustomBrandingDarkPath)) { $statusToastParams['CustomBrandingDarkImagePath'] = $CustomBrandingDarkPath }
         if ($ShowBrandingBannerAllToasts) { $statusToastParams['ShowBrandingBanner'] = $true }
+        # Critical Notification covers every status notification (public issue #1029). The alarm
+        # sound does not: it stays with the prompt and the BIOS final notice.
+        if ($AlarmMode) { $statusToastParams['AlarmMode'] = $true }
         if ($UpdateType -eq 'BIOS' -and $RestartDelaySeconds -gt 0) {
             $statusToastParams['RestartDelayMinutes'] = [math]::Round($RestartDelaySeconds / 60, 0)
         }
@@ -29213,9 +29272,6 @@ function New-DATPackageScriptSet {
             if (-not [string]::IsNullOrEmpty($CustomBIOSSuccessActionButton))  { $biosSuccessParams['CustomActionButton']  = $CustomBIOSSuccessActionButton  }
             if (-not [string]::IsNullOrEmpty($CustomBIOSSuccessDismissButton)) { $biosSuccessParams['CustomDismissButton'] = $CustomBIOSSuccessDismissButton }
             if ($DisableRestart) { $biosSuccessParams['DisableRestart'] = $true }
-            # Critical notification restarts the device even under Focus Assist / DND, so the
-            # "restarting in N minutes" notice must be allowed through DND as well.
-            if ($AlarmMode) { $biosSuccessParams['AlarmMode'] = $true }
             New-DATIntuneToastScript -OutputPath $biosSuccessToastPath -UpdateType 'BIOSSuccess' @biosSuccessParams
             Write-DATLogEntry -Value "[$TargetPlatform Pipeline] BIOS prestaged toast script created: $biosSuccessToastPath" -Severity 1 -UpdateUI
         }
@@ -34055,236 +34111,657 @@ function Test-DATIsAccessDeniedError {
     return $false
 }
 
-function Remove-DATBiosDuplicatePackages {
+function ConvertTo-DATBiosVersionKey {
     <#
     .SYNOPSIS
-        Resolves duplicate BIOS packages in ConfigMgr by keeping the newest version,
-        normalizing the kept package name to remove any architecture suffix, and removing stale duplicates.
+        Turns a BIOS version into a scheme and a sort key, or $null when it is not recognised.
     .DESCRIPTION
-        Detects ConfigMgr BIOS package duplicates:
-        - Old naming: "BIOS Update - Dell Latitude 5540 - x64" (with architecture suffix)
-        - New naming: "BIOS Update - Dell Latitude 5540" (no architecture suffix)
+        Two versions can be ordered only when they use the same scheme, so callers compare SortKey
+        only between keys with an equal Scheme. Reading a number out of any text is not enough:
+        Dell A05 and A24 have no dotted number, so both came out as 0.0.0.0 and either one could be
+        taken as the newest. The schemes are the ones the BIOS catalog publishes:
+          1.24.0, 01.45.0, 1.93        dotted
+          A24                          Dell
+          320                          ASUS
+          02.31 A 1                    HP, version then revision
+          F.46                         HP
+          M1UKT79A, N2IET98W (1.76 )   Lenovo build code, compared within one BIOS family
+          1.20_1.32, BIOS1.64_EC1.35   Lenovo BIOS version then embedded controller version
+          V5.0.0.26 - R3.17.0          Fujitsu, compared within one V release
+    #>
+    param ([AllowNull()][AllowEmptyString()][string]$Version)
 
-        When duplicates are found, the package with the highest BIOS version (from SMS_Package.Version)
-        is kept. Any stale duplicates are removed, including package source folders.
-        If the kept package has an architecture suffix, it is renamed to remove it.
+    $text = "$Version".Trim().ToUpperInvariant()
+    $dotted = '\d{1,9}(?:\.\d{1,9}){1,3}'
+    $scheme = ''
+    $numbers = @()
+    if ($text -match "^V?($dotted)$") {
+        $scheme = 'dotted'; $numbers = $Matches[1] -split '\.'
+    } elseif ($text -match '^A(\d{2,3})$') {
+        $scheme = 'a'; $numbers = @($Matches[1])
+    } elseif ($text -match '^\d{1,6}$') {
+        # Eight digits is a date stamp (ddMMyyyy), which does not sort as a number
+        $scheme = 'number'; $numbers = @($text)
+    } elseif ($text -match "^($dotted) ([A-Z]) (\d{1,4})$") {
+        $base = $Matches[1] -split '\.'; $letter = [int][char]$Matches[2]; $revision = $Matches[3]
+        $scheme = "revision$($base.Count)"; $numbers = @($base) + $letter + $revision
+    } elseif ($text -match '^([A-Z])\.([0-9A-F]{2})$') {
+        $scheme = "letter-$($Matches[1])"; $numbers = @([Convert]::ToInt32($Matches[2], 16))
+    } elseif ($text -match '^([A-Z0-9]{3}[EK]T)([0-9A-F]{2})[A-Z](?:[ _]?\(?[\d.]+ ?\)?)?$') {
+        # The two characters count up in decimal on some families and hex on others. Reading them as
+        # hex puts both in the right order.
+        $scheme = "lenovo-$($Matches[1])"; $numbers = @([Convert]::ToInt32($Matches[2], 16))
+    } elseif ($text -match '^(?:BIOS)?(\d{1,4}\.\d{1,4})_?(?:EC(?:FW)?|(?<=_))(\d{1,4}\.\d{1,4})$') {
+        $scheme = 'bios-ec'; $numbers = ($Matches[1] -split '\.') + ($Matches[2] -split '\.')
+    } elseif ($text -match "^V($dotted) - R($dotted)$") {
+        $scheme = "fujitsu-$($Matches[1])"; $numbers = $Matches[2] -split '\.'
+    } else {
+        return $null
+    }
 
-        Returns an array of result objects with OldName, Platform, Status, and Error.
+    # Pad to a fixed length so 1.2 equals 1.2.0 and the keys sort as plain text
+    $padded = @($numbers | ForEach-Object { '{0:D10}' -f [long]$_ })
+    while ($padded.Count -lt 6) { $padded += '0000000000' }
+    return [PSCustomObject]@{ Scheme = $scheme; SortKey = ($padded -join '.') }
+}
+
+function ConvertTo-DATSourcePathKey {
+    <#
+    .SYNOPSIS
+        Breaks a package or content source path into a form Test-DATSourcePathOverlap can compare.
+    .DESCRIPTION
+        Returns $null for anything that is not a drive or UNC path. Root is the drive or
+        host\share, with the host cut to its short name so FQDN and NetBIOS paths match. Tail is
+        the last three folders (<Model>\BIOS\<Version> for a package this tool built).
+    #>
+    param ([AllowNull()][AllowEmptyString()][string]$Path)
+
+    $text = "$Path".Trim().Replace('/', '\')
+    if ($text -match '^\\\\(?<h>[^\\?.][^\\]*)\\(?<s>[^\\]+)(?<rest>\\.*)?$') {
+        $hostName = $Matches['h']
+        if ($hostName -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $hostName = $hostName.Split('.')[0] }
+        $root = "$hostName\$($Matches['s'])"
+        $rest = $Matches['rest']
+        $isUnc = $true
+    } elseif ($text -match '^(?<d>[A-Za-z]:)(?<rest>\\.*)?$') {
+        $root = $Matches['d']; $rest = $Matches['rest']; $isUnc = $false
+    } else {
+        return $null
+    }
+    $folders = @("$rest".ToLowerInvariant().Split('\') | Where-Object { $_ })
+    if ($folders -contains '..' -or $folders -contains '.') { return $null }
+    $tailCount = [Math]::Min(3, $folders.Count)
+    return [PSCustomObject]@{
+        IsUnc = $isUnc
+        Root  = $root.ToLowerInvariant()
+        Depth = $folders.Count
+        Full  = '\' + (($folders | ForEach-Object { "$_\" }) -join '')
+        Tail  = '\' + (($folders | Select-Object -Last $tailCount | ForEach-Object { "$_\" }) -join '')
+    }
+}
+
+function Test-DATSourcePathOverlap {
+    <#
+    .SYNOPSIS
+        Returns $true when deleting one source folder would delete some or all of the other.
+    .DESCRIPTION
+        Takes two keys from ConvertTo-DATSourcePathKey. On the same share the folders overlap when
+        they are equal or one contains the other. Under different roots the same folder can still be
+        reached two ways (D:\Packages and \\server\Packages$, or a DFS path), so matching folder
+        names count as an overlap: keeping a folder that could have gone costs disk space, deleting
+        one still in use costs a package.
+    #>
+    param ($Left, $Right)
+
+    if ($null -eq $Left -or $null -eq $Right) { return $false }
+    if ($Left.Root -eq $Right.Root) {
+        return ($Left.Full.StartsWith($Right.Full, [StringComparison]::Ordinal) -or
+                $Right.Full.StartsWith($Left.Full, [StringComparison]::Ordinal))
+    }
+    if ($Left.Depth -lt 2 -or $Right.Depth -lt 2) { return $false }
+    return ($Left.Full.Contains($Right.Tail) -or $Right.Full.Contains($Left.Tail))
+}
+
+function Get-DATPackageUsage {
+    <#
+    .SYNOPSIS
+        Lists the task sequences and deployments that use each of the given ConfigMgr packages.
+    .DESCRIPTION
+        Returns a hashtable of PackageID to an array of descriptions. A package that is not in the
+        table is not used by anything this account can see. Throws when the site cannot be queried,
+        so a failed check is never read as "not in use".
+    #>
+    param (
+        [Parameter(Mandatory)][string[]]$PackageIds,
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$Namespace,
+        $CimSession
+    )
+
+    $wanted = [System.Collections.Generic.HashSet[string]]::new([string[]]$PackageIds, [StringComparer]::OrdinalIgnoreCase)
+    $query = @{ CimSession = $CimSession; ComputerName = $SiteServer; Namespace = $Namespace; OperationTimeoutSec = 120 }
+    $usage = @{}
+
+    # ObjectID is the package a task sequence refers to; PackageID is the task sequence itself
+    $references = @(Invoke-DATRemoteQuery @query -Query 'SELECT ObjectID, PackageID FROM SMS_TaskSequencePackageReference WHERE ObjectType = 0' |
+        Where-Object { $_ -and $wanted.Contains("$($_.ObjectID)") })
+    if ($references.Count -gt 0) {
+        $names = @{}
+        foreach ($sequence in @(Invoke-DATRemoteQuery @query -Query 'SELECT PackageID, Name FROM SMS_TaskSequencePackage' | Where-Object { $_ })) {
+            $names["$($sequence.PackageID)"] = "$($sequence.Name)"
+        }
+        foreach ($reference in $references) {
+            $sequenceId = "$($reference.PackageID)"
+            $label = if ($names[$sequenceId]) { $names[$sequenceId] } else { $sequenceId }
+            $usage["$($reference.ObjectID)"] = @($usage["$($reference.ObjectID)"] | Where-Object { $_ }) + "Task sequence: $label"
+        }
+    }
+
+    foreach ($deployment in @(Invoke-DATRemoteQuery @query -Query 'SELECT PackageID, AdvertisementName FROM SMS_Advertisement' | Where-Object { $_ })) {
+        if (-not $wanted.Contains("$($deployment.PackageID)")) { continue }
+        $usage["$($deployment.PackageID)"] = @($usage["$($deployment.PackageID)"] | Where-Object { $_ }) + "Deployment: $($deployment.AdvertisementName)"
+    }
+    return $usage
+}
+
+function Get-DATBiosCleanupPlan {
+    <#
+    .SYNOPSIS
+        Lists the ConfigMgr BIOS packages that a newer or identical package has replaced. Read-only.
+    .DESCRIPTION
+        BIOS packages are grouped by model. "BIOS Update - Dell Latitude 5540 - x64" (the old
+        naming) and "BIOS Update - Dell Latitude 5540" are the same model. The newest version is
+        kept, plus the next -RetainCount older versions, and every other package is returned in
+        Candidates as one of two kinds:
+          Older version   a newer version of the model's BIOS is kept
+          Duplicate       another package for the same model and the same version is kept
+        Building a newer BIOS leaves the previous package in place, so an older version is normal
+        and says nothing about whether it is still wanted.
+
+        CanDelete is $false for a package that a task sequence or deployment uses, and for every
+        package when that could not be checked (UsageError then says why). When the same version
+        exists twice, the package in use is the one kept.
+
+        Skipped lists models left alone because their versions cannot be put in order.
+    .OUTPUTS
+        PSCustomObject with Candidates, Skipped and UsageError. Throws when the site cannot be queried.
     #>
     [CmdletBinding()]
     param (
-        [string]$SiteServer,
-        [string]$SiteCode,
-        [System.Collections.Concurrent.ConcurrentQueue[object]]$ProgressQueue,
-        [switch]$ScanOnly
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$SiteCode,
+        [ValidateRange(0, 100)][int]$RetainCount = 0,
+        $CimSession
     )
 
-    $results = [System.Collections.ArrayList]::new()
-
-    if (-not $SiteServer -or -not $SiteCode) {
-        Write-DATLogEntry -Value "[BIOS Duplicate Removal] ConfigMgr not configured, skipping" -Severity 1
-        return $results
-    }
-
-    $scanMode = if ($ScanOnly) { 'scan' } else { 'full'  }
-    Write-DATLogEntry -Value "[BIOS Duplicate Removal] Starting ($scanMode mode)..." -Severity 1
+    $namespace = "root\SMS\Site_$SiteCode"
+    $candidates = [System.Collections.Generic.List[object]]::new()
+    $skipped = [System.Collections.Generic.List[object]]::new()
+    $usageError = ''
+    $ownSession = $null
+    if (-not $CimSession) { $ownSession = New-DATCimSession -ComputerName $SiteServer; $CimSession = $ownSession }
 
     try {
-        Write-DATLogEntry -Value "[BIOS Duplicate Removal] Scanning ConfigMgr for duplicate BIOS packages..." -Severity 1
-        $smsNamespace = "root\SMS\Site_$SiteCode"
-        $cimSession = New-DATCimSession -ComputerName $SiteServer
+        Write-DATLogEntry -Value "[BIOS Cleanup] Looking for older BIOS packages in ConfigMgr (keeping $($RetainCount + 1) version(s) per model)..." -Severity 1
+        $packages = @(Invoke-DATRemoteQuery -CimSession $CimSession -ComputerName $SiteServer -Namespace $namespace -OperationTimeoutSec 120 `
+            -Query "SELECT PackageID, Name, PkgSourcePath, Version, SourceDate FROM SMS_Package WHERE Name LIKE 'BIOS Update -%'" | Where-Object { $_ })
 
-        # Get all BIOS packages (Version = BIOS version number set by DAT; MIFVersion is intentionally empty for BIOS)
-        $allBiosPkgs = @(Invoke-DATRemoteQuery -CimSession $cimSession -ComputerName $SiteServer `
-            -Namespace $smsNamespace -Query "SELECT PackageID, Name, PkgSourcePath, Version FROM SMS_Package WHERE Name LIKE 'BIOS Update -%'")
+        $models = @{}
+        foreach ($package in $packages) {
+            if ("$($package.Name)" -notmatch '^(BIOS Update\s*-\s*.+?)(?:\s*-\s*(x64|Arm64))?\s*$') { continue }
+            $baseName = $Matches[1].Trim()
+            $architecture = "$($Matches[2])"
+            if (-not $models.ContainsKey($baseName)) { $models[$baseName] = [System.Collections.Generic.List[object]]::new() }
+            $models[$baseName].Add([PSCustomObject]@{
+                Package      = $package
+                Architecture = $architecture
+                Key          = ConvertTo-DATBiosVersionKey -Version $package.Version
+                Date         = ConvertTo-DATPackageDate $package.SourceDate
+                InUse        = $false
+            })
+        }
+        $repeated = @($models.Keys | Where-Object { $models[$_].Count -gt 1 } | Sort-Object)
 
-        if ($allBiosPkgs.Count -eq 0) {
-            Write-DATLogEntry -Value "[BIOS Duplicate Removal] No BIOS packages found" -Severity 1
-            return $results
+        $usage = @{}
+        if ($repeated.Count -gt 0) {
+            $ids = [string[]]@($repeated | ForEach-Object { $models[$_] } | ForEach-Object { "$($_.Package.PackageID)" })
+            try {
+                $usage = Get-DATPackageUsage -PackageIds $ids -SiteServer $SiteServer -Namespace $namespace -CimSession $CimSession
+            } catch {
+                $usageError = $_.Exception.Message
+                Write-DATLogEntry -Value "[BIOS Cleanup] Could not check which packages are in use, so none can be deleted: $usageError" -Severity 2
+            }
         }
 
-        # Group all BIOS packages by model base name (strip trailing arch suffix if present)
-        $grouped = @{}
-        foreach ($pkg in $allBiosPkgs) {
-            if ($pkg.Name -match '^(BIOS Update\s*-\s*.+?)(?:\s*-\s*(x64|Arm64))?\s*$') {
-                $baseModel = $Matches[1].Trim()
-                $hasArch   = [bool]$Matches[2]
+        foreach ($baseName in $repeated) {
+            $entries = $models[$baseName]
+            $modelName = $baseName -replace '^BIOS Update\s*-\s*', ''
+            $versionList = @($entries | ForEach-Object { if ("$($_.Package.Version)") { "$($_.Package.Version)" } else { '(none)' } }) -join ', '
 
-                if (-not $grouped.ContainsKey($baseModel)) {
-                    $grouped[$baseModel] = [System.Collections.ArrayList]::new()
-                }
-                [void]$grouped[$baseModel].Add([PSCustomObject]@{
-                    Package = $pkg
-                    HasArch = $hasArch
-                })
+            $reason = ''
+            if (@($entries | Where-Object { $_.Architecture } | ForEach-Object { $_.Architecture } | Sort-Object -Unique).Count -gt 1) {
+                $reason = 'The packages are for different architectures'
+            } elseif (@($entries | Where-Object { $null -eq $_.Key }).Count -gt 0 -or
+                      @($entries | ForEach-Object { $_.Key.Scheme } | Sort-Object -Unique).Count -gt 1) {
+                $reason = 'The versions cannot be compared'
             }
-        }
-
-        # Find and resolve duplicates: any model with more than one package (regardless of naming style)
-        $duplicatesFound = $false
-        :biosModelLoop foreach ($modelKey in $grouped.Keys) {
-            $entries = $grouped[$modelKey]
-
-            # Only act when there are duplicates for this model
-            if ($entries.Count -lt 2) { continue }
-            $duplicatesFound = $true
-
-            Write-DATLogEntry -Value "[BIOS Duplicate Removal] Found $($entries.Count) packages for model: $modelKey" -Severity 1
-            if ($ProgressQueue) {
-                [void]$ProgressQueue.Enqueue([PSCustomObject]@{ Status = 'Info'; Message = "Found $($entries.Count) duplicate BIOS packages for: $modelKey" })
-            }
-
-            # Build metadata using the package Version field (BIOS version number set by DAT)
-            $pkgMeta = foreach ($entry in $entries) {
-                $pkg = $entry.Package
-                $versionString = [string]$pkg.Version
-                $parsedVersion = [version]'0.0.0.0'
-                if ($versionString -match '(\d+(?:\.\d+)+)') {
-                    try { $parsedVersion = [version]$Matches[1] } catch { }
-                }
-                [PSCustomObject]@{
-                    Package       = $pkg
-                    ParsedVersion = $parsedVersion
-                    HasArch       = $entry.HasArch
-                }
-            }
-
-            # Audit log every candidate before deciding
-            foreach ($meta in $pkgMeta) {
-                $candidatePkg = $meta.Package
-                Write-DATLogEntry -Value "[BIOS Duplicate Removal] Candidate -- Model: '$modelKey', PackageID: '$($candidatePkg.PackageID)', Name: '$($candidatePkg.Name)', Version: '$($candidatePkg.Version)', ParsedVersion: '$($meta.ParsedVersion)', HasArchSuffix: '$($meta.HasArch)'" -Severity 1
-            }
-
-            # Keep the highest-version package; use HasArch as tiebreaker only when versions are identical
-            $keepMeta = $pkgMeta | Sort-Object -Property `
-                @{ Expression = { $_.ParsedVersion };       Descending = $true }, `
-                @{ Expression = { [int](-not $_.HasArch) }; Descending = $true } | Select-Object -First 1
-            $keepPkg = $keepMeta.Package
-            Write-DATLogEntry -Value "[BIOS Duplicate Removal] Keeping newest package -- Model: '$modelKey', PackageID: '$($keepPkg.PackageID)', Name: '$($keepPkg.Name)', Version: '$($keepPkg.Version)', ParsedVersion: '$($keepMeta.ParsedVersion)'" -Severity 1
-
-            # In ScanOnly mode: record what would be removed and move on without making changes
-            if ($ScanOnly) {
-                $removePkgsScan = $entries | Where-Object { $_.Package.PackageID -ne $keepPkg.PackageID } | ForEach-Object { $_.Package }
-                foreach ($oldPkgScan in $removePkgsScan) {
-                    [void]$results.Add([PSCustomObject]@{
-                        OldName  = $oldPkgScan.Name
-                        KeepName = $keepPkg.Name
-                        Platform = 'ConfigMgr'
-                        Status   = 'WouldRemove'
-                        Error    = ''
-                    })
-                }
+            if ($reason) {
+                $skipped.Add([PSCustomObject]@{ Model = $modelName; Versions = $versionList; Reason = $reason })
+                Write-DATLogEntry -Value "[BIOS Cleanup] Left alone: $modelName ($versionList) -- $reason" -Severity 1
                 continue
             }
 
-            # Normalise kept package name: new Dell BIOS names do NOT include an arch suffix -- strip it if present
-            if ($keepPkg.Name -match '^(.+?)\s*-\s*(x64|Arm64)\s*$') {
-                $renameTarget = $Matches[1].Trim()
-                try {
-                    if ($null -ne $cimSession) {
-                        $liveKeepPkg = Get-CimInstance -CimSession $cimSession -Namespace $smsNamespace `
-                            -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($keepPkg.PackageID)'" -ErrorAction Stop |
-                            Select-Object -First 1
-                        Set-CimInstance -CimSession $cimSession -InputObject $liveKeepPkg `
-                            -Property @{ Name = $renameTarget } -ErrorAction Stop
-                    } else {
-                        $wmiKeepPkg = [wmi]"\\$SiteServer\$($smsNamespace):SMS_Package.PackageID='$($keepPkg.PackageID)'"
-                        $wmiKeepPkg.Name = $renameTarget
-                        $wmiKeepPkg.Put() | Out-Null
-                    }
-                    Write-DATLogEntry -Value "[BIOS Duplicate Removal] Normalised kept package name '$($keepPkg.Name)' -> '$renameTarget'" -Severity 1
-                    $keepPkg.Name = $renameTarget
-                } catch {
-                    Write-DATLogEntry -Value "[BIOS Duplicate Removal] Failed to normalise kept package name '$($keepPkg.Name)': $($_.Exception.Message)" -Severity 2
+            foreach ($entry in $entries) { $entry.InUse = $usage.ContainsKey("$($entry.Package.PackageID)") }
+            $ordered = @($entries | Sort-Object -Property `
+                @{ Expression = { $_.Key.SortKey };                  Descending = $true }, `
+                @{ Expression = { [int]$_.InUse };                   Descending = $true }, `
+                @{ Expression = { [int](-not $_.Architecture) };     Descending = $true }, `
+                @{ Expression = { $_.Date };                         Descending = $true })
+
+            $kept = [ordered]@{}
+            foreach ($entry in $ordered) {
+                $sortKey = $entry.Key.SortKey
+                $kind = 'Older version'
+                $keep = $ordered[0].Package
+                if ($kept.Contains($sortKey)) {
+                    $kind = 'Duplicate'
+                    $keep = $kept[$sortKey]
+                } elseif ($kept.Count -le $RetainCount) {
+                    $kept[$sortKey] = $entry.Package
+                    continue
                 }
-            }
-
-            $removePkgs = $entries | Where-Object { $_.Package.PackageID -ne $keepPkg.PackageID } | ForEach-Object { $_.Package }
-            foreach ($oldPkg in $removePkgs) {
-                Write-DATLogEntry -Value "[BIOS Duplicate Removal] Removing stale package -- Model: '$modelKey', PackageID: '$($oldPkg.PackageID)', Name: '$($oldPkg.Name)', Version: '$($oldPkg.Version)', SourcePath: '$($oldPkg.PkgSourcePath)'" -Severity 1
-                try {
-                    $oldName = $oldPkg.Name
-                    $pkgPath = $oldPkg.PkgSourcePath
-
-                    # Delete package from ConfigMgr
-                    if ($null -ne $cimSession) {
-                        Get-CimInstance -CimSession $cimSession -Namespace $smsNamespace `
-                            -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($oldPkg.PackageID)'" -ErrorAction Stop |
-                            Remove-CimInstance -ErrorAction Stop
-                    } else {
-                        $wmiPkg = [wmi]"\\$SiteServer\$($smsNamespace):SMS_Package.PackageID='$($oldPkg.PackageID)'"
-                        $wmiPkg.Delete() | Out-Null
-                    }
-
-                    # Delete source folder only when it is NOT shared with the package being kept
-                    # (identical source paths would destroy the surviving package's content)
-                    $keepPath = $keepPkg.PkgSourcePath
-                    $sourceIsSame = (-not [string]::IsNullOrEmpty($pkgPath)) -and
-                                    (-not [string]::IsNullOrEmpty($keepPath)) -and
-                                    ($pkgPath.TrimEnd('\', '/') -ieq $keepPath.TrimEnd('\', '/'))
-
-                    if ($sourceIsSame) {
-                        Write-DATLogEntry -Value "[BIOS Duplicate Removal] Skipping source folder deletion -- path is shared with kept package '$($keepPkg.Name)': $pkgPath" -Severity 2
-                    } elseif (-not [string]::IsNullOrEmpty($pkgPath) -and (Test-Path $pkgPath)) {
-                        try {
-                            Remove-Item -Path $pkgPath -Recurse -Force -ErrorAction Stop
-                            Write-DATLogEntry -Value "[BIOS Duplicate Removal] Deleted package source folder: $pkgPath" -Severity 1
-                        } catch {
-                            Write-DATLogEntry -Value "[BIOS Duplicate Removal] Warning: Failed to delete source folder '$pkgPath': $($_.Exception.Message)" -Severity 2
-                        }
-                    }
-
-                    Write-DATLogEntry -Value "[BIOS Duplicate Removal] Removed duplicate package: '$oldName'" -Severity 1
-                    [void]$results.Add([PSCustomObject]@{
-                        OldName  = $oldName
-                        Platform = 'ConfigMgr'
-                        Status   = 'Removed'
-                        Error    = ''
-                    })
-
-                    if ($ProgressQueue) {
-                        [void]$ProgressQueue.Enqueue([PSCustomObject]@{ Status = 'Removed'; OldName = $oldName; Platform = 'ConfigMgr' })
-                    }
-                } catch {
-                    if (Test-DATIsAccessDeniedError -ErrorRecord $_) {
-                        # Read-only / non-site-admin account cannot remove packages; log once and stop
-                        # rather than warning per package (issue #915).
-                        Write-DATLogEntry -Value "[BIOS Duplicate Removal] Insufficient rights to remove ConfigMgr packages (account lacks write access) -- skipping duplicate removal." -Severity 2
-                        [void]$results.Add([PSCustomObject]@{ OldName = $oldPkg.Name; Platform = 'ConfigMgr'; Status = 'SkippedAccessDenied'; Error = $_.Exception.Message })
-                        if ($ProgressQueue) { [void]$ProgressQueue.Enqueue([PSCustomObject]@{ Status = 'Skipped'; OldName = $oldPkg.Name; Platform = 'ConfigMgr'; Error = 'Access denied' }) }
-                        break biosModelLoop
-                    }
-                    Write-DATLogEntry -Value "[BIOS Duplicate Removal] Failed to remove duplicate: $($_.Exception.Message)" -Severity 3
-                    [void]$results.Add([PSCustomObject]@{
-                        OldName  = $oldPkg.Name
-                        Platform = 'ConfigMgr'
-                        Status   = 'Failed'
-                        Error    = $_.Exception.Message
-                    })
-
-                    if ($ProgressQueue) {
-                        [void]$ProgressQueue.Enqueue([PSCustomObject]@{ Status = 'Failed'; OldName = $oldPkg.Name; Platform = 'ConfigMgr'; Error = $_.Exception.Message })
-                    }
-                }
+                $id = "$($entry.Package.PackageID)"
+                $usedBy = if ($usageError) { 'Could not be checked' } elseif ($entry.InUse) { @($usage[$id]) -join '; ' } else { '' }
+                $candidates.Add([PSCustomObject]@{
+                    Selected      = $false
+                    CanDelete     = (-not $usedBy)
+                    Model         = $modelName
+                    BaseName      = $baseName
+                    Name          = "$($entry.Package.Name)"
+                    Version       = "$($entry.Package.Version)"
+                    PackageID     = $id
+                    Kind          = $kind
+                    KeepName      = "$($keep.Name)"
+                    KeepVersion   = "$($keep.Version)"
+                    KeepPackageID = "$($keep.PackageID)"
+                    KeepLabel     = "$($keep.Version) ($($keep.PackageID))"
+                    UsedBy        = $usedBy
+                    SourcePath    = "$($entry.Package.PkgSourcePath)"
+                })
             }
         }
-
-        if (-not $duplicatesFound) {
-            Write-DATLogEntry -Value "[BIOS Duplicate Removal] No duplicate BIOS packages found" -Severity 1
-        }
-
-        if ($cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
-    } catch {
-        Write-DATLogEntry -Value "[BIOS Duplicate Removal] Error scanning ConfigMgr: $($_.Exception.Message)" -Severity 3
-        [void]$results.Add([PSCustomObject]@{
-            OldName  = ''
-            Platform = 'ConfigMgr'
-            Status   = 'Error'
-            Error    = $_.Exception.Message
-        })
+        $inUseCount = @($candidates | Where-Object { -not $_.CanDelete }).Count
+        Write-DATLogEntry -Value "[BIOS Cleanup] $($candidates.Count) older or duplicate BIOS package(s) found, $inUseCount of them in use or not checked; $($skipped.Count) model(s) left alone" -Severity 1
+    } finally {
+        if ($ownSession) { Remove-CimSession -CimSession $ownSession -ErrorAction SilentlyContinue }
     }
 
-    return $results
+    return [PSCustomObject]@{
+        Candidates = $candidates.ToArray()
+        Skipped    = $skipped.ToArray()
+        UsageError = $usageError
+    }
+}
+
+function Remove-DATSmsPackageObject {
+    # Deletes one SMS_Package. Returns $false when it no longer exists; throws when it cannot be deleted.
+    param (
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$Namespace,
+        $CimSession
+    )
+    $query = "SELECT * FROM SMS_Package WHERE PackageID = '$($PackageId -replace "'", "''")'"
+    if ($null -ne $CimSession) {
+        $package = Get-CimInstance -CimSession $CimSession -Namespace $Namespace -Query $query -ErrorAction Stop | Select-Object -First 1
+        if ($null -eq $package) { return $false }
+        Remove-CimInstance -InputObject $package -CimSession $CimSession -ErrorAction Stop
+    } else {
+        $package = Get-WmiObject -ComputerName $SiteServer -Namespace $Namespace -Query $query -ErrorAction Stop | Select-Object -First 1
+        if ($null -eq $package) { return $false }
+        $package.Delete() | Out-Null
+    }
+    return $true
+}
+
+function Rename-DATSmsPackageObject {
+    param (
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$NewName,
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$Namespace,
+        $CimSession
+    )
+    $query = "SELECT * FROM SMS_Package WHERE PackageID = '$($PackageId -replace "'", "''")'"
+    if ($null -ne $CimSession) {
+        $package = Get-CimInstance -CimSession $CimSession -Namespace $Namespace -Query $query -ErrorAction Stop | Select-Object -First 1
+        Set-CimInstance -CimSession $CimSession -InputObject $package -Property @{ Name = $NewName } -ErrorAction Stop
+    } else {
+        $package = Get-WmiObject -ComputerName $SiteServer -Namespace $Namespace -Query $query -ErrorAction Stop | Select-Object -First 1
+        $package.Name = $NewName
+        $package.Put() | Out-Null
+    }
+}
+
+function Get-DATSiteSourceFolder {
+    <#
+    .SYNOPSIS
+        Reads the source folder of every package and application on the site, once per operation.
+    .OUTPUTS
+        PSCustomObject with Folders (Id, Label and Key) and Error. When Error is set the list is not
+        complete, and Remove-DATPackageSourceFolder then keeps every folder.
+    #>
+    param (
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$Namespace,
+        $CimSession,
+        [string]$LogPrefix = '[Package Delete]'
+    )
+
+    $folders = [System.Collections.Generic.List[object]]::new()
+    $failure = ''
+    try {
+        $query = @{ CimSession = $CimSession; ComputerName = $SiteServer; Namespace = $Namespace; OperationTimeoutSec = 180 }
+        foreach ($package in @(Invoke-DATRemoteQuery @query -Query 'SELECT PackageID, PkgSourcePath FROM SMS_PackageBaseclass' | Where-Object { $_ })) {
+            $key = ConvertTo-DATSourcePathKey -Path $package.PkgSourcePath
+            if ($key) { $folders.Add([PSCustomObject]@{ Id = "$($package.PackageID)"; Label = "package $($package.PackageID)"; Key = $key }) }
+        }
+        # An Application built by this tool takes its content from the package's own folder
+        foreach ($content in @(Invoke-DATRemoteQuery @query -Query "SELECT ContentUniqueID, ContentSource FROM SMS_Content WHERE ContentSource <> ''" | Where-Object { $_ })) {
+            $key = ConvertTo-DATSourcePathKey -Path $content.ContentSource
+            if ($key) { $folders.Add([PSCustomObject]@{ Id = ''; Label = 'an application'; Key = $key }) }
+        }
+    } catch {
+        $failure = "$($_.Exception.Message)"
+        if (-not $failure) { $failure = 'Unknown error' }
+        Write-DATLogEntry -Value "$LogPrefix Could not check which source folders are shared, so none will be deleted: $failure" -Severity 2
+    }
+    return [PSCustomObject]@{ Folders = $folders.ToArray(); Error = $failure }
+}
+
+function Remove-DATPackageSourceFolder {
+    <#
+    .SYNOPSIS
+        Deletes the source folder of a package that has just been deleted, when nothing else needs it.
+    .DESCRIPTION
+        The folder is kept when another package or application uses it, a folder inside it or a
+        folder above it, when that could not be checked, or when it is not a network path: a local
+        path in ConfigMgr means the site server's disk, which may not be this computer's. Never
+        throws: the package is already gone, and a locked share must not stop the rest (#849).
+    .OUTPUTS
+        PSCustomObject with Folder (Deleted, Kept, NotFound or Failed) and Detail.
+    #>
+    param (
+        [Parameter(Mandatory)][string]$SourcePath,
+        # From Get-DATSiteSourceFolder
+        [Parameter(Mandatory)]$SiteFolders,
+        # Packages already deleted in this operation, which no longer count as using a folder
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$DeletedIds,
+        [string]$LogPrefix = '[Package Delete]'
+    )
+
+    $key = ConvertTo-DATSourcePathKey -Path $SourcePath
+    $keepReason = ''
+    if ($SiteFolders.Error) {
+        $keepReason = 'could not check whether it is shared'
+    } elseif ($null -eq $key -or -not $key.IsUnc) {
+        $keepReason = 'it is not a network path'
+    } elseif ($key.Depth -eq 0) {
+        $keepReason = 'it is the root of a share'
+    } else {
+        foreach ($folder in $SiteFolders.Folders) {
+            if ($folder.Id -and $DeletedIds.Contains($folder.Id)) { continue }
+            if (Test-DATSourcePathOverlap -Left $key -Right $folder.Key) { $keepReason = "$($folder.Label) uses it"; break }
+        }
+    }
+    if ($keepReason) {
+        Write-DATLogEntry -Value "$LogPrefix Source folder kept, $($keepReason): $SourcePath" -Severity 2
+        return [PSCustomObject]@{ Folder = 'Kept'; Detail = "Source folder kept: $keepReason" }
+    }
+
+    # The provider prefix keeps a UNC path working when the current location is a CMSite: drive
+    $folderPath = "Microsoft.PowerShell.Core\FileSystem::$SourcePath"
+    try {
+        if (-not (Test-Path -LiteralPath $folderPath -ErrorAction Stop)) {
+            Write-DATLogEntry -Value "$LogPrefix Source folder not found: $SourcePath" -Severity 2
+            return [PSCustomObject]@{ Folder = 'NotFound'; Detail = '' }
+        }
+        Remove-Item -LiteralPath $folderPath -Recurse -Force -ErrorAction Stop
+        Write-DATLogEntry -Value "$LogPrefix Deleted source folder: $SourcePath" -Severity 1
+        return [PSCustomObject]@{ Folder = 'Deleted'; Detail = '' }
+    } catch {
+        Write-DATLogEntry -Value "$LogPrefix Failed to delete source folder '$SourcePath': $($_.Exception.Message)" -Severity 2
+        return [PSCustomObject]@{ Folder = 'Failed'; Detail = "Source folder not deleted: $($_.Exception.Message)" }
+    }
+}
+
+function Remove-DATConfigMgrPackages {
+    <#
+    .SYNOPSIS
+        Deletes ConfigMgr packages that nothing uses, and their source folders when asked to.
+    .DESCRIPTION
+        Package Retention and both delete buttons in Package Management use this. Deleting a package
+        that a task sequence or deployment uses breaks it without a warning from ConfigMgr, so those
+        packages are kept, and so is every package when the check itself fails.
+
+        With -DeleteSourceFolder the folder goes after its package. See Remove-DATPackageSourceFolder
+        for when it is kept.
+    .PARAMETER OnProgress
+        Called with "<name> v<version> [<package ID>]" before each package.
+    .PARAMETER ShouldStop
+        Called before each package. When it returns $true the remaining packages are left alone and
+        are not in the output.
+    .OUTPUTS
+        One object per package ID: PackageID, Name, Version, Status, Folder and Detail.
+        Status is Deleted, Kept (in use, or that could not be checked), Skipped (no longer on the
+        site) or Failed. Folder is Deleted, Kept, NotFound, Failed or empty.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$SiteCode,
+        [Parameter(Mandatory)][string[]]$PackageIds,
+        [switch]$DeleteSourceFolder,
+        [scriptblock]$OnProgress,
+        [scriptblock]$ShouldStop,
+        # Pass the caller's session, even a null one, to skip connecting again
+        $CimSession,
+        [string]$LogPrefix = '[Package Delete]'
+    )
+
+    $namespace = "root\SMS\Site_$SiteCode"
+    $results = [System.Collections.Generic.List[object]]::new()
+    $ownSession = $null
+    if (-not $PSBoundParameters.ContainsKey('CimSession')) {
+        $ownSession = New-DATCimSession -ComputerName $SiteServer
+        $CimSession = $ownSession
+    }
+    try {
+        $ids = [string[]]@($PackageIds | Where-Object { $_ } | Select-Object -Unique)
+        $usage = @{}
+        $usageError = ''
+        try {
+            $usage = Get-DATPackageUsage -PackageIds $ids -SiteServer $SiteServer -Namespace $namespace -CimSession $CimSession
+        } catch {
+            $usageError = "$($_.Exception.Message)"
+            if (-not $usageError) { $usageError = 'Unknown error' }
+            Write-DATLogEntry -Value "$LogPrefix Could not check which packages are in use, so none will be deleted: $usageError" -Severity 2
+        }
+
+        # Read only when a package is going to be deleted: on a large site it is the slowest query
+        $siteFolders = $null
+        $deletedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($packageId in $ids) {
+            if ($ShouldStop -and (& $ShouldStop)) {
+                Write-DATLogEntry -Value "$LogPrefix Cancelled: $($ids.Count - $results.Count) package(s) left alone" -Severity 2
+                break
+            }
+            $result = [PSCustomObject]@{ PackageID = $packageId; Name = ''; Version = ''; Status = 'Failed'; Folder = ''; Detail = '' }
+            $results.Add($result)
+            try {
+                $package = Invoke-DATRemoteQuery -CimSession $CimSession -ComputerName $SiteServer -Namespace $namespace `
+                    -Query "SELECT PackageID, Name, Version, PkgSourcePath FROM SMS_Package WHERE PackageID = '$($packageId -replace "'", "''")'" | Select-Object -First 1
+                if ($null -eq $package) {
+                    $result.Status = 'Skipped'
+                    $result.Detail = 'No longer on the site'
+                    Write-DATLogEntry -Value "$LogPrefix Skipped $packageId -- no longer on the site" -Severity 2
+                    continue
+                }
+                $result.Name = "$($package.Name)"
+                $result.Version = "$($package.Version)"
+                $sourcePath = "$($package.PkgSourcePath)"
+                if ($OnProgress) { try { & $OnProgress "$($result.Name) v$($result.Version) [$packageId]" } catch { } }
+
+                if ($usageError -or $usage.ContainsKey($packageId)) {
+                    $result.Status = 'Kept'
+                    $result.Detail = if ($usageError) { "Could not check whether it is in use: $usageError" } else { "In use -- $(@($usage[$packageId]) -join '; ')" }
+                    Write-DATLogEntry -Value "$LogPrefix Kept $($result.Name) v$($result.Version) ($packageId) -- $($result.Detail)" -Severity 2
+                    continue
+                }
+                if ($DeleteSourceFolder -and $null -eq $siteFolders) {
+                    $siteFolders = Get-DATSiteSourceFolder -SiteServer $SiteServer -Namespace $namespace -CimSession $CimSession -LogPrefix $LogPrefix
+                }
+
+                # Logged before the delete with everything needed to rebuild the package by hand
+                Write-DATLogEntry -Value "$LogPrefix Deleting '$($result.Name)' v$($result.Version) ($packageId), source '$sourcePath'" -Severity 1
+                if (-not (Remove-DATSmsPackageObject -PackageId $packageId -SiteServer $SiteServer -Namespace $namespace -CimSession $CimSession)) {
+                    $result.Status = 'Skipped'
+                    $result.Detail = 'No longer on the site'
+                    continue
+                }
+            } catch {
+                $result.Detail = "$($_.Exception.Message)"
+                Write-DATLogEntry -Value "$LogPrefix Failed to delete $($result.Name) ($packageId): $($_.Exception.Message)" -Severity 3
+                continue
+            }
+            $result.Status = 'Deleted'
+            [void]$deletedIds.Add($packageId)
+
+            if ($DeleteSourceFolder -and -not [string]::IsNullOrWhiteSpace($sourcePath)) {
+                $outcome = Remove-DATPackageSourceFolder -SourcePath $sourcePath -SiteFolders $siteFolders -DeletedIds $deletedIds -LogPrefix $LogPrefix
+                $result.Folder = $outcome.Folder
+                $result.Detail = $outcome.Detail
+            }
+        }
+    } finally {
+        if ($ownSession) { Remove-CimSession -CimSession $ownSession -ErrorAction SilentlyContinue }
+    }
+    return $results.ToArray()
+}
+
+function Invoke-DATBiosCleanup {
+    <#
+    .SYNOPSIS
+        Deletes the given BIOS packages from ConfigMgr, and their source folders when asked to.
+    .DESCRIPTION
+        Deletes only the package IDs passed in. The site is read again first (Get-DATBiosCleanupPlan),
+        and a package that is no longer an older version or duplicate, or that a task sequence or
+        deployment now uses, is left alone.
+
+        With -DeleteSourceFolder a package's folder is deleted after the package, unless another
+        package or application still uses that folder, a folder inside it or a folder above it. The
+        folder is also kept when that cannot be checked, or when it is not a network path: a local
+        path in ConfigMgr means the site server's disk, which may not be this computer's.
+
+        When the package kept for a model still has the old "- x64" name ending, it is renamed so
+        the next build finds it.
+    .OUTPUTS
+        One object per package ID: PackageID, Name, Version, Status (Deleted, Skipped or Failed),
+        Folder (Deleted, Kept, NotFound, Failed or empty) and Detail.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$SiteServer,
+        [Parameter(Mandatory)][string]$SiteCode,
+        [Parameter(Mandatory)][string[]]$PackageIds,
+        [ValidateRange(0, 100)][int]$RetainCount = 0,
+        [switch]$DeleteSourceFolder,
+        [scriptblock]$OnProgress
+    )
+
+    $namespace = "root\SMS\Site_$SiteCode"
+    $results = [System.Collections.Generic.List[object]]::new()
+    $cimSession = New-DATCimSession -ComputerName $SiteServer
+    try {
+        $plan = Get-DATBiosCleanupPlan -SiteServer $SiteServer -SiteCode $SiteCode -RetainCount $RetainCount -CimSession $cimSession
+        $byId = @{}
+        foreach ($candidate in $plan.Candidates) { $byId[$candidate.PackageID] = $candidate }
+
+        $siteFolders = $null
+        if ($DeleteSourceFolder) {
+            $siteFolders = Get-DATSiteSourceFolder -SiteServer $SiteServer -Namespace $namespace -CimSession $cimSession -LogPrefix '[BIOS Cleanup]'
+        }
+
+        $deletedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $done = 0
+        foreach ($packageId in @($PackageIds | Sort-Object -Unique)) {
+            $done++
+            $candidate = $byId[$packageId]
+            $result = [PSCustomObject]@{ PackageID = $packageId; Name = ''; Version = ''; Status = 'Skipped'; Folder = ''; Detail = '' }
+            $results.Add($result)
+            if ($null -eq $candidate) {
+                $result.Detail = 'No longer an older version or duplicate'
+                Write-DATLogEntry -Value "[BIOS Cleanup] Skipped $packageId -- no longer an older version or duplicate" -Severity 2
+                continue
+            }
+            $result.Name = $candidate.Name
+            $result.Version = $candidate.Version
+            if ($OnProgress) { try { & $OnProgress "$($candidate.Name) $($candidate.Version) ($done of $($PackageIds.Count))" } catch { } }
+            if (-not $candidate.CanDelete) {
+                $result.Detail = if ($plan.UsageError) { 'Could not check whether it is in use' } else { "In use -- $($candidate.UsedBy)" }
+                Write-DATLogEntry -Value "[BIOS Cleanup] Skipped $($candidate.Name) v$($candidate.Version) ($packageId) -- $($result.Detail)" -Severity 2
+                continue
+            }
+
+            # Logged before the delete with everything needed to rebuild the package by hand
+            Write-DATLogEntry -Value "[BIOS Cleanup] Deleting $($candidate.Kind.ToLowerInvariant()) '$($candidate.Name)' v$($candidate.Version) ($packageId), source '$($candidate.SourcePath)'; keeping v$($candidate.KeepVersion) ($($candidate.KeepPackageID))" -Severity 1
+            try {
+                if (-not (Remove-DATSmsPackageObject -PackageId $packageId -SiteServer $SiteServer -Namespace $namespace -CimSession $cimSession)) {
+                    $result.Detail = 'Already deleted'
+                    continue
+                }
+            } catch {
+                $result.Status = 'Failed'
+                $result.Detail = $_.Exception.Message
+                Write-DATLogEntry -Value "[BIOS Cleanup] Failed to delete $($candidate.Name) ($packageId): $($_.Exception.Message)" -Severity 3
+                if (Test-DATIsAccessDeniedError -ErrorRecord $_) {
+                    # Every other delete would be refused too (issue #915)
+                    Write-DATLogEntry -Value '[BIOS Cleanup] This account cannot delete ConfigMgr packages -- stopping' -Severity 2
+                    break
+                }
+                continue
+            }
+            $result.Status = 'Deleted'
+            [void]$deletedIds.Add($packageId)
+
+            if (-not $DeleteSourceFolder -or [string]::IsNullOrWhiteSpace($candidate.SourcePath)) { continue }
+            $outcome = Remove-DATPackageSourceFolder -SourcePath $candidate.SourcePath -SiteFolders $siteFolders -DeletedIds $deletedIds -LogPrefix '[BIOS Cleanup]'
+            $result.Folder = $outcome.Folder
+            $result.Detail = $outcome.Detail
+        }
+
+        # Builds look the package up by its current name, so one kept under the old "- x64" name
+        # would be built again next time. The package ID does not change.
+        $renamed = @{}
+        foreach ($candidate in @($plan.Candidates | Where-Object { $deletedIds.Contains($_.PackageID) })) {
+            if ($renamed.ContainsKey($candidate.KeepPackageID)) { continue }
+            $renamed[$candidate.KeepPackageID] = $true
+            if ($candidate.KeepName -notmatch '\s*-\s*(x64|Arm64)\s*$') { continue }
+            if (@($plan.Candidates | Where-Object { $_.Name -eq $candidate.BaseName -and -not $deletedIds.Contains($_.PackageID) }).Count -gt 0) { continue }
+            try {
+                Rename-DATSmsPackageObject -PackageId $candidate.KeepPackageID -NewName $candidate.BaseName -SiteServer $SiteServer -Namespace $namespace -CimSession $cimSession
+                Write-DATLogEntry -Value "[BIOS Cleanup] Renamed the package kept: '$($candidate.KeepName)' -> '$($candidate.BaseName)' ($($candidate.KeepPackageID))" -Severity 1
+            } catch {
+                Write-DATLogEntry -Value "[BIOS Cleanup] Could not rename '$($candidate.KeepName)': $($_.Exception.Message)" -Severity 2
+            }
+        }
+
+        $deletedCount = @($results | Where-Object { $_.Status -eq 'Deleted' }).Count
+        Write-DATLogEntry -Value "[BIOS Cleanup] Finished: $deletedCount of $(@($PackageIds | Sort-Object -Unique).Count) package(s) deleted" -Severity 1
+    } finally {
+        if ($cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
+    }
+    return $results.ToArray()
 }
 
 #endregion BIOS Package Name Repair

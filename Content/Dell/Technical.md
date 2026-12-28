@@ -45,9 +45,8 @@ The build then takes the same path as upstream: the DCU selection, the download,
 the package. The support page and the driver pack are not read, no driver is added or taken out by
 the rules above, no report is written, and the files of an earlier build are handled as upstream
 does: every file is downloaded again, and no DUP is removed. The [check of the result against
-upstream](Validation.md#the-toggle-off-against-upstream) is under Validation. Lenovo builds never use the toggle. What differs from upstream is four fixes, which apply whatever the toggle says:
+upstream](Validation.md#the-toggle-off-against-upstream) is under Validation. Lenovo builds never use the toggle. What differs from upstream is three fixes, which apply whatever the toggle says:
 
-- [curl resumes a download that stopped](#downloads), for every manufacturer.
 - [The version number picks the newest DUP](#intel-bluetooth-on-dell-pro-14-plus-version-against-date)
   of a product in the DCU selection, before the release date.
 - An incomplete build is never taken as current (the paragraph above).
@@ -252,15 +251,9 @@ numbers come from different makers (25 December 2026, changed the same day).
 
 ### Downloads
 
-The first change is a fix that affects every download, also with the toggle off. It is a separate
-block and can be dropped if upstream solves it another way. The other two apply only with the toggle on:
+A download that curl stopped part of the way is resumed by upstream itself since 10.5.10, for
+every download. The two changes here apply only with the toggle on:
 
-- **curl resumes a download that stopped.** curl's `--retry` does not retry an error in the middle
-  of a transfer (exit code 56, the connection was reset), and the tool then deleted the partial
-  file and downloaded all of it again with HttpClient. The 1.96 GB driver pack for the Dell Pro 14
-  Plus took 21 minutes that way, against under 4 the next time. `Invoke-DATCurlResume` now runs
-  curl again with `--continue-at -`, up to three times, before falling back to HttpClient. The hash
-  is checked afterwards, as for any download.
 - **Files from an earlier build are kept** in a Dell build with the toggle on, when *Clean temporary
   storage on exit* is turned off. With the toggle off, and for Lenovo, every file is downloaded again
   and nothing is removed, as upstream.
@@ -299,14 +292,13 @@ BIOS packages do not use the support page: they come from the tool's own BIOS ca
 | File | Change |
 |---|---|
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | A new region before `Invoke-DATDellLatestDriverPackage` (the Edge session, the support page list, the driver pack for the report, the comparison of releases, the merge, the hardware IDs of INF files and the report), one block in `Invoke-DATDellLatestDriverPackage` after the DCU selection, one after the extraction that takes out older components a newer one covers, adds drivers from the driver pack and adds the hardware IDs to the report, one line that keeps DCU's `vendorVersion`, the choice of the newest DUP in `Select-DATDellLatestComponent` (the version number before the date), the skip of an unchanged driver set, which now also needs the last build to be complete, and in `Invoke-DATDellLatestComponent` the checks that a DUP is an `.exe` (with the toggle on) and, with no hash to check against, signed by Dell |
-| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1`, outside the support page | `Invoke-DATCurlResume` and one call before the HttpClient fallback in the downloader, and in `Invoke-DATConcurrentDriverDownload` the files an earlier build left, kept only in a Dell build with the toggle on (see [Downloads](#downloads)). The first is a general fix and can be taken out if upstream fixes it another way |
+| `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1`, outside the support page | In `Invoke-DATConcurrentDriverDownload`, the files an earlier build left are kept, only in a Dell build with the toggle on (see [Downloads](#downloads)) |
 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | Five exported functions, for testing |
 | `UI/MainWindow.xaml` | The toggle, as its own block after Update Cadence |
 | `UI/MainApplication.ps1` | Its own block after the Update Cadence handler. It adds a second handler to the build type combo and leaves the existing handlers untouched |
 | `Tests/DellSupportPageMerge.Tests.ps1` | New: tests for the merge with cases from real Dell data (renames, an older release next to the newer one, changed numbering, DCU newer, a file that is not a Dell Update Package, the driver pack, hardware IDs from an INF and in the report, which product is the model), the version comparison with the formats of five models, DCU's selection, the unchanged check after an incomplete build, and the report's columns: the same names and order on every row. Plain PowerShell, no Pester: `powershell -NoProfile -File .\Tests\DellSupportPageMerge.Tests.ps1` |
 | `Tests/DellDownloadChecks.Tests.ps1` | New: tests for the checks on Dell downloads (the driver pack through the tool's downloader, its MD5 and Dell's signature before it is run, a DUP without a hash only when Dell signed it, never a file that is not an `.exe`). Offline, and it starts no program: `powershell -NoProfile -File .\Tests\DellDownloadChecks.Tests.ps1` |
 | `Tests/DellHtmlReport.Tests.ps1` | New: the web page's colors, filter and counts (DCU, the support page and the driver pack sum to the package), every text encoded, nothing fetched, and written only with the toggle on. Offline |
-| `Tests/CurlResume.Tests.ps1` | New: a stopped curl download is resumed with `--continue-at -`, and HttpClient is used only when that fails. curl is replaced by a `.cmd` file, so it runs offline (Windows only) |
 | `Tests/KeptDownloads.Tests.ps1` | New: with the toggle on, a file an earlier build left is kept when its size matches, and downloaded again when it does not. With it off, and for Lenovo, every file is downloaded again and nothing is removed. Offline |
 | `Tests/EdgeStartRetry.Tests.ps1` | New: an Edge that does not answer in time is stopped and started once more with a new port and profile, and the user's own Edge is left alone. Offline |
 

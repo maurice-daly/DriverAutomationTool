@@ -85,11 +85,10 @@ puts in one driver, upstream as here, so one of them is always left out. Both no
 with the later date.
 
 The merge cases are kept as tests in `Tests/DellSupportPageMerge.Tests.ps1`, the download checks
-in `Tests/DellDownloadChecks.Tests.ps1`, the web page in `Tests/DellHtmlReport.Tests.ps1`, the curl
-resume in `Tests/CurlResume.Tests.ps1` and the kept files in `Tests/KeptDownloads.Tests.ps1`. All five
-pass in Windows PowerShell 5.1. The second start of Edge is tested in `Tests/EdgeStartRetry.Tests.ps1`,
-run in PowerShell 7 so far. All but the curl test, which replaces curl with a `.cmd` file and needs
-Windows, also pass in PowerShell 7 on Linux. No package has been checked against [real hardware](../../DELL-SUPPORT-PAGE.md#known-limitations).
+in `Tests/DellDownloadChecks.Tests.ps1`, the web page in `Tests/DellHtmlReport.Tests.ps1` and the
+kept files in `Tests/KeptDownloads.Tests.ps1`. All four pass in Windows PowerShell 5.1. The second
+start of Edge is tested in `Tests/EdgeStartRetry.Tests.ps1`, run in PowerShell 7 so far. They also
+pass in PowerShell 7 on Linux. No package has been checked against [real hardware](../../DELL-SUPPORT-PAGE.md#known-limitations).
 
 ## Technical appendix
 

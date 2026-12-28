@@ -155,7 +155,7 @@ off the build goes straight from the download to the package. ◆ marks the
 flowchart TD
     A["Latest Drivers build<br/>of a Dell model"] --> B["DCU catalog: the newest<br/>DRVR component<br/>for each driver, for<br/>the model's SystemIDs<br/>◆ by version number<br/>within one product,<br/>by date between two"]
     B --> C{"Dell: latest<br/>versions from Dell's<br/>support page?"}
-    C -- "off" --> P0["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Check the hash<br/>◆ or Dell's signature<br/>Extract"]
+    C -- "off" --> P0["Download from<br/>downloads.dell.com<br/>curl resumes<br/>Check the hash<br/>◆ or Dell's signature<br/>Extract"]
     P0 --> W
     C -- "on" --> D["Edge reads Dell's<br/>support site: the product<br/>that is the model<br/>(by SystemIDs)<br/>and its driver list"]
     D --> E["Keep DRVR and UTIL,<br/>not Deploy packs (SM)"]
@@ -170,7 +170,7 @@ flowchart TD
     I --> P
     J --> P
     K --> P
-    P["Download from<br/>downloads.dell.com<br/>◆ curl resumes<br/>Keep a file of an earlier<br/>build whose size matches<br/>Check SHA256<br/>◆ or Dell's signature<br/>Extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
+    P["Download from<br/>downloads.dell.com<br/>curl resumes<br/>Keep a file of an earlier<br/>build whose size matches<br/>Check SHA256<br/>◆ or Dell's signature<br/>Extract, check INF files"] --> N{"Does the DUP<br/>hold a driver?<br/>INF, CAT or SYS"}
     N -- "no" --> DP1["From the driver pack:<br/>its release there,<br/>if it has INF files"]
     N -- "yes" --> Q{"An older component<br/>with the same INF files,<br/>or covered by a newer one?"}
     DP1 --> Q

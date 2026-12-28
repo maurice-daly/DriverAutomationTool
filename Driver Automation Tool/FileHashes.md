@@ -5,8 +5,8 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | | |
 |---|---|
-| Version | `10.5.9.0` |
-| Generated (UTC) | 2026-12-21 12:17:46 |
+| Version | `10.5.10.0` |
+| Generated (UTC) | 2026-12-28 02:04:37 |
 | Files | 22 |
 | Algorithm | SHA256 |
 
@@ -15,14 +15,14 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
 | Start-DriverAutomationTool.ps1 | `Start-DriverAutomationTool.ps1` | 26.7 | `E2C7DEFA335E6891E5D4BF82DC23BD66BDCFAE323D5AB833D6C5E632863BDAD0` |
-| Start-DATHeadlessBuild.ps1 | `Start-DATHeadlessBuild.ps1` | 48.5 | `543C0FD64316FA13FA077CC339402BD8B6BA6B824A40294C2F775F44849FA850` |
+| Start-DATHeadlessBuild.ps1 | `Start-DATHeadlessBuild.ps1` | 48.7 | `E12C93DA46BAC703993613084020AFF8E0F154550348195A55EEA638514E5CFE` |
 
 ## Core Module
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| DriverAutomationToolCore.psd1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | 9.3 | `E2B8D64CBD236784445067977813EDB0A0BAFE1239D3F465CA7F025CF9A32D51` |
-| DriverAutomationToolCore.psm1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | 1982.2 | `85BF779F6A312E74F1A53CA9DEBB96709099BD1E82C0E6FE2E32F747155FEFBC` |
+| DriverAutomationToolCore.psd1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psd1` | 9.4 | `8784BAA21A91F12B3FA2D4798D5C8E3185FB2F7FBCCD54C71DF102F2E84EA538` |
+| DriverAutomationToolCore.psm1 | `Modules/DriverAutomationToolCore/DriverAutomationToolCore.psm1` | 2011.7 | `FD55ABE09C1526554997CF75A65A7960E06FC5E900DD9FCB6A7F626A74970C2E` |
 | Deploy-BIOSPassword-Detection.ps1 | `Modules/DriverAutomationToolCore/Templates/Deploy-BIOSPassword-Detection.ps1` | 1.8 | `84E55B09DA36DC923479C4284B17161D169B11621F91E79F48985DCAD36697C0` |
 | Deploy-BIOSPassword-Remediation.ps1 | `Modules/DriverAutomationToolCore/Templates/Deploy-BIOSPassword-Remediation.ps1` | 3.1 | `25AD02B790EED413AA5A6ECE454F2E7F7DB56059D854D59DA6456DDA9A7A05DF` |
 | Import-CMOfflinePackages.ps1 | `Modules/DriverAutomationToolCore/Templates/Import-CMOfflinePackages.ps1` | 10.1 | `0CEAEA94C1FDEA9899E1ECB59E32CC46363474DF3CB235CE2834578A8057B9DA` |
@@ -35,7 +35,7 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| MainApplication.ps1 | `UI/MainApplication.ps1` | 2012.8 | `7C39513B18F309F9C13381DC0734ED8F28C4680DDAD3FC23E4FB089C483435CF` |
+| MainApplication.ps1 | `UI/MainApplication.ps1` | 2023.1 | `B16A1B12424C11DE12F1DD4BC581CEE49359C3F6B451A63FC6FFBE691A988E8A` |
 | ThemeDefinitions.ps1 | `UI/Themes/ThemeDefinitions.ps1` | 9.7 | `B7BC9E63C71CA7C752272D9A77B94522C77C116B12668DBAA7735F6DFCF4840F` |
 
 ## Deployment Scripts
@@ -54,7 +54,7 @@ Regenerate with the **update-file-hashes** skill whenever a core `.ps1`, `.psm1`
 
 | File | Path | Size (KB) | SHA256 |
 |------|------|-----------|--------|
-| DriverAutomationTool-Official.psd1 | `Build/Gallery/DriverAutomationTool-Official.psd1` | 3.2 | `7539187074F017A47E85571CF4389E140590B67678AABF64F756C6758E3010D9` |
+| DriverAutomationTool-Official.psd1 | `Build/Gallery/DriverAutomationTool-Official.psd1` | 3.2 | `B7C0235C9E8181B5A721325CB5375E63D27E6F5AF6723ACD2DEEEA75C0500EBF` |
 | DriverAutomationTool-Official.psm1 | `Build/Gallery/DriverAutomationTool-Official.psm1` | 5.9 | `7818D536D8A9D70ADB5C4E5D1B32847DFBA5620312FF2B911BE9B00198BD5DE1` |
 
 ---
