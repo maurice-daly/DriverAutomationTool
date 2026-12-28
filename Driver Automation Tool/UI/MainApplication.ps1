@@ -18352,6 +18352,13 @@ function Invoke-DATPackageRefresh {
             # Create CIM session with DCOM/short-name/WMI fallback (module not available in runspace)
             $cimSess = $null
             $useLegacyWmi = $false
+            # The way New-DATCimSession last reached this server in this DAT process (AppDomain data,
+            # shared with the runspace): go straight to DCOM when WSMAN failed earlier
+            $route = "$([System.AppDomain]::CurrentDomain.GetData("DAT.CimSessionRoute|$($SiteServer.ToLowerInvariant())"))"
+            if ($route -like 'Dcom|*') {
+                try { $cimSess = New-CimSession -ComputerName $route.Substring(5) -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop } catch { $cimSess = $null }
+            }
+            if (-not $cimSess) {
             try { $cimSess = New-CimSession -ComputerName $SiteServer -OperationTimeoutSec 15 -ErrorAction Stop }
             catch {
                 try { $cimSess = New-CimSession -ComputerName $SiteServer -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop }
@@ -18365,6 +18372,7 @@ function Invoke-DATPackageRefresh {
                         }
                     } else { $useLegacyWmi = $true }
                 }
+            }
             }
             $results = @()
             foreach ($NamePrefix in $NamePrefixes) {
