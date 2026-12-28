@@ -324,15 +324,32 @@ $notes = $hw.Notes
 Assert-That ($rows[0].Included_HardwareIdCount -eq 2) 'a packaged driver shows how many hardware IDs it installs on'
 $hc = @(ConvertTo-DATDellReportRow -Rows @($rows[0]))
 Assert-That ((($hc[0].PSObject.Properties.Name) | Select-Object -Last 3) -join ',' -eq 'DriverPack_HardwareIdCount,Included_HardwareIdCount,Note') 'the hardware ID counts, added after the build, come before Note, which is last'
-Assert-That ($rows[1].DriverPack_HardwareIdCount -eq 2 -and $rows[1].Note -like '*Included No in the hardware ID report*') 'a pack driver whose IDs the package lacks points to the hardware ID report'
-Assert-That ($rows[1].Note -like '1 of 2 hardware IDs are not covered*' -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 1) 'and the report and the log warn about it'
-Assert-That ($rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is an older release'
+Assert-That ($rows[1].DriverPack_HardwareIdCount -eq 2 -and $rows[1].Result -eq 'Not needed - left out on purpose') 'a pack driver whose missing ID a newer INF of the same name dropped is not needed'
+Assert-That ($rows[1].Note -like "1 of 2 hardware IDs are not in the package, all on purpose: 1 that the package's newer heci.inf no longer lists*PCI\VEN_8086&DEV_D270*" -and @($notes | Where-Object { $_ -like '`[Warning`]*D4RPV*' }).Count -eq 0) 'the note says why, and the log does not warn'
+Assert-That ($rows[2].Result -eq 'Covered by the package - not needed' -and $rows[2].Note -like 'All 1 hardware IDs are covered by the package (92FH5)*') 'a pack driver whose devices the package covers is not needed'
 Assert-That ($rows[1].Match_Driver -eq 'Hardware ID' -and $rows[1].Included_Id -eq 'M6WYJ' -and $rows[1].Included_File -eq 'ME_M6WYJ.EXE') 'a pack-only driver is matched to the package component by hardware ID'
 Assert-That ($rows[2].Match_Driver -eq 'Hardware ID' -and $rows[2].Included_File -eq 'HID_92FH5.EXE') 'with the component''s file'
 Assert-That (@($rows | Where-Object { $null -eq $_.PSObject.Properties['DriverPack_HardwareIdCount'] }).Count -eq 0) 'every row gets the columns, so the CSV has them'
 Assert-That (@($rows | Where-Object { $_.PSObject.Properties.Name -match '^(DriverPack_Inf|InPackage_Inf|NotInPackage_HardwareIds)$' }).Count -eq 0) 'the INF names and the ID list are left to the hardware ID report'
 $d270 = @($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_D270' })
 Assert-That ($d270.Count -eq 1 -and $d270[0].Source -eq 'Driver pack' -and $d270[0].Release_Id -eq 'D4RPV' -and $d270[0].Included -eq 'No') 'the hardware ID report has one row per ID, with its source and whether the package covers it'
+
+Write-Host 'Why IDs of a driver only in the driver pack are not in the package'
+$iclsOld = [pscustomobject]@{ Inf = 'iclsClient.inf'; Version = '2435.6.14.0'; Date = ''; HardwareIds = @('SWC\PROVIDER_INTEL_COMPONENT_ICLSCLIENT_ES_ONLY', 'PCI\VEN_8086&DEV_51E0&SUBSYS_0B041028', 'PCI\VEN_8086&DEV_51E0&SUBSYS_0AFF1028') }
+$why = @([pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: iclsClient.inf'; DriverPack_Id = 'D4RPV'; Included_File = ''; Note = '' })
+$hwWhy = Add-DATDellReportHardwareId -Rows $why -SystemIds @('0B04') `
+    -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($iclsOld) }) `
+    -Components @([pscustomobject]@{ Identifier = 'M6WYJ'; FileName = 'ME_M6WYJ.EXE'; Infs = @([pscustomobject]@{ Inf = 'heci.inf'; Version = '2603.9.4.0'; HardwareIds = @('PCI\VEN_8086&DEV_51E0&SUBSYS_0B041028') }) })
+Assert-That ($why[0].Result -eq 'Not needed - left out on purpose') 'a software component and another model''s ID are left out on purpose'
+Assert-That ($why[0].Note -like '*1 software component(s), which exist only when a driver creates them*' -and $why[0].Note -like '*1 of other Dell models (PCI\VEN_8086&DEV_51E0&SUBSYS_0AFF1028)*' -and $why[0].Note -like '*the rest are covered by M6WYJ') 'the note gives each reason with its IDs, and what covers the rest'
+$open = @([pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'chipset: iclsClient.inf'; DriverPack_Id = 'D4RPV'; Included_File = ''; Note = '' })
+$hwOpen = Add-DATDellReportHardwareId -Rows $open -SystemIds @('0B04') `
+    -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($iclsOld) }) -Components @()
+Assert-That ($open[0].Result -eq 'Only in driver pack - not in package' -and $open[0].Note -like '1 of 3 hardware IDs are not covered by the package*and 2 more are left out on purpose*check whether a device needs this driver') 'an ID of this model with no reason keeps the label and asks for a check'
+Assert-That (@($hwOpen.Notes | Where-Object { $_ -like '`[Warning`]*D4RPV*SUBSYS_0B041028*' }).Count -eq 1 -and @($hwOpen.Notes | Where-Object { $_ -like '`[Warning`]*SWC*' }).Count -eq 0) 'and the log warns about that ID only'
+$noSys = @([pscustomobject][ordered]@{ Result = 'Only in driver pack - not in package'; Driver = 'x'; DriverPack_Id = 'D4RPV'; Included_File = ''; Note = '' })
+$null = Add-DATDellReportHardwareId -Rows $noSys -DriverPack @([pscustomobject]@{ Identifier = 'D4RPV'; Infs = @($iclsOld) }) -Components @()
+Assert-That ($noSys[0].Result -eq 'Only in driver pack - not in package') 'without SystemIDs no ID counts as another model''s'
 Assert-That (@($hw.HardwareIdRows | Where-Object { $_.HardwareId -eq 'PCI\VEN_8086&DEV_51E0' }).Count -eq 2) 'an ID in both the driver pack and the package has a row for each'
 # Precision 7680, 2026-12-23: Inf_Date was MM/dd/yyyy as in DriverVer, and WiMan.inf listed IDs in several sections
 $wiman = [pscustomobject]@{ Inf = 'WiMan.inf'; Version = '2543.98.178.0'; Date = '07/18/1968'; HardwareIds = @('SWC\86B43EA6', 'SWC\86B43EA6', 'SWC\A3C034FB') }

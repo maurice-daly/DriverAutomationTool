@@ -39,11 +39,11 @@ itself. Each subsequent row records a driver and the decision DAT made.
 |---|---|
 | `Category`, `Driver` | The driver |
 | `Included` | `Yes` or `No`: whether the package has this driver (a `No` row says why). Empty on the driver pack's own row |
-| `Included_Id`, `Included_Version`, `Included_ReleaseDate` | The release the package got. On a row that is left out for a newer release (*Older release on support page*, *Same INF files*, *Covered by a newer release*), the newer release it got instead; on an *Only in driver pack* row, the components that cover its hardware IDs |
+| `Included_Id`, `Included_Version`, `Included_ReleaseDate` | The release the package got. On a row that is left out for a newer release (*Older release on support page*, *Same INF files*, *Covered by a newer release*), the newer release it got instead; on a row of a driver only in the driver pack (*Covered by the package*, *Not needed*, *Only in driver pack*), the components that cover its hardware IDs |
 | `Included_Importance` | Dell's rating of that release: the support page's, else DCU's |
 | `Included_Source` | Where that release comes from: `DCU`, `Support page`, `DCU and support page` for the same release, or `Driver pack` |
 | `Included_File` | Its file |
-| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `From the driver pack - the DUP holds no driver`, `From the driver pack - hardware the package lacks`, `From the driver pack - newer extension INF`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Covered by a newer release - left out`, `Not a Dell Update Package - left out`, `No driver files (an application) - left out`, or `Only in driver pack - not in package` |
+| `Result` | `Same release`, `Support page newer`, `DCU newer - DCU kept`, `Only on support page - added`, `Only in DCU - kept`, `From the driver pack - the DUP holds no driver`, `From the driver pack - hardware the package lacks`, `From the driver pack - newer extension INF`, `Older release on support page - left out`, `Same INF files as a newer release - left out`, `Covered by a newer release - left out`, `Not a Dell Update Package - left out`, `No driver files (an application) - left out`, `Covered by the package - not needed`, `Not needed - left out on purpose`, or `Only in driver pack - not in package` |
 | `Match_Driver` | How two releases were found to be one driver: `Release ID` (Dell's ID of one release of a file, such as `G3KPN`: the same ID is the same file), `Dell's older versions` (Dell lists the one as an older version of the other), `File name` (the same name without ID and version), `INF files` (the same set of INF files), `INF files and hardware IDs` (the older's INF files and hardware IDs are all in the newer), `Hardware IDs in the driver pack` (the hardware IDs only the older has are not in the model's driver pack) or `Hardware ID` (a package component installs on the devices of a driver only in the driver pack) |
 | `Match_Newest` | What decided which of them is newest: `Same release` (the same release ID, nothing to compare), `Dell's older versions`, `Version` (the vendor's version number), `Date` (the release date, when a version number is missing or the same), `Revision` (Dell's `A08`, last) or `None` |
 | `DCU_Id`, `DCU_Version`, `DCU_ReleaseDate`, `DCU_Type`, `DCU_Importance` | What the DCU catalog had |
@@ -67,7 +67,7 @@ IDs the package lacks, is in the hardware ID report.
 The report for the Precision 7680 (its left part: what the package got and how it was decided). The
 two older NVIDIA releases are left out for the same INF files as 0WMKR, and the older Intel graphics
 release because the support page lists it next to T4V0G; on those rows `Included_Id` is the newer
-release. The two *Only in driver pack* rows are matched by hardware ID to the components that cover
+release. The two rows of drivers only in the driver pack are matched by hardware ID to the components that cover
 them. `Included_Importance` is Dell's rating, *Optional* for the smartcard keyboard.
 
 ## The hardware ID report
@@ -96,14 +96,22 @@ so that any other driver for the same device wins over them.
 A driver that neither the support page nor DCU links to is compared with the package by hardware ID,
 as Windows chooses a driver by hardware ID:
 
-- **An older release of one the package has:** every ID is covered. The row says *Only in driver
-  pack - not in package*, and the note says so.
-- **A driver for devices the package lacks:** it is
-  [taken from the driver pack](Technical.md#driver-pack-coverage), and the row says *From the
-  driver pack - hardware the package lacks*.
+- **Covered by the package - not needed:** every ID is covered by the package, usually by a newer
+  release of the same driver that Dell published under a new release ID. The note names the
+  components that cover it.
+- **Not needed - left out on purpose:** some IDs are not in the package, but every one of them has
+  a reason that no rule brings a driver in for: a newer INF of the same name in the package no
+  longer lists it (Dell dropped it), it is a software component (`SWC\...`, which exists only when
+  a driver creates it), or it is another Dell model's (`SUBSYS_<SystemID>1028`). The note gives
+  the number and the IDs for each reason. Intel ME D4RPV on Latitude 5430 is one: its newer
+  release M6WYJ dropped `PCI\VEN_8086&DEV_D270`, and four of its IDs are iCLS and DAL software
+  components.
+- **From the driver pack - hardware the package lacks:** it is
+  [taken from the driver pack](Technical.md#driver-pack-coverage).
+- **Only in driver pack - not in package:** IDs the package lacks with none of these reasons. The
+  log and the note warn about it: check whether a device needs this driver.
 
-IDs that no rule brings a driver in for (another model's, software components, or dropped by a
-newer INF of the same name) are listed with `Included` `No` in the hardware ID report.
+All of these rows have `Included` `No`, and their IDs are listed in the hardware ID report.
 
 ## Report language
 

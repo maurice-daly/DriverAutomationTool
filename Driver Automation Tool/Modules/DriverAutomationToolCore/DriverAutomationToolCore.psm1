@@ -15766,7 +15766,8 @@ function Merge-DATDellSupportPageComponent {
     if (@($DriverPack).Count -gt 0) {
         $known = @(@($support) + @($listedOlder) | ForEach-Object { @($_.Identifier) + @($_.OlderIds) }) + @($catalog | ForEach-Object { & $dcuReleases $_ })
         foreach ($p in @($DriverPack | Where-Object { $known -notcontains "$($_.Identifier)".ToUpperInvariant() })) {
-            $notes.Add("[Warning] Driver pack: $($p.Name) $($p.Version) ($($p.Identifier)) is in the driver pack, but neither the support page nor DCU links to it")
+            # Not a warning yet: the hardware ID check after the extraction tells whether the package covers it
+            $notes.Add("Driver pack: $($p.Name) $($p.Version) ($($p.Identifier)) is in the driver pack, but neither the support page nor DCU links to it; its hardware IDs are compared with the package")
             $rows.Add([pscustomobject][ordered]@{
                 Category = $p.Category; Driver = $p.Name; Result = 'Only in driver pack - not in package'; Match_Driver = ''; Match_Newest = ''
                 DCU_Id = ''; DCU_Version = ''; DCU_ReleaseDate = ''; DCU_Type = ''
@@ -15955,9 +15956,20 @@ function Add-DATDellReportHardwareId {
     param (
         [object[]]$Rows = @(),
         [object[]]$DriverPack = @(),
-        [object[]]$Components = @()
+        [object[]]$Components = @(),
+        # This model's SystemIDs, to tell an ID of another Dell model (Test-DATDellOtherModelHardwareId)
+        [string[]]$SystemIds = @()
     )
     $notes = [System.Collections.Generic.List[string]]::new()
+    # The newest INF of each file name in the package, to tell an ID that a newer INF dropped
+    $pkgInfBest = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($c in $Components) {
+        foreach ($i in @($c.Infs)) {
+            if (-not "$($i.Inf)") { continue }
+            $r = Get-DATInfRank -Inf $i; $prev = $null
+            if (-not $pkgInfBest.TryGetValue("$($i.Inf)", [ref]$prev) -or (Compare-DATInfRank -A $r -B $prev) -gt 0) { $pkgInfBest["$($i.Inf)"] = $r }
+        }
+    }
     $inPackage = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($c in $Components) { foreach ($i in @($c.Infs)) { foreach ($h in @($i.HardwareIds)) { [void]$inPackage.Add($h) } } }
     $idsOf = { param($infs) @($infs | ForEach-Object { $_.HardwareIds } | Where-Object { $_ } | Sort-Object -Unique) }
@@ -15985,12 +15997,39 @@ function Add-DATDellReportHardwareId {
         $row | Add-Member -NotePropertyName DriverPack_HardwareIdCount -NotePropertyValue $(if ($packInfs.Count) { $packIds.Count } else { '' }) -Force
         $row | Add-Member -NotePropertyName Included_HardwareIdCount -NotePropertyValue $(if ($pkgInfs.Count) { @(& $idsOf $pkgInfs).Count } else { '' }) -Force
         if ("$($row.Result)" -like 'Only in driver pack*' -and $packIds.Count -gt 0) {
+            # The IDs the package lacks, by the reasons Add-DATDellDriverPackCoverage leaves a pack
+            # driver out for: a software component exists only when a driver creates it, an ID of
+            # another Dell model is not in this one, and a newer INF of the same name in the
+            # package dropped the ID on purpose. Only an ID with none of these needs a look.
+            $swc = [System.Collections.Generic.List[string]]::new(); $other = [System.Collections.Generic.List[string]]::new()
+            $dropped = [System.Collections.Generic.List[string]]::new(); $open = [System.Collections.Generic.List[string]]::new()
+            $droppedBy = [System.Collections.Generic.List[string]]::new()
+            foreach ($h in $missing) {
+                if ("$h" -like 'SWC\*') { $swc.Add($h); continue }
+                if (Test-DATDellOtherModelHardwareId -Id $h -SystemIds $SystemIds) { $other.Add($h); continue }
+                $by = @($packInfs | Where-Object { @($_.HardwareIds) -contains $h } | Where-Object {
+                        $b = $null; $pkgInfBest.TryGetValue("$($_.Inf)", [ref]$b) -and (Compare-DATInfRank -A $b -B (Get-DATInfRank -Inf $_)) -ge 0
+                    } | ForEach-Object { "$($_.Inf)" } | Select-Object -Unique)
+                if ($by.Count) { $dropped.Add($h); foreach ($n in $by) { if (-not $droppedBy.Contains($n)) { $droppedBy.Add($n) } } } else { $open.Add($h) }
+            }
+            $list = { param($ids) "$((@($ids | Select-Object -First 8)) -join ', ')$(if (@($ids).Count -gt 8) { ', ...' })" }
+            $rest = if ($row.Included_Id) { "; the rest are covered by $($row.Included_Id)" } else { '' }
             if ($missing.Count -eq 0) {
-                $row.Note = "All $($packIds.Count) hardware IDs are covered by the package ($($row.Included_Id)): an older release of a driver it has"
+                $row.Result = 'Covered by the package - not needed'
+                $row.Note = "All $($packIds.Count) hardware IDs are covered by the package ($($row.Included_Id)), so this driver is not needed"
                 $notes.Add("Driver pack: $($row.DriverPack_Id): all $($packIds.Count) hardware IDs are covered by the package")
+            } elseif ($open.Count -eq 0) {
+                $why = @(
+                    if ($dropped.Count) { "$($dropped.Count) that the package's newer $($droppedBy -join ', ') no longer lists, so Dell dropped them on purpose ($(& $list $dropped))" }
+                    if ($swc.Count) { "$($swc.Count) software component(s), which exist only when a driver creates them ($(& $list $swc))" }
+                    if ($other.Count) { "$($other.Count) of other Dell models ($(& $list $other))" }
+                )
+                $row.Result = 'Not needed - left out on purpose'
+                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not in the package, all on purpose: $($why -join '; ')$rest"
+                $notes.Add("Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($missing.Count) of $($packIds.Count) hardware IDs are not in the package, all on purpose (dropped by a newer INF $($dropped.Count), software components $($swc.Count), other models $($other.Count))")
             } else {
-                $row.Note = "$($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package (Included No in the hardware ID report)$(if ($row.Included_Id) { "; the rest by $($row.Included_Id)" }): check whether a device needs this driver"
-                $notes.Add("[Warning] Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($missing.Count) of $($packIds.Count) hardware IDs are not covered by the package: $((@($missing | Select-Object -First 8)) -join ', ')$(if ($missing.Count -gt 8) { ', ...' })")
+                $row.Note = "$($open.Count) of $($packIds.Count) hardware IDs are not covered by the package (Included No in the hardware ID report)$(if ($missing.Count -gt $open.Count) { ", and $($missing.Count - $open.Count) more are left out on purpose" })${rest}: check whether a device needs this driver"
+                $notes.Add("[Warning] Driver pack: $($row.DriverPack_Id) ($($row.Driver)): $($open.Count) of $($packIds.Count) hardware IDs are not covered by the package: $(& $list $open)")
             }
         }
     }
@@ -17359,7 +17398,7 @@ function Invoke-DATDellLatestDriverPackage {
     # a driver in the driver pack no INF in the package covers
     if ($merge -and $reportPath -and -not $global:DATDriverPackExplorerRun) {
         try {
-            $hw = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents
+            $hw = Add-DATDellReportHardwareId -Rows $merge.Rows -DriverPack @(if ($packContent) { $packContent.Drivers }) -Components $reportComponents -SystemIds $systemSKUs
             foreach ($note in @($hw.Notes)) { Write-DATLogEntry -Value "[Dell Support] $note" -Severity $(if ($note -like '`[Warning`]*') { 2 } else { 1 }) }
             $null = Export-DATDellDriverSourceReport -Rows $merge.Rows -Model $Model -WindowsVersion $WindowsVersion -Path $reportPath
             $idReportPath = $reportPath -replace '\.csv$', '_HardwareIds.csv'
