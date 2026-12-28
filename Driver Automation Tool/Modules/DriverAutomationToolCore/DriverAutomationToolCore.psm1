@@ -4382,6 +4382,52 @@ function Invoke-DATDriverFilePackaging {
 
 #region ConfigMgr
 
+function Get-DATCimSessionRoute {
+    <#
+    .SYNOPSIS
+        Returns the way a CIM session to a computer last succeeded in this process ('Wsman|<name>'
+        or 'Dcom|<name>'), or $null when none is known. A computer that no way reached is not
+        remembered, so the next call tries every way again.
+    .DESCRIPTION
+        Kept in AppDomain data rather than in a script variable, so the UI and the background
+        runspaces of the same DAT process share it. It is gone when DAT is closed, so a WinRM that
+        has been fixed is used again on the next start.
+    #>
+    param ([Parameter(Mandatory = $true)][string]$ComputerName)
+    $value = [System.AppDomain]::CurrentDomain.GetData("DAT.CimSessionRoute|$($ComputerName.ToLowerInvariant())")
+    if ($value) { return "$value" }
+    return $null
+}
+
+function Set-DATCimSessionRoute {
+    <# .SYNOPSIS Records (or with an empty -Route forgets) how a CIM session to a computer succeeded. #>
+    param (
+        [Parameter(Mandatory = $true)][string]$ComputerName,
+        [AllowEmptyString()][string]$Route
+    )
+    $value = if ([string]::IsNullOrEmpty($Route)) { $null } else { $Route }
+    [System.AppDomain]::CurrentDomain.SetData("DAT.CimSessionRoute|$($ComputerName.ToLowerInvariant())", $value)
+}
+
+function Test-DATTcpPortOpen {
+    <# .SYNOPSIS Returns $true when a TCP connection to the port is accepted within the timeout. #>
+    param (
+        [Parameter(Mandatory = $true)][string]$ComputerName,
+        [Parameter(Mandatory = $true)][int]$Port,
+        [int]$TimeoutMilliseconds = 2000
+    )
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $task = $client.ConnectAsync($ComputerName, $Port)
+        if (-not $task.Wait($TimeoutMilliseconds)) { return $false }
+        return [bool]$client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
+}
+
 function New-DATCimSession {
     <#
     .SYNOPSIS
@@ -4392,37 +4438,73 @@ function New-DATCimSession {
         with the short hostname for both WSMAN and DCOM to resolve Kerberos SPN
         mismatches. Returns $null and sets $global:DATUseLegacyWmi when all CIM
         session methods fail, enabling Get-WmiObject fallback in query functions.
+
+        The way that succeeded is remembered until DAT is closed (Get-DATCimSessionRoute), and
+        later sessions to the same computer go that way first. A WSMAN attempt is made only when
+        the WinRM port (5985) accepts a connection, so a closed port costs about two seconds
+        instead of the WinRM timeout. A remembered way that fails is forgotten, and the attempts
+        start over.
     #>
     param (
         [Parameter(Mandatory = $true)][string]$ComputerName
     )
-    # Attempt 1: WSMAN (default) with a short timeout so we fail fast when WinRM is unavailable
-    try {
-        return (New-CimSession -ComputerName $ComputerName -OperationTimeoutSec 15 -ErrorAction Stop)
-    } catch {
-        Write-DATLogEntry -Value "[WMI] WSMAN session failed for ${ComputerName}: $($_.Exception.Message)" -Severity 2
-    }
-    # Attempt 2: DCOM (RPC -- bypasses WinRM entirely)
-    try {
-        $dcomOpts = New-CimSessionOption -Protocol Dcom
-        return (New-CimSession -ComputerName $ComputerName -SessionOption $dcomOpts -ErrorAction Stop)
-    } catch {
-        Write-DATLogEntry -Value "[WMI] DCOM session failed for ${ComputerName}: $($_.Exception.Message)" -Severity 2
-    }
-    # Attempt 3 & 4: If FQDN, try short hostname with both WSMAN and DCOM
+    $attempts = [System.Collections.Generic.List[object]]::new()
+    $attempts.Add([pscustomobject]@{ Protocol = 'Wsman'; Name = $ComputerName })
+    $attempts.Add([pscustomobject]@{ Protocol = 'Dcom'; Name = $ComputerName })
     if ($ComputerName -match '\.') {
         $shortName = $ComputerName.Split('.')[0]
-        Write-DATLogEntry -Value "[WMI] FQDN failed -- retrying with short name: $shortName" -Severity 2
-        try {
-            return (New-CimSession -ComputerName $shortName -OperationTimeoutSec 15 -ErrorAction Stop)
-        } catch {
-            Write-DATLogEntry -Value "[WMI] Short name WSMAN failed for ${shortName}: $($_.Exception.Message)" -Severity 2
+        $attempts.Add([pscustomobject]@{ Protocol = 'Wsman'; Name = $shortName })
+        $attempts.Add([pscustomobject]@{ Protocol = 'Dcom'; Name = $shortName })
+    }
+
+    $remembered = Get-DATCimSessionRoute -ComputerName $ComputerName
+    if ($remembered) {
+        $first = $attempts | Where-Object { "$($_.Protocol)|$($_.Name)" -eq $remembered } | Select-Object -First 1
+        if ($first) {
+            try {
+                $session = if ($first.Protocol -eq 'Dcom') {
+                    New-CimSession -ComputerName $first.Name -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop
+                } else {
+                    New-CimSession -ComputerName $first.Name -OperationTimeoutSec 15 -ErrorAction Stop
+                }
+                return $session
+            } catch {
+                Write-DATLogEntry -Value "[WMI] $($first.Protocol) session to $($first.Name), which worked earlier, failed: $($_.Exception.Message) -- trying the other ways" -Severity 2
+                Set-DATCimSessionRoute -ComputerName $ComputerName -Route ''
+                [void]$attempts.Remove($first)
+            }
+        }
+    }
+
+    $winRmOpen = @{}
+    foreach ($attempt in $attempts) {
+        if ($attempt.Name -ne $ComputerName -and $attempt.Protocol -eq 'Wsman') {
+            Write-DATLogEntry -Value "[WMI] FQDN failed -- retrying with short name: $($attempt.Name)" -Severity 2
+        }
+        if ($attempt.Protocol -eq 'Wsman') {
+            if (-not $winRmOpen.ContainsKey($attempt.Name)) {
+                $winRmOpen[$attempt.Name] = Test-DATTcpPortOpen -ComputerName $attempt.Name -Port 5985
+            }
+            if (-not $winRmOpen[$attempt.Name]) {
+                Write-DATLogEntry -Value "[WMI] WinRM port 5985 on $($attempt.Name) does not answer -- skipping WSMAN" -Severity 2
+                continue
+            }
         }
         try {
-            $dcomOpts = New-CimSessionOption -Protocol Dcom
-            return (New-CimSession -ComputerName $shortName -SessionOption $dcomOpts -ErrorAction Stop)
+            $session = if ($attempt.Protocol -eq 'Dcom') {
+                New-CimSession -ComputerName $attempt.Name -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop
+            } else {
+                # Short timeout so we fail fast when WinRM is unavailable
+                New-CimSession -ComputerName $attempt.Name -OperationTimeoutSec 15 -ErrorAction Stop
+            }
+            Set-DATCimSessionRoute -ComputerName $ComputerName -Route "$($attempt.Protocol)|$($attempt.Name)"
+            if ($attempt.Protocol -ne 'Wsman' -or $attempt.Name -ne $ComputerName) {
+                Write-DATLogEntry -Value "[WMI] Connected to $($attempt.Name) over $($attempt.Protocol) -- used for $ComputerName until DAT is closed" -Severity 1
+            }
+            return $session
         } catch {
-            Write-DATLogEntry -Value "[WMI] Short name DCOM also failed for ${shortName}: $($_.Exception.Message)" -Severity 3
+            $label = if ($attempt.Name -eq $ComputerName) { "$($attempt.Protocol.ToUpperInvariant()) session failed for $($attempt.Name)" } else { "Short name $($attempt.Protocol.ToUpperInvariant()) failed for $($attempt.Name)" }
+            Write-DATLogEntry -Value "[WMI] ${label}: $($_.Exception.Message)" -Severity 2
         }
     }
     # All CIM session methods exhausted -- enable legacy WMI fallback
