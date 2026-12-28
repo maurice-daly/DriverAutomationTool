@@ -1976,8 +1976,8 @@ function Show-DATConfirmDialog {
     $dlg.WindowStyle = 'None'
     $dlg.AllowsTransparency = $true
     $dlg.Background = [System.Windows.Media.Brushes]::Transparent
-    # Some prompts are raised while the main window is still loading -- the duplicate BIOS package
-    # scan runs during the startup site connection. WPF refuses an Owner that has never been shown
+    # A prompt can be raised while the main window is still loading, as the startup site connection
+    # has done. WPF refuses an Owner that has never been shown
     # ("Cannot set Owner property to a Window that has not been shown previously"), which threw
     # before the prompt appeared, so centre on screen until the main window is visible.
     if ($Window -and $Window.IsVisible) {
@@ -6706,6 +6706,10 @@ function Show-DATPackageRetentionModal {
                             $statusIcon.Text = [string][char]0xE73E
                             $statusIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
                                 [System.Windows.Media.ColorConverter]::ConvertFromString($theme['StatusWarning']))
+                        } elseif ($r.Action -eq 'Kept') {
+                            $statusIcon.Text = [string][char]0xE946
+                            $statusIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
+                                [System.Windows.Media.ColorConverter]::ConvertFromString($theme['StatusInfo']))
                         } else {
                             $statusIcon.Text = [string][char]0xEA39
                             $statusIcon.Foreground = [System.Windows.Media.SolidColorBrush]::new(
@@ -6735,6 +6739,19 @@ function Show-DATPackageRetentionModal {
                         $row.Children.Add($platBlock) | Out-Null
 
                         $resultsPanel.Children.Add($row) | Out-Null
+
+                        # Why a package or its source folder was kept, or why a delete failed
+                        $reason = if ($r.Error) { [string]$r.Error } else { [string]$r.Detail }
+                        if ($reason) {
+                            $row.Margin = [System.Windows.Thickness]::new(0, 0, 0, 1)
+                            $reasonBlock = [System.Windows.Controls.TextBlock]::new()
+                            $reasonBlock.Text         = $reason
+                            $reasonBlock.FontSize     = 11
+                            $reasonBlock.TextWrapping = 'Wrap'
+                            $reasonBlock.Foreground   = $platBlock.Foreground
+                            $reasonBlock.Margin       = [System.Windows.Thickness]::new(20, 0, 0, 8)
+                            $resultsPanel.Children.Add($reasonBlock) | Out-Null
+                        }
                     }
                 }
 
@@ -6749,7 +6766,9 @@ function Show-DATPackageRetentionModal {
           if ($reallyDone) {
               $processedCount = @($retentionResults).Count
               if ($processedCount -gt 0) {
-                  try { Write-DATLogEntry -Value "[Retention] Cleanup complete -- $processedCount superseded package action(s) performed (removed/unassigned)." -Severity 1 } catch { }
+                  $keptCount = @($retentionResults | Where-Object { $_.Action -eq 'Kept' }).Count
+                  $failedCount = @($retentionResults | Where-Object { $_.Action -eq 'Failed' }).Count
+                  try { Write-DATLogEntry -Value "[Retention] Cleanup complete -- $($processedCount - $keptCount - $failedCount) superseded package action(s) performed (removed/unassigned), $keptCount package(s) kept because they are in use or could not be checked, $failedCount failed." -Severity 1 } catch { }
               } else {
                   try { Write-DATLogEntry -Value "[Retention] Cleanup complete -- no superseded packages found to remove." -Severity 1 } catch { }
               }
@@ -14918,13 +14937,7 @@ $btn_Build.Add_Click({
     $customToastTextsJson = if ($toastPlatform) { Get-DATCustomToastTextsJson } else { $null }
     [void]$script:BuildPS.AddArgument($customToastTextsJson)
 
-    # Console Folder ID -- read from registry if custom folder is enabled
-    $cmConsoleFolderID = [int]-1
-    if ($chk_CustomConsoleFolder.IsChecked -eq $true) {
-        $folderIdVal = (Get-ItemProperty -Path $global:RegPath -Name 'ConsoleFolderID' -ErrorAction SilentlyContinue).ConsoleFolderID
-        if ($null -ne $folderIdVal) { $cmConsoleFolderID = [int]$folderIdVal }
-    }
-    [void]$script:BuildPS.AddArgument($cmConsoleFolderID)
+    [void]$script:BuildPS.AddArgument((Get-DATSelectedConsoleFolderID))
 
     # Maintenance window schedule (Intune only) -- pass the stored JSON when the feature is enabled
     $maintenanceWindowsJson = $null
@@ -15994,40 +16007,6 @@ function Invoke-DATConfigMgrConnect {
                 }
             } catch {
                 Write-DATActivityLog "[Package Repair] Error scanning for repairs: $($_.Exception.Message)" -Level Warn
-            }
-
-            # Resolve duplicate BIOS packages -- scan first, then prompt for opt-in before removing
-            try {
-                Write-DATActivityLog "[BIOS Duplicate] Scanning for duplicate BIOS packages..." -Level Info
-                $scanResults = Remove-DATBiosDuplicatePackages -SiteServer $SiteServer -SiteCode $global:SiteCode -ScanOnly
-                $wouldRemoveCount = ($scanResults | Where-Object { $_.Status -eq 'WouldRemove' } | Measure-Object).Count
-                if ($wouldRemoveCount -gt 0) {
-                    Write-DATActivityLog "[BIOS Duplicate] Found $wouldRemoveCount duplicate BIOS package(s) -- prompting user" -Level Info
-                    $userConfirmed = Show-DATConfirmDialog `
-                        -Title 'Duplicate BIOS Packages Found' `
-                        -Message "Found $wouldRemoveCount duplicate BIOS package$(if ($wouldRemoveCount -ne 1) { 's' }) in ConfigMgr. The newest version of each model will be kept and stale duplicates removed.`n`nDo you want to clean up the duplicate packages now?" `
-                        -Type Warning `
-                        -ConfirmLabel 'Remove Duplicates' `
-                        -CancelLabel 'Skip'
-                    if ($userConfirmed) {
-                        $duplicateResults = Remove-DATBiosDuplicatePackages -SiteServer $SiteServer -SiteCode $global:SiteCode
-                        $removedCount = ($duplicateResults | Where-Object { $_.Status -eq 'Removed' } | Measure-Object).Count
-                        if ($removedCount -gt 0) {
-                            Write-DATActivityLog "[BIOS Duplicate] Removed $removedCount duplicate BIOS package(s)" -Level Info
-                            Show-DATInfoDialog -Title 'Duplicate BIOS Packages Removed' `
-                                -Message "Cleaned up $removedCount duplicate BIOS package$(if ($removedCount -ne 1) { 's' }) by keeping the newest BIOS version and removing stale duplicates.`n`nRemoved packages and their source folders have been deleted from Configuration Manager." `
-                                -Type Success -ButtonLabel 'OK'
-                        } else {
-                            Write-DATActivityLog "[BIOS Duplicate] Removal run completed with no removals (may have already been cleaned)" -Level Info
-                        }
-                    } else {
-                        Write-DATActivityLog "[BIOS Duplicate] User opted to skip duplicate removal" -Level Info
-                    }
-                } else {
-                    Write-DATActivityLog "[BIOS Duplicate] No duplicate BIOS packages found" -Level Info
-                }
-            } catch {
-                Write-DATActivityLog "[BIOS Duplicate] Error scanning for duplicates: $($_.Exception.Message)" -Level Warn
             }
 
             $panel_SiteServerInfo.Visibility = 'Visible'
@@ -18613,19 +18592,82 @@ $btn_CmDeleteSelected.Add_Click({
         return
     }
 
-    $deleteSourceFolder = ($chk_DeleteSourceFolder.IsChecked -eq $true)
-    $confirmMsg = "Delete $($selectedPkgs.Count) selected package(s) from ConfigMgr?`n`nThis action cannot be undone."
-    if ($deleteSourceFolder) {
-        $confirmMsg += "`n`nSource folders will also be permanently deleted."
-    }
+    Start-DATCmPackageDelete -Packages $selectedPkgs
+})
 
-    $confirm = Show-DATConfirmDialog -Title "Delete Packages" -Message $confirmMsg
-    if (-not $confirm) { return }
+function Get-DATCmDeleteSummary {
+    # Turns the output of Remove-DATConfigMgrPackages into the text shown when a delete ends
+    param (
+        [Parameter(Mandatory)][int]$Total,
+        [AllowEmptyCollection()][object[]]$Results = @(),
+        [AllowEmptyString()][string]$Failure = ''
+    )
+    $plural = if ($Total -ne 1) { 's' } else { '' }
+    if ($Failure) {
+        return [PSCustomObject]@{
+            Title    = 'Deletion Stopped'
+            Headline = "The delete stopped: $Failure"
+            Message  = "The delete stopped before it finished: $Failure`n`nThe log lists every package that was deleted."
+            Type     = 'Error'
+        }
+    }
+    $deleted = @($Results | Where-Object { $_.Status -eq 'Deleted' })
+    $kept = @($Results | Where-Object { $_.Status -eq 'Kept' })
+    $other = @($Results | Where-Object { $_.Status -in 'Failed', 'Skipped' })
+    $foldersDeleted = @($deleted | Where-Object { $_.Folder -eq 'Deleted' }).Count
+    $foldersLeft = @($deleted | Where-Object { $_.Folder -in 'Kept', 'Failed' })
+    $notReached = $Total - @($Results).Count
+
+    $headline = "Deleted $($deleted.Count) of $Total package$plural"
+    if ($kept.Count -gt 0) { $headline += ", kept $($kept.Count)" }
+    if ($other.Count -gt 0) { $headline += ", $($other.Count) not deleted" }
+    if ($notReached -gt 0) { $headline += ' (cancelled)' }
+
+    $message = "Deleted $($deleted.Count) of $Total package$plural from Configuration Manager."
+    if ($foldersDeleted -gt 0) { $message += "`n`n$foldersDeleted source folder$(if ($foldersDeleted -ne 1) { 's' }) deleted." }
+    if ($notReached -gt 0) { $message += "`n`nCancelled. $notReached package$(if ($notReached -ne 1) { 's were' } else { ' was' }) left alone." }
+    $noted = @($kept + $other + $foldersLeft)
+    foreach ($item in @($noted | Select-Object -First 5)) {
+        $message += "`n`n$(if ($item.Name) { "$($item.Name) $($item.Version) ($($item.PackageID))" } else { $item.PackageID }): $($item.Detail)"
+    }
+    if ($noted.Count -gt 5) { $message += "`n`nAnd $($noted.Count - 5) more, listed in the log." }
+    if (@($kept | Where-Object { $_.Detail -like 'In use*' }).Count -gt 0) {
+        $message += "`n`nTo delete a package that is in use, first remove it from the task sequence or delete the deployment."
+    }
+    return [PSCustomObject]@{
+        Title    = if ($notReached -gt 0) { 'Deletion Cancelled' } elseif ($deleted.Count -eq 0) { 'Nothing Deleted' } else { 'Deletion Complete' }
+        Headline = $headline
+        Message  = $message
+        Type     = if ($noted.Count -gt 0 -or $notReached -gt 0) { 'Warning' } else { 'Success' }
+    }
+}
+
+function Start-DATCmPackageDelete {
+    <#
+    .SYNOPSIS
+        Asks for confirmation, then deletes the given packages behind a progress window. Used by both
+        Delete Selected and Delete Package, so the same checks apply to each.
+    #>
+    param ([Parameter(Mandatory)][object[]]$Packages)
+
+    $deleteSourceFolder = ($chk_DeleteSourceFolder.IsChecked -eq $true)
+    $totalCount = $Packages.Count
+    $single = ($totalCount -eq 1)
+    $confirmMsg = if ($single) {
+        "This permanently deletes '$($Packages[0].Name)' ($($Packages[0].PackageID)) from Configuration Manager"
+    } else {
+        "This permanently deletes $totalCount packages from Configuration Manager"
+    }
+    if ($deleteSourceFolder) { $confirmMsg += ", and $(if ($single) { 'its source folder' } else { 'their source folders' })" }
+    $confirmMsg += ". It cannot be undone.`n`nA package that a task sequence or deployment uses is kept"
+    if ($deleteSourceFolder) { $confirmMsg += ', and so is a source folder that another package or an application uses' }
+    $confirmMsg += ". A script or task sequence variable that names a package ID cannot be detected. Check yours before you continue."
+
+    $deleteLabel = "Delete Package$(if (-not $single) { 's' })"
+    if (-not (Show-DATConfirmDialog -Title $deleteLabel -Message $confirmMsg -Type Warning -ConfirmLabel $deleteLabel -CancelLabel 'Cancel')) { return }
 
     $btn_CmDeleteSelected.IsEnabled = $false
-    $totalCount = $selectedPkgs.Count
-    $pkgIds = @($selectedPkgs | ForEach-Object { $_.PackageID })
-    $pkgNames = @($selectedPkgs | ForEach-Object { $_.Name })
+    $pkgIds = [string[]]@($Packages | ForEach-Object { $_.PackageID })
 
     # Build progress modal
     $theme = Get-DATTheme -ThemeName $script:CurrentTheme
@@ -18682,7 +18724,7 @@ $btn_CmDeleteSelected.Add_Click({
 
     # Progress counter
     $script:cmDeleteProgressText = [System.Windows.Controls.TextBlock]::new()
-    $script:cmDeleteProgressText.Text = "Deleting 0 of $totalCount..."
+    $script:cmDeleteProgressText.Text = "Checking task sequences and deployments..."
     $script:cmDeleteProgressText.FontSize = 13
     $script:cmDeleteProgressText.Foreground = [System.Windows.Media.SolidColorBrush]::new(
         [System.Windows.Media.ColorConverter]::ConvertFromString($theme['InputPlaceholder']))
@@ -18766,18 +18808,12 @@ $btn_CmDeleteSelected.Add_Click({
 
     # Synchronized state for background runspace communication
     $script:cmDeleteState = [hashtable]::Synchronized(@{
-        Processed            = 0
-        Deleted              = 0
-        Errors               = 0
-        SourceFoldersDeleted = 0
-        SourceFolderErrors   = 0
-        Current              = ''
-        Done                 = $false
-        CancelRequested      = $false
-        Cancelled            = $false
+        Started         = 0
+        Current         = ''
+        CancelRequested = $false
     })
 
-    # Background runspace for WMI calls (keeps UI responsive)
+    # Background runspace for the site calls (keeps UI responsive)
     $script:cmDeleteRunspace = [runspacefactory]::CreateRunspace()
     $script:cmDeleteRunspace.ApartmentState = 'STA'
     $script:cmDeleteRunspace.Open()
@@ -18785,69 +18821,17 @@ $btn_CmDeleteSelected.Add_Click({
     $script:cmDeletePS = [powershell]::Create()
     $script:cmDeletePS.Runspace = $script:cmDeleteRunspace
     [void]$script:cmDeletePS.AddScript({
-        param ($SiteServer, $SiteCode, $PkgIds, $PkgNames, $State, $DeleteSourceFolders)
-        # Create CIM session with DCOM/short-name/WMI fallback (module not available in runspace)
-        $cimSess = $null
-        $useLegacyWmi = $false
-        try { $cimSess = New-CimSession -ComputerName $SiteServer -OperationTimeoutSec 15 -ErrorAction Stop }
-        catch {
-            try { $cimSess = New-CimSession -ComputerName $SiteServer -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop }
-            catch {
-                if ($SiteServer -match '\.') {
-                    $shortName = $SiteServer.Split('.')[0]
-                    try { $cimSess = New-CimSession -ComputerName $shortName -OperationTimeoutSec 15 -ErrorAction Stop }
-                    catch {
-                        try { $cimSess = New-CimSession -ComputerName $shortName -SessionOption (New-CimSessionOption -Protocol Dcom) -ErrorAction Stop }
-                        catch { $useLegacyWmi = $true }
-                    }
-                } else { $useLegacyWmi = $true }
-            }
-        }
-        for ($i = 0; $i -lt $PkgIds.Count; $i++) {
-            if ($State.CancelRequested) {
-                $State.Cancelled = $true
-                break
-            }
-            $State.Current = $PkgNames[$i]
-            try {
-                if ($useLegacyWmi) {
-                    $pkg = Get-WmiObject -ComputerName $SiteServer -Namespace "root\SMS\Site_$SiteCode" `
-                        -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($PkgIds[$i])'" -ErrorAction Stop
-                } else {
-                    $pkg = Get-CimInstance -CimSession $cimSess -Namespace "root\SMS\Site_$SiteCode" `
-                        -ClassName SMS_Package -Filter "PackageID = '$($PkgIds[$i])'" -ErrorAction Stop
-                }
-                if ($null -ne $pkg) {
-                    $sourcePath = $pkg.PkgSourcePath
-                    if ($pkg -is [System.Management.ManagementObject]) { [void]$pkg.Delete() } else { $pkg | Remove-CimInstance -ErrorAction Stop }
-                    $State.Deleted++
-
-                    # Delete source folder if enabled
-                    if ($DeleteSourceFolders -and -not [string]::IsNullOrEmpty($sourcePath)) {
-                        if (Test-Path -LiteralPath $sourcePath) {
-                            try {
-                                Remove-Item -LiteralPath $sourcePath -Recurse -Force -ErrorAction Stop
-                                $State.SourceFoldersDeleted++
-                            } catch {
-                                $State.SourceFolderErrors++
-                            }
-                        }
-                    }
-                } else {
-                    # Package not found in the site database (already removed or query failed)
-                    $State.Errors++
-                }
-            } catch {
-                $State.Errors++
-            }
-            $State.Processed = $i + 1
-        }
-        $State.Done = $true
+        param ($CoreModulePath, $SiteServer, $SiteCode, $PkgIds, $State, $DeleteSourceFolders)
+        Import-Module $CoreModulePath -Force -ErrorAction Stop
+        Remove-DATConfigMgrPackages -SiteServer $SiteServer -SiteCode $SiteCode -PackageIds $PkgIds `
+            -DeleteSourceFolder:$DeleteSourceFolders `
+            -OnProgress { param ($Message) $State.Current = $Message; $State.Started++ } `
+            -ShouldStop { $State.CancelRequested }
     })
+    [void]$script:cmDeletePS.AddArgument((Get-Module -Name DriverAutomationToolCore).Path)
     [void]$script:cmDeletePS.AddArgument($global:SiteServer)
     [void]$script:cmDeletePS.AddArgument($global:SiteCode)
     [void]$script:cmDeletePS.AddArgument($pkgIds)
-    [void]$script:cmDeletePS.AddArgument($pkgNames)
     [void]$script:cmDeletePS.AddArgument($script:cmDeleteState)
     [void]$script:cmDeletePS.AddArgument($deleteSourceFolder)
     $script:cmDeleteAsync = $script:cmDeletePS.BeginInvoke()
@@ -18859,26 +18843,27 @@ $btn_CmDeleteSelected.Add_Click({
         $state = $script:cmDeleteState
         $total = $script:cmDeleteProgressBar.Maximum
 
-        $script:cmDeleteProgressBar.Value = $state.Processed
-        $script:cmDeleteProgressText.Text = "Deleting $($state.Processed) of $([int]$total)..."
-        if (-not [string]::IsNullOrEmpty($state.Current)) {
+        if ($state.Started -gt 0) {
+            $script:cmDeleteProgressBar.Value = $state.Started - 1
+            $script:cmDeleteProgressText.Text = "Package $($state.Started) of $([int]$total)..."
             $script:cmDeleteCurrentPkg.Text = $state.Current
         }
 
-        if ($state.Done) {
+        if ($script:cmDeleteAsync.IsCompleted) {
             $script:cmDeleteTimer.Stop()
 
-            $deleted = $state.Deleted
-            $errors = $state.Errors
-            $cancelled = $state.Cancelled
-            $cancelMsg = if ($cancelled) { " (cancelled)" } else { "" }
-            $script:cmDeleteProgressText.Text = "Deleted $deleted of $([int]$total) package$(if ([int]$total -ne 1) { 's' })$cancelMsg" +
-                $(if ($errors -gt 0) { " ($errors failed)" } else { "" })
+            # A failure of the whole run has to end here too, or the window would never close
+            $output = @(); $failure = ''
+            try { $output = @($script:cmDeletePS.EndInvoke($script:cmDeleteAsync)) } catch { $failure = $_.Exception.GetBaseException().Message }
+            try { $script:cmDeletePS.Dispose(); $script:cmDeleteRunspace.Dispose() } catch { }
+            $script:cmDeleteSummary = Get-DATCmDeleteSummary -Total ([int]$total) -Failure $failure `
+                -Results @($output | Where-Object { $_.PSObject.Properties['PackageID'] })
+
+            $script:cmDeleteProgressBar.Value = $total
+            $script:cmDeleteProgressText.Text = $script:cmDeleteSummary.Headline
             $script:cmDeleteCurrentPkg.Text = ""
             $script:cmDeleteCancelBtn.Visibility = 'Collapsed'
-
-            $logLevel = if ($errors -gt 0) { 'Warn' } elseif ($cancelled) { 'Warn' } else { 'Success' }
-            Write-DATActivityLog "ConfigMgr delete complete: $deleted deleted, $errors failed$(if ($cancelled) { ', cancelled by user' })" -Level $logLevel
+            Write-DATActivityLog "[Package Delete] $($script:cmDeleteSummary.Headline)" -Level $(if ($script:cmDeleteSummary.Type -eq 'Success') { 'Success' } else { 'Warn' })
 
             # Auto-close after brief pause, then show summary
             $script:cmDeleteCloseTimer = [System.Windows.Threading.DispatcherTimer]::new()
@@ -18887,29 +18872,11 @@ $btn_CmDeleteSelected.Add_Click({
                 $script:cmDeleteCloseTimer.Stop()
                 try { $script:cmDeleteModal.Close() } catch {}
 
-                # Clean up runspace
-                try { $script:cmDeletePS.EndInvoke($script:cmDeleteAsync) } catch {}
-                try { $script:cmDeletePS.Dispose(); $script:cmDeleteRunspace.Dispose() } catch {}
-
                 $panel_PkgDetails.Visibility = 'Collapsed'
                 $split_CmDetail.Visibility = 'Collapsed'
                 $row_CmDetail.Height = [System.Windows.GridLength]::new(0)
                 Invoke-DATPackageRefresh
-                $delTotal = [int]$script:cmDeleteProgressBar.Maximum
-                $delDeleted = $script:cmDeleteState.Deleted
-                $delErrors = $script:cmDeleteState.Errors
-                $delCancelled = $script:cmDeleteState.Cancelled
-                $delSourceFolders = $script:cmDeleteState.SourceFoldersDeleted
-                $delSourceErrors = $script:cmDeleteState.SourceFolderErrors
-                $errMsg = if ($delErrors -gt 0) { "`n`n$delErrors package(s) failed to delete." } else { '' }
-                $srcMsg = if ($delSourceFolders -gt 0) { "`n`n$delSourceFolders source folder(s) removed." } else { '' }
-                $srcErrMsg = if ($delSourceErrors -gt 0) { "`n$delSourceErrors source folder(s) failed to delete." } else { '' }
-                $cancelledMsg = if ($delCancelled) { "`n`nOperation was cancelled by user." } else { '' }
-                $dlgType = if ($delErrors -gt 0 -or $delCancelled -or $delSourceErrors -gt 0) { 'Warning' } else { 'Success' }
-                $dlgTitle = if ($delCancelled) { "Deletion Cancelled" } else { "Deletion Complete" }
-                Show-DATInfoDialog -Title $dlgTitle `
-                    -Message "Successfully deleted $delDeleted of $delTotal package(s) from ConfigMgr.$errMsg$srcMsg$srcErrMsg$cancelledMsg" `
-                    -Type $dlgType
+                Show-DATInfoDialog -Title $script:cmDeleteSummary.Title -Message $script:cmDeleteSummary.Message -Type $script:cmDeleteSummary.Type
                 $btn_CmDeleteSelected.IsEnabled = $false
             })
             $script:cmDeleteCloseTimer.Start()
@@ -18919,6 +18886,231 @@ $btn_CmDeleteSelected.Add_Click({
 
     # Show modal (blocks main window interaction)
     $script:cmDeleteModal.ShowDialog() | Out-Null
+}
+
+# Clean Up BIOS -- lists older and duplicate BIOS packages, and deletes only the ones ticked.
+# This used to be a prompt at every site connection that called older versions "duplicates" and
+# deleted them all, with their source folders, from one click.
+$btn_CmBiosCleanup          = $Window.FindName('btn_CmBiosCleanup')
+$overlay_BiosCleanup        = $Window.FindName('overlay_BiosCleanup')
+$txt_BiosCleanupStatus      = $Window.FindName('txt_BiosCleanupStatus')
+$grid_BiosCleanup           = $Window.FindName('grid_BiosCleanup')
+$txt_BiosCleanupSkipped     = $Window.FindName('txt_BiosCleanupSkipped')
+$txt_BiosCleanupFolders     = $Window.FindName('txt_BiosCleanupFolders')
+$btn_BiosCleanupSelectAll   = $Window.FindName('btn_BiosCleanupSelectAll')
+$btn_BiosCleanupSelectNone  = $Window.FindName('btn_BiosCleanupSelectNone')
+$btn_BiosCleanupDelete      = $Window.FindName('btn_BiosCleanupDelete')
+$run_BiosCleanupDelete      = $Window.FindName('run_BiosCleanupDelete')
+$btn_BiosCleanupClose       = $Window.FindName('btn_BiosCleanupClose')
+$script:BiosCleanupItems = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+$grid_BiosCleanup.ItemsSource = $script:BiosCleanupItems
+$script:BiosCleanupWork = $null
+
+function Get-DATBiosCleanupRetainCount {
+    # The Package Retention count applies here too, but only while retention is on
+    if ($null -eq $chk_PackageRetentionEnabled -or $chk_PackageRetentionEnabled.IsChecked -ne $true) { return 0 }
+    if ($null -eq $cmb_RetentionCount -or $null -eq $cmb_RetentionCount.SelectedItem) { return 0 }
+    return [int]$cmb_RetentionCount.SelectedItem.Content
+}
+
+function Set-DATBiosCleanupStatus {
+    param ([string]$Text, [string]$ResourceKey = 'InputPlaceholder')
+    $txt_BiosCleanupStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $ResourceKey)
+    $txt_BiosCleanupStatus.Text = $Text
+}
+
+function Update-DATBiosCleanupButtons {
+    $busy = ($null -ne $script:BiosCleanupWork)
+    $selected = @($script:BiosCleanupItems | Where-Object { $_.Selected -and $_.CanDelete }).Count
+    $available = @($script:BiosCleanupItems | Where-Object { $_.CanDelete }).Count
+    $run_BiosCleanupDelete.Text = if ($selected -gt 0) { "  Delete $selected Package$(if ($selected -ne 1) { 's' })" } else { '  Delete Selected' }
+    $btn_BiosCleanupDelete.IsEnabled = (-not $busy -and $selected -gt 0)
+    $btn_BiosCleanupSelectAll.IsEnabled = (-not $busy -and $available -gt 0)
+    $btn_BiosCleanupSelectNone.IsEnabled = (-not $busy -and $selected -gt 0)
+    $grid_BiosCleanup.IsEnabled = (-not $busy)
+    # A scan can be abandoned. A delete cannot be undone half way, so its window stays open.
+    $btn_BiosCleanupClose.IsEnabled = (-not $busy -or $script:BiosCleanupWork.Operation -eq 'Scan')
+}
+
+function Start-DATBiosCleanupWork {
+    param (
+        [Parameter(Mandatory)][ValidateSet('Scan', 'Delete')][string]$Operation,
+        [string[]]$PackageIds = @(),
+        [bool]$DeleteSourceFolder = $false
+    )
+    $progress = [hashtable]::Synchronized(@{ Current = '' })
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = 'STA'
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        param ($CoreModulePath, $Operation, $SiteServer, $SiteCode, $RetainCount, $PackageIds, $DeleteSourceFolder, $Progress)
+        Import-Module $CoreModulePath -Force -ErrorAction Stop
+        if ($Operation -eq 'Scan') {
+            Get-DATBiosCleanupPlan -SiteServer $SiteServer -SiteCode $SiteCode -RetainCount $RetainCount
+        } else {
+            Invoke-DATBiosCleanup -SiteServer $SiteServer -SiteCode $SiteCode -RetainCount $RetainCount -PackageIds $PackageIds `
+                -DeleteSourceFolder:$DeleteSourceFolder -OnProgress { param ($Message) $Progress.Current = $Message }
+        }
+    })
+    foreach ($argument in @((Get-Module -Name DriverAutomationToolCore).Path, $Operation, $global:SiteServer, $global:SiteCode, (Get-DATBiosCleanupRetainCount))) {
+        [void]$ps.AddArgument($argument)
+    }
+    [void]$ps.AddArgument($PackageIds)
+    [void]$ps.AddArgument($DeleteSourceFolder)
+    [void]$ps.AddArgument($progress)
+
+    $script:BiosCleanupWork = @{
+        Operation = $Operation; PowerShell = $ps; Runspace = $rs; Progress = $progress; Async = $ps.BeginInvoke()
+    }
+    Update-DATBiosCleanupButtons
+
+    $script:BiosCleanupTimer = [System.Windows.Threading.DispatcherTimer]::new()
+    $script:BiosCleanupTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $script:BiosCleanupTimer.Add_Tick({
+        $work = $script:BiosCleanupWork
+        if ($null -eq $work) { $script:BiosCleanupTimer.Stop(); return }
+        if (-not $work.Async.IsCompleted) {
+            if ($work.Progress.Current) { Set-DATBiosCleanupStatus -Text "Deleting $($work.Progress.Current)..." -ResourceKey 'StatusInfo' }
+            return
+        }
+        $script:BiosCleanupTimer.Stop()
+        $output = @(); $failure = ''
+        try { $output = @($work.PowerShell.EndInvoke($work.Async)) } catch { $failure = $_.Exception.GetBaseException().Message }
+        try { $work.PowerShell.Dispose(); $work.Runspace.Dispose() } catch { }
+        $script:BiosCleanupWork = $null
+        try {
+            if ($failure) {
+                Write-DATActivityLog "[BIOS Cleanup] $($work.Operation) failed: $failure" -Level Warn
+                Set-DATBiosCleanupStatus -Text "$(if ($work.Operation -eq 'Scan') { 'Could not read the BIOS packages' } else { 'The cleanup stopped' }): $failure" -ResourceKey 'StatusError'
+            } elseif ($work.Operation -eq 'Scan') {
+                Complete-DATBiosCleanupScan -Plan ($output | Where-Object { $_.PSObject.Properties['Candidates'] } | Select-Object -Last 1)
+            } else {
+                Complete-DATBiosCleanupDelete -Results @($output | Where-Object { $_.PSObject.Properties['PackageID'] })
+            }
+        } finally {
+            Update-DATBiosCleanupButtons
+        }
+    })
+    $script:BiosCleanupTimer.Start()
+}
+
+function Complete-DATBiosCleanupScan {
+    param ($Plan)
+    $script:BiosCleanupItems.Clear()
+    foreach ($candidate in @($Plan.Candidates)) { $script:BiosCleanupItems.Add($candidate) }
+
+    $count = $script:BiosCleanupItems.Count
+    $blocked = @($script:BiosCleanupItems | Where-Object { -not $_.CanDelete }).Count
+    $older = @($script:BiosCleanupItems | Where-Object { $_.Kind -eq 'Older version' }).Count
+    $parts = @()
+    if ($older -gt 0) { $parts += "$older older version$(if ($older -ne 1) { 's' })" }
+    if ($count -gt $older) { $parts += "$($count - $older) duplicate$(if (($count - $older) -ne 1) { 's' })" }
+
+    if ($count -eq 0) {
+        Set-DATBiosCleanupStatus -Text 'No older or duplicate BIOS packages found.' -ResourceKey 'StatusSuccess'
+    } elseif ($Plan.UsageError) {
+        Set-DATBiosCleanupStatus -Text "Found $($parts -join ' and '). None can be deleted, because the tool could not check which ones task sequences and deployments use: $($Plan.UsageError)" -ResourceKey 'StatusWarning'
+    } elseif ($blocked -gt 0) {
+        Set-DATBiosCleanupStatus -Text "Found $($parts -join ' and '). $blocked cannot be ticked, because a task sequence or deployment uses $(if ($blocked -ne 1) { 'them' } else { 'it' }). To delete $(if ($blocked -ne 1) { 'one' } else { 'it' }), point the task sequence to the package being kept first." -ResourceKey 'StatusWarning'
+    } else {
+        Set-DATBiosCleanupStatus -Text "Found $($parts -join ' and '). No task sequence step or deployment that your account can see uses them." -ResourceKey 'StatusInfo'
+    }
+
+    $skipped = @($Plan.Skipped)
+    $txt_BiosCleanupSkipped.Visibility = if ($skipped.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+    if ($skipped.Count -gt 0) {
+        $txt_BiosCleanupSkipped.Text = "Left out because the tool cannot tell which package is newer: " +
+            (@($skipped | Select-Object -First 3 | ForEach-Object { "$($_.Model) ($($_.Versions))" }) -join ', ') +
+            $(if ($skipped.Count -gt 3) { " and $($skipped.Count - 3) more model$(if ($skipped.Count -ne 4) { 's' })" }) + '.'
+        $txt_BiosCleanupSkipped.ToolTip = @($skipped | ForEach-Object { "$($_.Model): $($_.Versions) -- $($_.Reason)" }) -join "`n"
+    }
+    Write-DATActivityLog "[BIOS Cleanup] Found $count older or duplicate BIOS package(s), $blocked in use or not checked" -Level Info
+}
+
+function Complete-DATBiosCleanupDelete {
+    param ([object[]]$Results)
+    $deleted = @($Results | Where-Object { $_.Status -eq 'Deleted' })
+    $other = @($Results | Where-Object { $_.Status -ne 'Deleted' })
+    $foldersDeleted = @($deleted | Where-Object { $_.Folder -eq 'Deleted' }).Count
+    $foldersLeft = @($deleted | Where-Object { $_.Folder -in 'Kept', 'Failed' })
+
+    $message = "Deleted $($deleted.Count) of $($Results.Count) BIOS package$(if ($Results.Count -ne 1) { 's' }) from Configuration Manager."
+    if ($foldersDeleted -gt 0) { $message += "`n`n$foldersDeleted source folder$(if ($foldersDeleted -ne 1) { 's' }) deleted." }
+    foreach ($group in @($other + $foldersLeft | Where-Object { $_ } | Select-Object -First 5)) {
+        $message += "`n`n$(if ($group.Name) { "$($group.Name) $($group.Version)" } else { $group.PackageID }): $($group.Detail)"
+    }
+    $unlisted = $other.Count + $foldersLeft.Count - 5
+    if ($unlisted -gt 0) { $message += "`n`nAnd $unlisted more." }
+    $message += "`n`nThe log lists the package ID, version and source path of every package deleted."
+
+    $overlay_BiosCleanup.Visibility = 'Collapsed'
+    Write-DATActivityLog "[BIOS Cleanup] Deleted $($deleted.Count) of $($Results.Count) BIOS package(s)" -Level Info
+    Show-DATInfoDialog -Title 'BIOS Cleanup' -Message $message `
+        -Type $(if ($other.Count -gt 0 -or $foldersLeft.Count -gt 0) { 'Warning' } else { 'Success' }) -ButtonLabel 'OK'
+    Invoke-DATPackageRefresh
+}
+
+$btn_CmBiosCleanup.Add_Click({
+    if ([string]::IsNullOrEmpty($global:SiteCode) -or [string]::IsNullOrEmpty($global:SiteServer)) {
+        $txt_PkgStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusWarning')
+        $txt_PkgStatus.Text = "Not connected to ConfigMgr. Please connect first."
+        $txt_PkgStatus.Visibility = 'Visible'
+        return
+    }
+    if ($null -ne $script:BiosCleanupWork) { return }
+    $script:BiosCleanupItems.Clear()
+    $txt_BiosCleanupSkipped.Visibility = 'Collapsed'
+    $txt_BiosCleanupFolders.Text = if ($chk_DeleteSourceFolder.IsChecked -eq $true) {
+        'Source folders are deleted as well, because Source Folder Cleanup is on. A folder that another package or an application uses is kept.'
+    } else {
+        'Source folders are kept, because Source Folder Cleanup is off.'
+    }
+    Set-DATBiosCleanupStatus -Text 'Reading BIOS packages, task sequences and deployments...' -ResourceKey 'StatusInfo'
+    $overlay_BiosCleanup.Visibility = 'Visible'
+    Start-DATBiosCleanupWork -Operation Scan
+})
+
+# The tick box writes Selected through its binding before Click bubbles up to the grid
+$grid_BiosCleanup.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent,
+    [System.Windows.RoutedEventHandler]{ Update-DATBiosCleanupButtons })
+
+$btn_BiosCleanupSelectAll.Add_Click({
+    foreach ($item in $script:BiosCleanupItems) { $item.Selected = [bool]$item.CanDelete }
+    $grid_BiosCleanup.Items.Refresh()
+    Update-DATBiosCleanupButtons
+})
+$btn_BiosCleanupSelectNone.Add_Click({
+    foreach ($item in $script:BiosCleanupItems) { $item.Selected = $false }
+    $grid_BiosCleanup.Items.Refresh()
+    Update-DATBiosCleanupButtons
+})
+
+$btn_BiosCleanupDelete.Add_Click({
+    $ids = [string[]]@($script:BiosCleanupItems | Where-Object { $_.Selected -and $_.CanDelete } | ForEach-Object { $_.PackageID })
+    if ($ids.Count -eq 0 -or $null -ne $script:BiosCleanupWork) { return }
+    $withFolders = ($chk_DeleteSourceFolder.IsChecked -eq $true)
+    $plural = if ($ids.Count -ne 1) { 's' } else { '' }
+    $message = "This permanently deletes $($ids.Count) package$plural from Configuration Manager" +
+        $(if ($withFolders) { ", and $(if ($plural) { 'their source folders' } else { 'its source folder' })" } else { '' }) +
+        ". It cannot be undone.`n`nA script or task sequence variable that names a package ID cannot be detected. Check yours before you continue."
+    if (-not (Show-DATConfirmDialog -Title "Delete $($ids.Count) BIOS Package$($plural)?" -Message $message -Type Warning `
+                -ConfirmLabel "Delete Package$plural" -CancelLabel 'Cancel')) { return }
+    Set-DATBiosCleanupStatus -Text 'Checking the packages again before deleting...' -ResourceKey 'StatusInfo'
+    Start-DATBiosCleanupWork -Operation Delete -PackageIds $ids -DeleteSourceFolder $withFolders
+})
+
+$btn_BiosCleanupClose.Add_Click({
+    $work = $script:BiosCleanupWork
+    if ($null -ne $work) {
+        if ($work.Operation -ne 'Scan') { return }
+        # Stop without waiting: a slow site would otherwise freeze the window
+        $script:BiosCleanupTimer.Stop()
+        $script:BiosCleanupWork = $null
+        try { [void]$work.PowerShell.BeginStop($null, $null) } catch { }
+    }
+    $overlay_BiosCleanup.Visibility = 'Collapsed'
 })
 
 # Package Details Panel
@@ -19116,60 +19308,7 @@ $btn_CmDeletePackage.Add_Click({
     $selected = $grid_Packages.SelectedItem
     if ($null -eq $selected -or [string]::IsNullOrEmpty($selected.PackageID)) { return }
 
-    $deleteSourceFolder = ($chk_DeleteSourceFolder.IsChecked -eq $true)
-    $confirmMsg = "Are you sure you want to delete package '$($selected.Name)' ($($selected.PackageID))?`n`nThis action cannot be undone."
-    if ($deleteSourceFolder) {
-        $confirmMsg += "`n`nThe package source folder will also be permanently deleted."
-    }
-
-    $confirm = Show-DATConfirmDialog -Title "Delete Package" -Message $confirmMsg
-    if (-not $confirm) { return }
-
-    try {
-        $siteServer = $global:SiteServer
-        $siteCode = $global:SiteCode
-        $pkg = Invoke-DATRemoteQuery -CimSession $global:DATCimSession -ComputerName $siteServer `
-            -Namespace "root\SMS\Site_$siteCode" -Query "SELECT * FROM SMS_Package WHERE PackageID = '$($selected.PackageID)'"
-        if ($null -ne $pkg) {
-            $sourcePath = $pkg.PkgSourcePath
-            if ($pkg -is [System.Management.ManagementObject]) { [void]$pkg.Delete() } else { $pkg | Remove-CimInstance -ErrorAction Stop }
-            Write-DATActivityLog "Deleted package: $($selected.Name) ($($selected.PackageID))" -Level Success
-            Write-DATLogEntry -Value "Deleted ConfigMgr package: $($selected.Name) ($($selected.PackageID))" -Severity 1
-
-            # Delete source folder if enabled
-            if ($deleteSourceFolder -and -not [string]::IsNullOrEmpty($sourcePath)) {
-                if (Test-Path -LiteralPath $sourcePath) {
-                    try {
-                        Remove-Item -LiteralPath $sourcePath -Recurse -Force -ErrorAction Stop
-                        Write-DATActivityLog "Deleted source folder: $sourcePath" -Level Success
-                        Write-DATLogEntry -Value "Deleted source folder: $sourcePath" -Severity 1
-                    } catch {
-                        Write-DATActivityLog "Failed to delete source folder: $($_.Exception.Message)" -Level Error
-                        Write-DATLogEntry -Value "[Error] - Failed to delete source folder $sourcePath -- $($_.Exception.Message)" -Severity 3
-                    }
-                } else {
-                    Write-DATActivityLog "Source folder not found (already removed): $sourcePath" -Level Info
-                }
-            }
-
-            $txt_PkgStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusSuccess')
-            $txt_PkgStatus.Text = "Deleted: $($selected.Name)"
-            $txt_PkgStatus.Visibility = 'Visible'
-            $panel_PkgDetails.Visibility = 'Collapsed'
-            $split_CmDetail.Visibility = 'Collapsed'
-            $row_CmDetail.Height = [System.Windows.GridLength]::new(0)
-            Invoke-DATPackageRefresh
-            Show-DATInfoDialog -Title "Package Deleted" `
-                -Message "'$($selected.Name)' ($($selected.PackageID)) has been successfully removed from ConfigMgr." `
-                -Type Success
-        }
-    } catch {
-        Write-DATActivityLog "Failed to delete package: $($_.Exception.Message)" -Level Error
-        Write-DATLogEntry -Value "[Error] - Failed to delete package $($selected.PackageID): $($_.Exception.Message)" -Severity 3
-        $txt_PkgStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,'StatusError')
-        $txt_PkgStatus.Text = "Failed to delete: $($_.Exception.Message)"
-        $txt_PkgStatus.Visibility = 'Visible'
-    }
+    Start-DATCmPackageDelete -Packages @($selected)
 })
 
 # --- Change OS Target action ---
@@ -21299,6 +21438,15 @@ $btn_ScheduleCancel.Add_Click({
     $overlay_Schedule.Visibility = 'Collapsed'
 })
 
+function Get-DATSelectedConsoleFolderID {
+    # The console folder new packages go to in a build started from the UI: -1 is the default
+    # folders, 0 the console root. Model builds and the Custom Driver Pack both read it here.
+    if ($chk_CustomConsoleFolder.IsChecked -ne $true) { return -1 }
+    $folderID = (Get-ItemProperty -Path $global:RegPath -Name 'ConsoleFolderID' -ErrorAction SilentlyContinue).ConsoleFolderID
+    if ($null -eq $folderID) { return -1 }
+    return [int]$folderID
+}
+
 function Get-DATScheduledConfigMgrSettings {
     # The ConfigMgr block of BuildConfig.json. A scheduled build sees only what is written here and
     # each schedule save replaces the file, so a setting left out works in an interactive build and
@@ -21401,6 +21549,8 @@ $btn_ScheduleSave.Add_Click({
     $schedToastPlatform = ($schedPlatform -eq 'Intune') -or $schedCreateCMApp
     $schedDisableToast = $schedToastPlatform -and ($chk_DisableToastPrompt.IsChecked -eq $true)
     $schedDisableRestart = $schedToastPlatform -and ($chk_DisableBIOSRestart.IsChecked -eq $true)
+    $schedAlarmMode = $schedToastPlatform -and ($chk_CriticalNotification.IsChecked -eq $true)
+    $schedAlarmSound = $schedAlarmMode -and ($chk_CriticalNotificationSound.IsChecked -eq $true)
     $schedCreateWinOnly = ($schedPlatform -eq 'Intune') -and ($chk_CreateIntuneWinOnly.IsChecked -eq $true)
     $schedBrandingAllToasts = ($null -ne $chk_ToastBrandingAllNotifications) -and ($chk_ToastBrandingAllNotifications.IsChecked -eq $true)
     $schedTimeoutAction = if ($cmb_BIOSTimeoutAction.SelectedIndex -eq 1) { 'InstallNow' } else { 'RemindMeLater' }
@@ -21454,6 +21604,7 @@ $btn_ScheduleSave.Add_Click({
         Export-DATBuildConfig -ConfigPath $configPath -Platform $schedPlatform -OS $schedOS -Architecture $schedArch `
             -PackageType $schedPkgType -Models @($schedModels) -TempPath $schedTempPath -PackagePath $schedPkgPath `
             -DisableToast $schedDisableToast -DisableRestart $schedDisableRestart `
+            -AlarmMode $schedAlarmMode -AlarmSound $schedAlarmSound `
             -ToastTimeoutAction $schedTimeoutAction -MaxDeferrals $schedMaxDeferrals `
             -BIOSRestartDelayMinutes $schedBIOSRestartDelay `
             -BIOSRestartDeadlineHours $schedBIOSRestartDeadline `
@@ -21469,6 +21620,7 @@ $btn_ScheduleSave.Add_Click({
             -CustomBrandingPath ([string]$script:CustomBrandingImagePath) `
             -CustomBrandingDarkPath ([string]$script:CustomBrandingDarkImagePath) `
             -ToastThemeJson ([string](Get-DATToastThemeJson)) `
+            -CustomToastTextsJson ([string]$(if ($schedToastPlatform) { Get-DATCustomToastTextsJson })) `
             -ShowInstallProgress ($schedToastPlatform -and (Get-DATShowInstallProgress)) `
             -SilentDuringAutopilot ([bool](Get-DATSilentDuringAutopilot)) `
             -CreateConfigMgrApplication $schedCreateCMApp `
@@ -22891,7 +23043,7 @@ $btn_CustomBuild.Add_Click({
     [void]$script:CustomBuildPS.AddScript({
         param($Make, $Model, $BaseBoard, $Platform, $TempStorage, $PackageStorage, $RegPath,
               $OSLabel, $Architecture, $Version, $ScriptDir, $SiteServer, $SiteCode, $DisableToast, $TotalSteps,
-              $Method, $DriverFolderPath, $DPGroups, $DPs, $DistPriority, $DebugBuildPath, $CustomBrandingPath, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly,
+              $Method, $DriverFolderPath, $DPGroups, $DPs, $DistPriority, $ConsoleFolderID, $EnableBDR, $DebugBuildPath, $CustomBrandingPath, $MaintenanceWindowsJson, $AlarmMode, $AlarmSound, $CreateIntuneWinOnly,
               $ToastThemeJson, $ShowInstallProgress, $SilentDuringAutopilot, $AdditionalDriversPath, $CustomBrandingDarkPath)
 
         $global:ScriptDirectory = $ScriptDir
@@ -23490,7 +23642,8 @@ $btn_CustomBuild.Add_Click({
                         -OS $OSLabel -Architecture $Architecture -Baseboards $BaseBoard `
                         -PackagePath $PackageStorage -SiteServer $SiteServer `
                         -SiteCode $SiteCode -Version $Version -PackageType 'Drivers' `
-                        -DistributionPointGroups $DPGroups -DistributionPoints $DPs -Priority $DistPriority
+                        -DistributionPointGroups $DPGroups -DistributionPoints $DPs -Priority $DistPriority `
+                        -ConsoleFolderID $ConsoleFolderID -EnableBinaryDeltaReplication:$EnableBDR
                     if ($cmResult) {
                         Write-DATLogEntry -Value "- [ConfigMgr] - Package created successfully" -Severity 1
                         # Remove the staging WIM folder now that the ConfigMgr package has been created
@@ -23574,6 +23727,9 @@ $btn_CustomBuild.Add_Click({
     [void]$script:CustomBuildPS.AddArgument($customDPGroups)
     [void]$script:CustomBuildPS.AddArgument($customDPs)
     [void]$script:CustomBuildPS.AddArgument($customDistPriority)
+    # The same Package Options a model build follows (public issue #1038)
+    [void]$script:CustomBuildPS.AddArgument((Get-DATSelectedConsoleFolderID))
+    [void]$script:CustomBuildPS.AddArgument(($chk_BinaryDiffReplication.IsChecked -eq $true))
     [void]$script:CustomBuildPS.AddArgument($debugBuildPath)
     [void]$script:CustomBuildPS.AddArgument($script:CustomBrandingImagePath)
 
@@ -35485,7 +35641,7 @@ if (Test-Path $logoPath) {
 
 # Read version from module manifest
 $manifestPath = Join-Path $AppRoot "Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1"
-$script:versionString = "v10.5.9"
+$script:versionString = "v10.5.10"
 if (Test-Path $manifestPath) {
     $manifestData = Import-PowerShellDataFile $manifestPath
     $ver = [version]$manifestData.ModuleVersion
@@ -36945,12 +37101,21 @@ $script:WhatsNewFeatures = @(
     # 10.5.6: the BIOS AC Power notification waits for the charger, with a Continue button that
     # turns on once it is connected (its text is the Continue Button field in Custom Toast Text)
     [pscustomobject]@{ Id = 'acpower-continue-10.5.6';         Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_ACPowerContinue';            Zone = 'zone_ACPowerContinue';            Controls = @('txt_CustomDismissBtn') }
+    # 10.5.10: Critical Notification covers the status notifications too, not only the prompt (public
+    # issue #1029)
+    [pscustomobject]@{ Id = 'critical-status-toasts-10.5.10';  Dot = 'dot_ToastNotifications'; Parent = '';                   Pill = 'pill_CriticalNotification';       Zone = 'zone_CriticalNotification';       Controls = @('chk_CriticalNotification') }
     # 10.5.8: speech bubbles that point out features on first use ($script:FeatureTips). The bubbles
     # find the user by themselves, so the marker sits on the settings card that controls them.
     [pscustomobject]@{ Id = 'feature-tips-10.5.8';             Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_FeatureTips';                Zone = 'zone_FeatureTips';                Controls = @('chk_ShowFeatureTips', 'btn_ResetFeatureTips') }
     # 10.5.9: Model Selection lists a Surface model for every release its pack covers, not only the one
     # the pack is named after. They are grid rows, so the marker sits on the page title.
     [pscustomobject]@{ Id = 'surface-releases-10.5.9';         Dot = 'dot_ModelSelection';     Parent = '';                   Pill = 'pill_SurfaceReleases';            Zone = 'zone_SurfaceReleases';            Controls = @() }
+    # 10.5.10: older BIOS packages are reviewed in Package Management, instead of a prompt at every
+    # site connection that called them duplicates and deleted them all
+    [pscustomobject]@{ Id = 'bios-cleanup-10.5.10';            Dot = 'dot_Packages';           Parent = 'dot_ConfigMgr';      Pill = 'pill_BiosCleanup';                Zone = 'zone_BiosCleanup';                Controls = @('btn_CmBiosCleanup') }
+    # 10.5.10: retention, and both delete buttons in Package Management, keep a ConfigMgr package that
+    # a task sequence or deployment uses, and a source folder that something else uses
+    [pscustomobject]@{ Id = 'retention-keeps-in-use-10.5.10';  Dot = 'dot_CommonSettings';     Parent = '';                   Pill = 'pill_PackageRetention';           Zone = 'zone_PackageRetention';           Controls = @('chk_PackageRetentionEnabled', 'cmb_RetentionCount') }
 )
 
 # Maps a wired element's x:Name to the feature id it clears, so plain (non-closure) handlers can
@@ -37050,18 +37215,20 @@ try { Initialize-DATWhatsNew } catch { Write-DATActivityLog "What's New init fai
 # (the IncrementVersion skill covers it, and Tests\UIApplication.Tests.ps1 asserts it matches the
 # module manifest). The modal is suppressed when it does not match the running build, so a missed
 # changelog update shows nothing rather than the previous release's features.
-$script:WhatsNewReleaseVersion = '10.5.9.0'
+$script:WhatsNewReleaseVersion = '10.5.10.0'
 # Set to $true only for a release whose items have no place in the UI to highlight (fixes to
 # downloads and the like). Tests\UIApplication.Tests.ps1 then accepts a release with no
 # $script:WhatsNewFeatures entry; reset it to $false at the next bump.
 $script:WhatsNewReleaseHasNoUIFeatures = $false
 $script:WhatsNewReleaseItems = @(
-    [pscustomobject]@{ Category = 'Surface on 25H2 and 26H2'; Text = 'Microsoft names a Surface driver pack after the lowest Windows release it installs on. The 24H2 pack is also the one for 25H2 and 26H2, but the tool offered it for 24H2 only. Model Selection now lists a Surface model for every release its pack covers, and Package Details names the pack. When Microsoft has no pack for a release, the build stops and says so. This needs the DAT API catalog to say which releases a pack covers. Models without that information are listed as before.' }
-    [pscustomobject]@{ Category = 'Surface Packages After a Feature Update'; Text = 'When the catalog gives the lowest Windows build a Surface pack supports, Intune packages and ConfigMgr Applications check that build instead of one exact release, so they still apply after a feature update. Rebuild existing packages to get this.' }
-    [pscustomobject]@{ Category = 'Surface SKUs With a Colon or Plus Sign'; Text = 'Microsoft uses these characters in some Surface SKUs, and the tool rejected them. Intune and ConfigMgr Application builds for Surface Laptop 4, Pro 7+ and Studio 2+ stopped with "No usable baseboard/SKU value remained after validation". Packages for Laptop 3 with Intel processors and Laptop 5 were built, but left some devices out. To cover those devices, use Force Rebuild of Current Version on these two models.' }
-    [pscustomobject]@{ Category = 'Surface in Task Sequences'; Text = 'Surface Laptop 4, and Laptop 3 with Intel processors, got no driver package in a task sequence because of the same SKUs. Version 4.3.12 of Invoke-CMApplyDriverPackage.ps1 fixes this. Replace the copy your task sequences use. ConfigMgr packages do not need to be rebuilt.' }
-    [pscustomobject]@{ Category = 'Scheduled Surface Builds'; Text = 'Scheduled builds could not find the driver pack for many Surface models with Intel or AMD processors, Surface Laptop 4 among them. They now use the same catalog as Model Selection.' }
-    [pscustomobject]@{ Category = 'Surface Packs for the Selected Release'; Text = 'With Use DAT API as catalog source turned off, Model Selection gave a Surface model its newest driver pack whichever Windows release you selected, so a 23H2 build could get the 24H2 pack. It now gives the pack made for that release, and the newest one only when there is none.' }
+    [pscustomobject]@{ Category = 'BIOS Package Cleanup'; Text = 'The tool no longer offers to delete "duplicate" BIOS packages when it connects to a site. Those were often your existing, older BIOS packages, still used by task sequences. Clean Up BIOS in Package Management now lists each package with its version, ID and source path, shows which one is kept, and deletes only what you tick.' }
+    [pscustomobject]@{ Category = 'Packages in Use Are Kept'; Text = 'Clean Up BIOS, Package Retention, Delete Selected and Delete Package now check task sequences and deployments first. A package that is in use is not deleted, and the tool tells you what uses it. A source folder is also kept when another package or application needs it.' }
+    [pscustomobject]@{ Category = 'Interrupted Downloads'; Text = 'When curl loses the connection part of the way through a download, it now carries on from where it stopped instead of starting the whole file again. This includes Latest Drivers for Dell and Lenovo. The HttpClient download engine still starts again.' }
+    [pscustomobject]@{ Category = 'Custom Driver Packs'; Text = 'Custom packs for Configuration Manager now go to the console folder chosen in Package Options, and use Binary Differential Replication when it is on. Packages you have already created stay where they are.' }
+    [pscustomobject]@{ Category = 'Critical Notification'; Text = 'The success, restart, issues and connect-power notifications now also show when Focus Assist or Do Not Disturb is on. Before, only some notifications did. Rebuild existing packages to get this.' }
+    [pscustomobject]@{ Category = 'Scheduled Builds'; Text = 'Scheduled and headless builds now use your Critical Notification setting and your custom notification texts. Open each schedule and save it again to pick these up.' }
+    [pscustomobject]@{ Category = 'Accented Letters in Scheduled Builds'; Text = 'Accented letters in the Teams custom header text could come out garbled when the schedule was saved with the tool running on PowerShell 7. This is fixed.' }
+    [pscustomobject]@{ Category = 'Leftover Folder'; Text = 'The tool no longer leaves an empty DriverAutomationTool folder in ProgramData, next to its own Driver Automation Tool folder.' }
 )
 
 function Get-DATWhatsNewModalShownVersion {

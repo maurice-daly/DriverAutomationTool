@@ -3,6 +3,18 @@ Driver Automation Tool - Release Notes
 IMPORTANT
 ** DAT Downloads have been moved to GitHub - https://github.com/maurice-daly/DriverAutomationTool **
 
+Version 10.5.10
+What's New & Fixed
+
+- BIOS Package Cleanup — the tool no longer offers to delete "duplicate" BIOS packages when it connects to a site; those were often your existing, older BIOS packages, still used by task sequences. Clean Up BIOS in Package Management now lists each package with its version, ID and source path, shows which one is kept, and deletes only what you tick.
+- Packages in Use Are Kept — Clean Up BIOS, Package Retention, Delete Selected and Delete Package now check task sequences and deployments first; a package that is in use is not deleted, and the tool tells you what uses it. A source folder is also kept when another package or application needs it.
+- Interrupted Downloads — when curl loses the connection part of the way through a download, it now carries on from where it stopped instead of starting the whole file again. This includes Latest Drivers for Dell and Lenovo. The HttpClient download engine still starts again. (#1030)
+- Custom Driver Packs — custom packs for Configuration Manager now go to the console folder chosen in Package Options, and use Binary Differential Replication when it is on. Packages you have already created stay where they are. (#1038)
+- Critical Notification — the success, restart, issues and connect-power notifications now also show when Focus Assist or Do Not Disturb is on; before, only some notifications did. Rebuild existing packages to get this. (#1029)
+- Scheduled Builds — scheduled and headless builds now use your Critical Notification setting and your custom notification texts. Open each schedule and save it again to pick these up.
+- Accented Letters in Scheduled Builds — accented letters in the Teams custom header text could come out garbled when the schedule was saved with the tool running on PowerShell 7. This is fixed.
+- Leftover Folder — the tool no longer leaves an empty DriverAutomationTool folder in ProgramData, next to its own Driver Automation Tool folder. (#1036)
+
 Version 10.5.9
 What's New & Fixed
 

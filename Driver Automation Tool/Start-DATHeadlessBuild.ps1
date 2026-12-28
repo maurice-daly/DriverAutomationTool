@@ -226,6 +226,7 @@ if ($config.ShowBrandingBannerAllToasts) { $processingParams['ShowBrandingBanner
 if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingPath)) { $processingParams['CustomBrandingPath'] = $config.CustomBrandingPath }
 if (-not [string]::IsNullOrWhiteSpace($config.CustomBrandingDarkPath)) { $processingParams['CustomBrandingDarkPath'] = $config.CustomBrandingDarkPath }
 if (-not [string]::IsNullOrWhiteSpace($config.ToastThemeJson)) { $processingParams['ToastThemeJson'] = $config.ToastThemeJson }
+if ($null -ne $config.CustomToastTexts) { $processingParams['CustomToastTextsJson'] = $config.CustomToastTexts | ConvertTo-Json -Compress -Depth 3 }
 if ($config.ShowInstallProgress) { $processingParams['ShowInstallProgress'] = $true }
 # On by default (Import-DATBuildConfig fills it in for configs written before the option existed)
 if ($null -ne $config.SilentDuringAutopilot) { $processingParams['SilentDuringAutopilot'] = [bool]$config.SilentDuringAutopilot }
@@ -514,7 +515,7 @@ try {
                             try {
                                 $retResults = Invoke-DATPackageRetention @retParams
                                 foreach ($rr in $retResults) {
-                                    Write-Host "[Headless]   [$($rr.Platform)] $($rr.Action): $($rr.Name) v$($rr.Version)$(if ($rr.Error) { " -- $($rr.Error)" })"
+                                    Write-Host "[Headless]   [$($rr.Platform)] $($rr.Action): $($rr.Name) v$($rr.Version)$(if ($rr.Error) { " -- $($rr.Error)" } elseif ($rr.Detail) { " -- $($rr.Detail)" })"
                                 }
                             } catch {
                                 Write-DATLogEntry -Value "[Headless] Package retention error for $($m.OEM) $($m.Model) [$pt/$baseOS]: $($_.Exception.Message)" -Severity 3

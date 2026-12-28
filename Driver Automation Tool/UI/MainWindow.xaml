@@ -1238,7 +1238,7 @@
                                    Foreground="{DynamicResource AccentColor}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <TextBlock Text="Driver Automation Tool" FontSize="13" FontWeight="SemiBold"
                                    Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.9" FontSize="11"
+                        <TextBlock x:Name="txt_Version" Text=" Version 10.5.10" FontSize="11"
                                    Foreground="{DynamicResource InputPlaceholder}" VerticalAlignment="Center" Margin="4,0"/>
                     </StackPanel>
 
@@ -3367,6 +3367,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="txt_CmPkgSearch" Grid.Column="0"
                                          Style="{StaticResource RoundedTextBox}"
@@ -3380,7 +3381,19 @@
                                         Style="{StaticResource SecondaryButton}" Height="34" Margin="0,0,4,0">
                                     <TextBlock><Run Text="&#xE739;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Select None"/></TextBlock>
                                 </Button>
-                                <Button x:Name="btn_CmDeleteSelected" Grid.Column="3"
+                                <Border x:Name="zone_BiosCleanup" Grid.Column="3" Background="Transparent" Margin="0,0,4,0">
+                                    <Button x:Name="btn_CmBiosCleanup"
+                                            Style="{StaticResource SecondaryButton}" Height="34"
+                                            ToolTip="Review BIOS packages that a newer version has replaced, and choose which to delete">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock VerticalAlignment="Center"><Run Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Clean Up BIOS"/></TextBlock>
+                                            <Border x:Name="pill_BiosCleanup" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="6,0,6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="New" FontSize="9" FontWeight="SemiBold" Foreground="White"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </Button>
+                                </Border>
+                                <Button x:Name="btn_CmDeleteSelected" Grid.Column="4"
                                         Style="{StaticResource DangerButton}" Height="34"
                                         IsEnabled="False">
                                     <TextBlock><Run Text="&#xE74D;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Delete Selected"/></TextBlock>
@@ -4050,7 +4063,7 @@
                                     </TextBlock>
                                     <TextBlock TextWrapping="Wrap" FontSize="12"
                                                Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,16" LineHeight="20">
-                                        When enabled, deleting a package from ConfigMgr will also permanently remove the package source folder from disk. This applies to both individual and bulk package deletions.
+                                        When enabled, deleting a package from ConfigMgr will also permanently remove the package source folder from disk. This applies to both individual and bulk package deletions, Clean Up BIOS and Package Retention. A folder that another package or an application uses is kept.
                                     </TextBlock>
 
                                     <Grid Margin="0,0,0,0">
@@ -6388,11 +6401,16 @@
                                             <TextBlock Text="While Windows Autopilot is still setting up the device (the Enrollment Status Page), nobody can answer a prompt. The package then installs straight away, without the prompt, deferrals or notifications, and a BIOS update waits for the next restart instead of scheduling its own. Once setup has finished the same package prompts as normal."
                                                        FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,12" LineHeight="16"/>
 
-                                            <CheckBox x:Name="chk_CriticalNotification" Content="Critical Notification (bypass Focus Assist)"
-                                                      Style="{StaticResource ToggleSwitch}"
-                                                      Foreground="{DynamicResource WindowForeground}"
-                                                      FontSize="13" Margin="0,0,0,4"/>
-                                            <TextBlock Text="Displays the update prompt even when Focus Assist / Do Not Disturb is active. Use for forced-reboot or security-critical updates."
+                                            <StackPanel x:Name="zone_CriticalNotification" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <CheckBox x:Name="chk_CriticalNotification" Content="Critical Notification (bypass Focus Assist)"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          Foreground="{DynamicResource WindowForeground}"
+                                                          FontSize="13"/>
+                                                <Border x:Name="pill_CriticalNotification" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Displays the update prompt, and every notification that follows it, even when Focus Assist / Do Not Disturb is active. That includes the success, restart, issues and connect-power notifications. Use for forced-reboot or security-critical updates. Rebuild existing packages to apply a change."
                                                        FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,0,0,8" LineHeight="16"/>
 
                                             <!-- Audible alarm sound (indented); only shown when Critical Notification is enabled -->
@@ -7846,10 +7864,15 @@
                                     <!-- Package Retention -->
                                     <Border Tag="Storage" Style="{StaticResource CardPanel}" Margin="0,0,0,12">
                                         <StackPanel>
-                                            <TextBlock FontSize="14" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,4">
-                                                <Run Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Package Retention"/>
-                                            </TextBlock>
+                                            <StackPanel x:Name="zone_PackageRetention" Orientation="Horizontal" Background="Transparent" Margin="0,0,0,4">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource WindowForeground}">
+                                                    <Run Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="14"/><Run Text="  Package Retention"/>
+                                                </TextBlock>
+                                                <Border x:Name="pill_PackageRetention" Visibility="Collapsed" Background="{DynamicResource AccentColor}" CornerRadius="8" Padding="7,1,7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="New" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="Automatically remove superseded driver and BIOS packages when a newer version is created for the same make, model and OS. Applies to both Configuration Manager and Intune."
                                                        FontSize="12" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,16"/>
@@ -7857,7 +7880,7 @@
                                             <!-- Auto-cleanup toggle -->
                                             <TextBlock Text="Automatically clean up superseded packages" FontSize="13" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,6"/>
-                                            <TextBlock Text="When enabled, older packages for the same make/model/OS are deleted automatically after a successful build."
+                                            <TextBlock Text="When enabled, older packages for the same make/model/OS are deleted automatically after a successful build. A Configuration Manager package that a task sequence or deployment uses is kept."
                                                        FontSize="12" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12"/>
                                             <Grid Margin="0,0,0,0">
@@ -9973,7 +9996,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Driver Automation Tool" FontSize="22" FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentColor}" Margin="0,0,0,4"/>
-                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.9" FontSize="14"
+                                        <TextBlock x:Name="txt_AboutVersion" Text="Version 10.5.10" FontSize="14"
                                                    Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,16"/>
 
                                         <TextBlock TextWrapping="Wrap" FontSize="13"
@@ -10386,6 +10409,102 @@ BY USING THIS TOOL, YOU ACKNOWLEDGE AND AGREE THAT:
                                 HorizontalAlignment="Right" Height="36" Padding="16,4">
                             <TextBlock><Run Text="&#xE73E;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Got it"/></TextBlock>
                         </Button>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Clean Up BIOS Modal Overlay -->
+            <Grid x:Name="overlay_BiosCleanup" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed">
+                <Border Background="#80000000"/>
+                <Border Background="{DynamicResource WindowBackground}"
+                        BorderBrush="{DynamicResource WindowBorder}" BorderThickness="1"
+                        CornerRadius="{StaticResource CardRadius}"
+                        VerticalAlignment="Center"
+                        MaxWidth="1180" MaxHeight="720" Margin="40" Padding="28">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*" MinHeight="160"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="Clean Up BIOS Packages" FontSize="18" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource WindowForeground}" Margin="0,0,0,8"/>
+                        <TextBlock Grid.Row="1" TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12"
+                                   Text="A newer package, or another package with the same version, has replaced each package in this list. Building a newer BIOS always keeps the previous package, so an older version may be one you still want. Nothing is deleted until you tick it and confirm."/>
+                        <TextBlock x:Name="txt_BiosCleanupStatus" Grid.Row="2" TextWrapping="Wrap" FontSize="13"
+                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,0,0,12"/>
+                        <DataGrid x:Name="grid_BiosCleanup" Grid.Row="3" Style="{StaticResource ModernDataGrid}">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="&#x2611;" Width="40">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      IsEnabled="{Binding CanDelete}"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Model" Width="1.4*" Binding="{Binding Model}" IsReadOnly="True">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="ToolTip" Value="{Binding Name}"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Version" Width="100" Binding="{Binding Version}" IsReadOnly="True"/>
+                                <DataGridTextColumn Header="Package ID" Width="95" Binding="{Binding PackageID}" IsReadOnly="True"/>
+                                <DataGridTextColumn Header="Type" Width="100" Binding="{Binding Kind}" IsReadOnly="True"/>
+                                <DataGridTextColumn Header="Package Kept" Width="150" Binding="{Binding KeepLabel}" IsReadOnly="True"/>
+                                <DataGridTextColumn Header="Used By" Width="1.2*" Binding="{Binding UsedBy}" IsReadOnly="True">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="ToolTip" Value="{Binding UsedBy}"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Source Path" Width="1.5*" Binding="{Binding SourcePath}" IsReadOnly="True">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="ToolTip" Value="{Binding SourcePath}"/>
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBlock x:Name="txt_BiosCleanupSkipped" Grid.Row="4" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{DynamicResource InputPlaceholder}" Margin="0,12,0,0" Visibility="Collapsed"/>
+                        <TextBlock x:Name="txt_BiosCleanupFolders" Grid.Row="5" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{DynamicResource WindowForeground}" Margin="0,12,0,0"/>
+                        <Grid Grid.Row="6" Margin="0,16,0,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                                <Button x:Name="btn_BiosCleanupSelectAll" Style="{StaticResource SecondaryButton}"
+                                        Height="34" Margin="0,0,8,0" IsEnabled="False"
+                                        ToolTip="Ticks every package that no task sequence or deployment uses">
+                                    <TextBlock><Run Text="&#xE73A;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Select All Not in Use"/></TextBlock>
+                                </Button>
+                                <Button x:Name="btn_BiosCleanupSelectNone" Style="{StaticResource SecondaryButton}"
+                                        Height="34" IsEnabled="False">
+                                    <TextBlock><Run Text="&#xE739;" FontFamily="Segoe MDL2 Assets"/><Run Text="  Select None"/></TextBlock>
+                                </Button>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="btn_BiosCleanupDelete" Style="{StaticResource DangerButton}"
+                                        Height="34" Margin="0,0,8,0" IsEnabled="False">
+                                    <TextBlock><Run Text="&#xE74D;" FontFamily="Segoe MDL2 Assets"/><Run x:Name="run_BiosCleanupDelete" Text="  Delete Selected"/></TextBlock>
+                                </Button>
+                                <Button x:Name="btn_BiosCleanupClose" Style="{StaticResource SecondaryButton}" Height="34">
+                                    <TextBlock Text="Close"/>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
                     </Grid>
                 </Border>
             </Grid>
