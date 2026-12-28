@@ -212,6 +212,8 @@ $processingParams = @{
     PackagePath     = $packagePath
     StoragePath     = $storagePath
 }
+# "Clean temporary storage on exit" also clears each model's working folders when the model is done
+$processingParams['CleanTempAfterEachModel'] = [bool]$config.CleanTempOnExit
 if ($config.DisableToast) { $processingParams['DisableToast'] = $true }
 if ($config.DisableRestart) { $processingParams['DisableRestart'] = $true }
 if ($config.AlarmMode) {

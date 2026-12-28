@@ -7970,7 +7970,7 @@
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
                                                     <TextBlock Text="Clean temporary storage on exit" FontSize="13"
                                                                Foreground="{DynamicResource WindowForeground}"/>
-                                                    <TextBlock Text="Automatically removes downloaded and extracted files when the application closes."
+                                                    <TextBlock Text="Automatically removes downloaded and extracted files when the application closes. During a build, each model's files are removed as soon as the model is done, so a build of many models does not fill the drive."
                                                                FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                                 </StackPanel>
                                             </Grid>

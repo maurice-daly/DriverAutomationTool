@@ -8435,6 +8435,85 @@ function Test-DATDownloadOnlyResult {
     return ($null -ne $files)
 }
 
+function Test-DATCleanTempEachModel {
+    <#
+    .SYNOPSIS
+        Whether Start-DATModelProcessing removes each model's working folders when the model is done.
+    .DESCRIPTION
+        Setting is the value a caller passes (a scheduled build passes its CleanTempOnExit). Left
+        out, the "Clean temporary storage on exit" value in the registry decides, and a registry
+        without it counts as on, as the UI's default is. Never in Download Only, where the
+        downloads in temporary storage are the result of the build.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][string]$RegPath,
+        [Parameter(Mandatory)][string]$RunningMode,
+        [object]$Setting = $null
+    )
+    if ($RunningMode -eq 'Download Only') { return $false }
+    if ($null -ne $Setting) { return [bool]$Setting }
+    $value = (Get-ItemProperty -Path $RegPath -Name 'CleanTempOnExit' -ErrorAction SilentlyContinue).CleanTempOnExit
+    return ($null -eq $value -or [int]$value -ne 0)
+}
+
+function Clear-DATModelTempStorage {
+    <#
+    .SYNOPSIS
+        Removes one model's working folders from temporary storage once the model is done, and
+        returns the number of bytes freed.
+    .DESCRIPTION
+        Start-DATModelProcessing calls this after each model when "Clean temporary storage on exit"
+        is on, so a build of many models does not fill the drive before DAT is closed. Only the
+        model's own folders under TempDirectory are removed: its download, Build, Packaged, BIOSBuild
+        and BIOSExtract folders and its Dell or Lenovo Latest Drivers folder. Catalogs, other
+        models' folders and the Configuration Manager (Offline) export are left alone, and a path
+        that would resolve outside TempDirectory is skipped. A folder still in use is logged and
+        left for the cleanup when DAT closes.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)][AllowEmptyString()][string]$TempDirectory,
+        [Parameter(Mandatory)][string]$OEM,
+        [Parameter(Mandatory)][string]$Model
+    )
+    if ([string]::IsNullOrWhiteSpace($TempDirectory) -or -not (Test-Path -LiteralPath $TempDirectory -PathType Container)) { return [long]0 }
+    $oemPath = ConvertTo-DATSafePathSegment -Segment "$OEM"
+    $modelPath = ConvertTo-DATSafePathSegment -Segment "$Model"
+    if ([string]::IsNullOrWhiteSpace($oemPath) -or [string]::IsNullOrWhiteSpace($modelPath)) { return [long]0 }
+
+    $root = [System.IO.Path]::GetFullPath($TempDirectory).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $folders = @(
+        @($oemPath, $modelPath),
+        @('Build', $oemPath, $modelPath),
+        @('Packaged', $oemPath, $modelPath),
+        @('BIOSBuild', $oemPath, $modelPath),
+        @('BIOSExtract', $oemPath, $modelPath)
+    )
+    if ($OEM -like 'Dell*') { $folders += , @('DellLatest', $modelPath) }
+    if ($OEM -like 'Lenovo*') { $folders += , @('LenovoLatest', $modelPath) }
+
+    $freed = [long]0
+    foreach ($segments in $folders) {
+        $path = $root
+        foreach ($segment in $segments) { $path = Join-Path $path $segment }
+        $path = [System.IO.Path]::GetFullPath($path)
+        if (-not $path.StartsWith($root + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        $size = [long](Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $path) {
+            $left = [long](Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            $freed += [math]::Max([long]0, $size - $left)
+            Write-DATLogEntry -Value "[Cleanup] Could not remove all of $path ($([math]::Round($left / 1GB, 2)) GB left); it is removed when DAT closes" -Severity 2
+        } else {
+            $freed += $size
+            Write-DATLogEntry -Value "[Cleanup] Removed $path ($([math]::Round($size / 1GB, 2)) GB)" -Severity 1
+        }
+    }
+    return $freed
+}
+
 function Start-DATModelProcessing {
     [CmdletBinding()]
     param (
@@ -8444,6 +8523,9 @@ function Start-DATModelProcessing {
         [Parameter(Mandatory)]$SelectedModels,
         [string]$StoragePath,
         [string]$PackagePath,
+        # Remove each model's working folders from temporary storage when the model is done. Left
+        # out, the "Clean temporary storage on exit" setting in the registry decides (on by default).
+        [object]$CleanTempAfterEachModel = $null,
         [string]$IntuneAuthToken,
         [string]$IntuneRefreshToken,
         [string]$IntuneAuthClientId,
@@ -8841,6 +8923,11 @@ function Start-DATModelProcessing {
     } catch {
         Write-DATLogEntry -Value "[Warning] - Security scanning could not be prepared: $($_.Exception.Message)" -Severity 2
     }
+
+    # "Clean temporary storage on exit" also clears each model's working folders as soon as the
+    # model is done, so a build of many models does not fill the drive before DAT is closed. Not in
+    # Download Only, where the downloads in temporary storage are the result of the build.
+    $cleanTempEachModel = Test-DATCleanTempEachModel -RegPath $RegPath -RunningMode $RunningMode -Setting $CleanTempAfterEachModel
 
     foreach ($model in $modelList) {
         $currentIndex++
@@ -10395,6 +10482,17 @@ function Start-DATModelProcessing {
                 $liveFailJson = ConvertTo-Json -InputObject @($buildFailures) -Depth 4 -Compress
                 Set-DATRegistryValue -Name 'BuildFailures' -Value $liveFailJson -Type String
             } catch { }
+        }
+
+        if ($cleanTempEachModel) {
+            try {
+                $freedBytes = Clear-DATModelTempStorage -TempDirectory $global:TempDirectory -OEM $oem -Model $modelName
+                if ($freedBytes -gt 0) {
+                    Write-DATLogEntry -Value "[Cleanup] $oem ${modelName}: $([math]::Round($freedBytes / 1GB, 2)) GB freed in temporary storage (Clean temporary storage on exit)" -Severity 1
+                }
+            } catch {
+                Write-DATLogEntry -Value "[Warning] - [Cleanup] Could not clean the temporary storage of $oem ${modelName}: $($_.Exception.Message)" -Severity 2
+            }
         }
 
         # Check for user abort between models -- do not continue processing or overwrite Aborted state
