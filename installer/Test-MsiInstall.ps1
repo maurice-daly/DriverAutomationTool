@@ -239,7 +239,8 @@ try {
         'Start-DriverAutomationTool.ps1',
         'DAT-MSI.txt',
         'Modules\DriverAutomationToolCore\DriverAutomationToolCore.psd1',
-        'UI\MainApplication.ps1'
+        'UI\MainApplication.ps1',
+        'Start-DATShortcut.ps1'
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $installDirectory $relative) -PathType Leaf)) {
             throw "Installed file is missing: $relative"

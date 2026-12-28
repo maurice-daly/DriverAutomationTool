@@ -30,6 +30,7 @@ if (@($actions.PSObject.Properties.Name).Count -ne 1 -or
 }
 foreach ($entry in @(
     @{ Source = 'installer\DAT-MSI.txt'; Target = '$.installDir\DAT-MSI.txt' }
+    @{ Source = 'installer\Start-DATShortcut.ps1'; Target = '$.installDir\Start-DATShortcut.ps1' }
 )) {
     if (@($package.fileSystemEntries | Where-Object { $_.sourcePath -eq $entry.Source -and $_.targetPath -eq $entry.Target }).Count -ne 1 -or
         -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) $entry.Source) -PathType Leaf)) {
@@ -41,10 +42,29 @@ if (@($package.shortcuts | Where-Object { $_.location -eq '%PUBLIC%\Desktop' }).
     throw 'FAILED: expected desktop and Start menu shortcuts'
 }
 foreach ($shortcut in $package.shortcuts) {
-    Assert-Contains $shortcut.arguments 'Join-Path $dir' 'launcher path is resolved before elevation'
-    Assert-Contains $shortcut.arguments '-NoShortcut' 'MSI launcher does not rewrite managed shortcuts'
+    Assert-Contains $shortcut.arguments '-File ".\Start-DATShortcut.ps1"' 'shortcut launches the MSI elevation helper'
+    if ($shortcut.arguments.Length -gt 255) { throw 'FAILED: shortcut arguments exceed the MSI schema limit' }
     if ($shortcut.arguments -match '\[[^]]+\]') { throw 'FAILED: shortcut arguments contain an unescaped MSI property reference' }
 }
+
+$shortcutStart = @{}
+function Start-Process {
+    param ($FilePath, $Verb, $WorkingDirectory, $ArgumentList)
+    $shortcutStart.FilePath = $FilePath
+    $shortcutStart.Verb = $Verb
+    $shortcutStart.WorkingDirectory = $WorkingDirectory
+    $shortcutStart.ArgumentList = $ArgumentList
+}
+$helper = Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\Start-DATShortcut.ps1'
+& $helper
+$helperDirectory = Split-Path -Parent $helper
+if ($shortcutStart.FilePath -ne (Join-Path $PSHOME 'powershell.exe') -or
+    $shortcutStart.Verb -ne 'RunAs' -or
+    $shortcutStart.WorkingDirectory -ne $helperDirectory -or
+    $shortcutStart.ArgumentList -ne ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -NoShortcut' -f (Join-Path $helperDirectory 'Start-DriverAutomationTool.ps1'))) {
+    throw 'FAILED: shortcut elevation helper has unexpected launch parameters'
+}
+Remove-Item Function:\Start-Process
 
 $trigger = [regex]::Match($workflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^permissions:)')
 if (-not $trigger.Success) {
