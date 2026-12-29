@@ -1,7 +1,8 @@
 <#
-    Tests for the cleanup of each model's working folders during a build, when "Clean temporary
-    storage on exit" is on: Test-DATCleanTempEachModel decides, Clear-DATModelTempStorage removes
-    only the model's own folders under temporary storage.
+    Tests for "Temporary storage cleanup" (Keep, Clean on exit, Clean after each model): the choice
+    is read as before from CleanTempOnExit when it was never made (Get-DATTempCleanupMode), only
+    "Clean after each model" clears each model's working folders during a build
+    (Test-DATCleanTempEachModel), and Clear-DATModelTempStorage removes only the model's own folders.
     Plain PowerShell, no Pester needed. Runs in Windows PowerShell 5.1 and PowerShell 7:
         powershell -NoProfile -File .\Tests\CleanTempPerModel.Tests.ps1
     Works in a folder of its own under the system temp folder and touches nothing else.
@@ -10,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $psm1 = Join-Path $PSScriptRoot '..\Driver Automation Tool\Modules\DriverAutomationToolCore\DriverAutomationToolCore.psm1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psm1), [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in @('Clear-DATModelTempStorage', 'Test-DATCleanTempEachModel', 'ConvertTo-DATSafePathSegment')) {
+    if ($f.Name -in @('Clear-DATModelTempStorage', 'Test-DATCleanTempEachModel', 'Get-DATTempCleanupMode', 'ConvertTo-DATSafePathSegment')) {
         . ([scriptblock]::Create($f.Extent.Text))
     }
 }
@@ -36,12 +37,52 @@ function Test-Here([string[]]$Segments) {
     Test-Path -LiteralPath $path
 }
 
+# The registry: a stand-in, so the test runs anywhere
+$script:RegValues = $null
+function Get-ItemProperty { param($Path, $Name, $ErrorAction) if ($null -eq $script:RegValues) { return $null } [pscustomobject]$script:RegValues }
+$reg = 'HKLM:\SOFTWARE\DriverAutomationTool'
+
+Write-Host 'The choice, and the old setting when the choice was never made'
+$script:RegValues = $null
+Assert-That ((Get-DATTempCleanupMode -RegPath $reg) -eq 'OnExit') 'nothing set: Clean on exit, the default as before'
+$script:RegValues = @{ CleanTempOnExit = 0 }
+Assert-That ((Get-DATTempCleanupMode -RegPath $reg) -eq 'Keep') 'the old toggle off: Keep temporary files'
+$script:RegValues = @{ CleanTempOnExit = 1 }
+Assert-That ((Get-DATTempCleanupMode -RegPath $reg) -eq 'OnExit') 'the old toggle on: Clean on exit'
+$script:RegValues = @{ CleanTempOnExit = 1; TempCleanupMode = 'AfterEachModel' }
+Assert-That ((Get-DATTempCleanupMode -RegPath $reg) -eq 'AfterEachModel') 'the choice wins over the old toggle'
+$script:RegValues = @{ CleanTempOnExit = 0; TempCleanupMode = 'Sometimes' }
+Assert-That ((Get-DATTempCleanupMode -RegPath $reg) -eq 'Keep') 'an unknown choice falls back to the old toggle'
+
 Write-Host 'Which builds clean after each model'
-$reg = 'TestRegistry:\DoesNotExist'
-Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Configuration Manager' -Setting $true) -eq $true) 'on when the caller passes on'
-Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Configuration Manager' -Setting $false) -eq $false) 'off when the caller passes off'
-Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Intune') -eq $true) 'on by default when the setting is missing'
-Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Download Only' -Setting $true) -eq $false) 'never in Download Only'
+$script:RegValues = $null
+Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Configuration Manager') -eq $false) 'not by default: Clean on exit cleans only at the end, as before'
+Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Configuration Manager' -Mode 'AfterEachModel') -eq $true) 'Clean after each model passed by the caller'
+Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Configuration Manager' -Mode 'OnExit') -eq $false) 'not Clean on exit passed by the caller'
+$script:RegValues = @{ TempCleanupMode = 'AfterEachModel' }
+Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Intune') -eq $true) 'Clean after each model in the registry'
+Assert-That ((Test-DATCleanTempEachModel -RegPath $reg -RunningMode 'Download Only' -Mode 'AfterEachModel') -eq $false) 'never in Download Only'
+
+Write-Host 'The window and scheduled builds'
+$root = Join-Path $PSScriptRoot '..\Driver Automation Tool'
+[xml]$xaml = Get-Content -Raw -LiteralPath (Join-Path $root 'UI\MainWindow.xaml')
+$combo = $xaml.SelectNodes('//*') | Where-Object { $_.Name -eq 'cmb_TempCleanupMode' }
+$tags = @($combo.ChildNodes | ForEach-Object { $_.Tag })
+Assert-That (($tags -join ',') -eq 'Keep,OnExit,AfterEachModel') 'the menu has the three choices'
+Assert-That ((@($combo.ChildNodes | Where-Object { $_.IsSelected -eq 'True' }).Tag) -eq 'OnExit') 'Clean on exit is selected until a choice is restored'
+Assert-That (@($xaml.SelectNodes('//*') | Where-Object { $_.Name -eq 'chk_CleanTempOnExit' }).Count -eq 0) 'the old toggle is gone'
+$ui = Get-Content -Raw -LiteralPath (Join-Path $root 'UI\MainApplication.ps1')
+Assert-That ($ui -match 'Set-DATRegistryValue -Name "CleanTempOnExit" -Value \$\(if \(\$mode -eq ''Keep''\) \{ 0 \} else \{ 1 \}\)') 'the window still writes CleanTempOnExit with the choice'
+Assert-That ($ui -match '-CleanTempOnExit \$schedCleanTemp -TempCleanupMode \$schedCleanupMode') 'a scheduled build gets both'
+$headless = Get-Content -Raw -LiteralPath (Join-Path $root 'Start-DATHeadlessBuild.ps1')
+$line = [regex]::Match($headless, "\`$processingParams\['TempCleanupMode'\] = (.+)").Groups[1].Value
+foreach ($case in @(
+        @{ Config = [pscustomobject]@{ CleanTempOnExit = $true }; Want = 'OnExit'; What = 'a scheduled build made before the choice cleans at the end only' },
+        @{ Config = [pscustomobject]@{ CleanTempOnExit = $false }; Want = 'Keep'; What = 'or keeps the files' },
+        @{ Config = [pscustomobject]@{ CleanTempOnExit = $true; TempCleanupMode = 'AfterEachModel' }; Want = 'AfterEachModel'; What = 'a new one follows the choice' })) {
+    $config = $case.Config
+    Assert-That ((Invoke-Expression $line) -eq $case.Want) $case.What
+}
 
 # One build's temporary storage: two Dell models, a Lenovo model, catalogs and an offline export
 $dell = @(

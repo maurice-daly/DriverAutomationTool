@@ -8435,26 +8435,43 @@ function Test-DATDownloadOnlyResult {
     return ($null -ne $files)
 }
 
+function Get-DATTempCleanupMode {
+    <#
+    .SYNOPSIS
+        The "Temporary storage cleanup" choice: Keep, OnExit or AfterEachModel.
+    .DESCRIPTION
+        Read from TempCleanupMode in the registry. Without it, CleanTempOnExit decides as it always
+        has: 0 is Keep, anything else (or nothing) is OnExit, the default. CleanTempOnExit is still
+        written with the choice (0 for Keep, 1 otherwise), so older versions and scheduled builds
+        made before the choice keep working as before.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$RegPath)
+    $reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    if ($reg -and "$($reg.TempCleanupMode)" -in @('Keep', 'OnExit', 'AfterEachModel')) { return "$($reg.TempCleanupMode)" }
+    if ($reg -and $null -ne $reg.CleanTempOnExit -and [int]$reg.CleanTempOnExit -eq 0) { return 'Keep' }
+    return 'OnExit'
+}
+
 function Test-DATCleanTempEachModel {
     <#
     .SYNOPSIS
         Whether Start-DATModelProcessing removes each model's working folders when the model is done.
     .DESCRIPTION
-        Setting is the value a caller passes (a scheduled build passes its CleanTempOnExit). Left
-        out, the "Clean temporary storage on exit" value in the registry decides, and a registry
-        without it counts as on, as the UI's default is. Never in Download Only, where the
+        Only when "Temporary storage cleanup" is "Clean after each model" (AfterEachModel). Mode is
+        the choice a caller passes (a scheduled build passes the TempCleanupMode of its config);
+        left out, the registry decides (Get-DATTempCleanupMode). Never in Download Only, where the
         downloads in temporary storage are the result of the build.
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string]$RegPath,
         [Parameter(Mandatory)][string]$RunningMode,
-        [object]$Setting = $null
+        [AllowEmptyString()][string]$Mode = ''
     )
     if ($RunningMode -eq 'Download Only') { return $false }
-    if ($null -ne $Setting) { return [bool]$Setting }
-    $value = (Get-ItemProperty -Path $RegPath -Name 'CleanTempOnExit' -ErrorAction SilentlyContinue).CleanTempOnExit
-    return ($null -eq $value -or [int]$value -ne 0)
+    if ([string]::IsNullOrEmpty($Mode)) { $Mode = Get-DATTempCleanupMode -RegPath $RegPath }
+    return ($Mode -eq 'AfterEachModel')
 }
 
 function Clear-DATModelTempStorage {
@@ -8463,7 +8480,8 @@ function Clear-DATModelTempStorage {
         Removes one model's working folders from temporary storage once the model is done, and
         returns the number of bytes freed.
     .DESCRIPTION
-        Start-DATModelProcessing calls this after each model when "Clean temporary storage on exit"
+        Start-DATModelProcessing calls this after each model when "Temporary storage cleanup" is
+        "Clean after each model"
         is on, so a build of many models does not fill the drive before DAT is closed. Only the
         model's own folders under TempDirectory are removed: its download, Build, Packaged, BIOSBuild
         and BIOSExtract folders and its Dell or Lenovo Latest Drivers folder. Catalogs, other
@@ -8523,9 +8541,9 @@ function Start-DATModelProcessing {
         [Parameter(Mandatory)]$SelectedModels,
         [string]$StoragePath,
         [string]$PackagePath,
-        # Remove each model's working folders from temporary storage when the model is done. Left
-        # out, the "Clean temporary storage on exit" setting in the registry decides (on by default).
-        [object]$CleanTempAfterEachModel = $null,
+        # "Temporary storage cleanup": Keep, OnExit or AfterEachModel. AfterEachModel removes each
+        # model's working folders when the model is done. Left out, the registry decides.
+        [AllowEmptyString()][string]$TempCleanupMode = '',
         [string]$IntuneAuthToken,
         [string]$IntuneRefreshToken,
         [string]$IntuneAuthClientId,
@@ -8924,10 +8942,10 @@ function Start-DATModelProcessing {
         Write-DATLogEntry -Value "[Warning] - Security scanning could not be prepared: $($_.Exception.Message)" -Severity 2
     }
 
-    # "Clean temporary storage on exit" also clears each model's working folders as soon as the
-    # model is done, so a build of many models does not fill the drive before DAT is closed. Not in
-    # Download Only, where the downloads in temporary storage are the result of the build.
-    $cleanTempEachModel = Test-DATCleanTempEachModel -RegPath $RegPath -RunningMode $RunningMode -Setting $CleanTempAfterEachModel
+    # "Clean after each model" clears each model's working folders as soon as the model is done, so
+    # a build of many models does not fill the drive before DAT is closed. Not in Download Only,
+    # where the downloads in temporary storage are the result of the build.
+    $cleanTempEachModel = Test-DATCleanTempEachModel -RegPath $RegPath -RunningMode $RunningMode -Mode $TempCleanupMode
 
     foreach ($model in $modelList) {
         $currentIndex++
@@ -10488,7 +10506,7 @@ function Start-DATModelProcessing {
             try {
                 $freedBytes = Clear-DATModelTempStorage -TempDirectory $global:TempDirectory -OEM $oem -Model $modelName
                 if ($freedBytes -gt 0) {
-                    Write-DATLogEntry -Value "[Cleanup] $oem ${modelName}: $([math]::Round($freedBytes / 1GB, 2)) GB freed in temporary storage (Clean temporary storage on exit)" -Severity 1
+                    Write-DATLogEntry -Value "[Cleanup] $oem ${modelName}: $([math]::Round($freedBytes / 1GB, 2)) GB freed in temporary storage (Clean after each model)" -Severity 1
                 }
             } catch {
                 Write-DATLogEntry -Value "[Warning] - [Cleanup] Could not clean the temporary storage of $oem ${modelName}: $($_.Exception.Message)" -Severity 2
@@ -11334,6 +11352,8 @@ function Export-DATBuildConfig {
         [string]$MaintenanceWindowMode = 'Daily',
         [array]$MaintenanceWindows,
         [bool]$CleanTempOnExit = $true,
+        # Keep, OnExit or AfterEachModel (Get-DATTempCleanupMode); empty leaves it out of the config
+        [AllowEmptyString()][string]$TempCleanupMode = '',
         [bool]$CreateIntuneWinOnly = $false,
         [bool]$ShowBrandingBannerAllToasts = $false,
         # Toast banner images: the standard one and the one for dark palettes (issue #1000)
@@ -11390,6 +11410,7 @@ function Export-DATBuildConfig {
         TempPath                   = if ($TempPath) { $TempPath } else { '' }
         PackagePath                = if ($PackagePath) { $PackagePath } else { '' }
         CleanTempOnExit            = $CleanTempOnExit
+        TempCleanupMode            = $TempCleanupMode
         Platform                   = $Platform
         OS                         = if ($OS -match ';') { @($OS -split ';' | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }) } else { $OS }
         Architecture               = $Architecture
@@ -11526,6 +11547,7 @@ function Import-DATBuildConfig {
         TempPath                  = if (-not [string]::IsNullOrEmpty($config.TempPath)) { $config.TempPath } else { $null }
         PackagePath               = if (-not [string]::IsNullOrEmpty($config.PackagePath)) { $config.PackagePath } else { $null }
         CleanTempOnExit           = if ($null -ne $config.CleanTempOnExit) { [bool]$config.CleanTempOnExit } else { $true }
+        TempCleanupMode           = if ("$($config.TempCleanupMode)" -in @('Keep', 'OnExit', 'AfterEachModel')) { "$($config.TempCleanupMode)" } else { '' }
         DisableToast              = [bool]$config.DisableToast
         # Export-DATBuildConfig has always written this, but it was never carried here, so headless
         # and scheduled builds restarted devices after a BIOS update even with it set.
