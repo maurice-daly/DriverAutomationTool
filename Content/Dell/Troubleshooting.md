@@ -71,7 +71,7 @@ Check the filename and reason in the failure report. For a connection reset, ins
 If no hash comparison is possible, DAT requires a valid Dell signature before extracting a DUP.
 Resolve the download or verification error and rerun the affected model.
 
-To avoid downloading a large pack repeatedly, turn off *Clean temporary storage on exit*.
+To avoid downloading a large pack repeatedly, keep the temporary storage: turn off *Clean temporary storage on exit* (with [#1049](https://github.com/maurice-daly/DriverAutomationTool/pull/1049), choose *Keep temporary files*).
 DAT can reuse the pack until Dell replaces it and checks the catalog hash again when available.
 The Latitude 5440 pack alone took about four minutes to download (2.2 GB). The kept files take
 15-20 GB per model, though, and in a rebuild on 28 December only 6 of 27 DUPs could be reused,

@@ -288,8 +288,9 @@ package is kept. The cause of the exit code was not found before the change.
 <details>
 <summary>Build of 28 December 2026</summary>
 
-Thirteen Dell models were rebuilt to Configuration Manager in one run of five hours, with *Clean
-temporary storage on exit* on. 11 driver packages and 12 BIOS packages were built, and between 17
+Thirteen Dell models were rebuilt to Configuration Manager in one run of five hours, with each
+model's temporary files removed when the model was done
+([#1049](https://github.com/maurice-daly/DriverAutomationTool/pull/1049), *Clean after each model*). 11 driver packages and 12 BIOS packages were built, and between 17
 and 30 GB was freed after each model, so the temporary storage never ran short.
 
 - **Dell Pro 14 Plus PB14250:** the driver pack CP3D4 that [did not extract](#driver-pack-that-did-not-extract-dell-pro-14-plus-pb14250)
