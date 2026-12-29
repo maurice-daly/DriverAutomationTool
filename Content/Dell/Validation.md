@@ -6,27 +6,32 @@
 
 These results compare catalogs, extracted INF files, reports and deployment packages.
 Hardware coverage refers to the hardware IDs found in Dell's driver packs. The tests did not
-include installing the drivers on physical machines.
+include installing the drivers on physical machines. All dates are in 2026, and each section below
+keeps the details of its test as it was run.
 
-| What | Models | Result |
-|---|---|---|
-| [Choice of the newest release](#the-newest-release-on-eight-models) | 8 | 3–13 faults per model before, 0 now |
-| [Version formats](#version-formats-on-six-models) | 6 | Zero-padded version numbers handle the different lengths |
-| [Product lookup](#product-lookup-nine-models) | 9 | A product chosen for all nine |
-| [Full build](#a-full-build-latitude-5440) | Latitude 5440 | 27 of 27 components, 6.7 GB WIM |
-| [Non-DUP file](#file-that-is-not-a-dell-update-package-latitude-5430) | Latitude 5430 | Left out; 24 of 24 components |
-| [Drivers only in the pack](#drivers-only-in-the-driver-pack-latitude-5430) | Latitude 5430 | All five are older releases |
-| [Configuration Manager](#configuration-manager-latitude-5430) | Latitude 5430 | Created and distributed in two labs |
-| [BIOS](#bios-catalog-against-the-support-page) | 8 | Same versions, all hashes matched |
-| [Configuration Manager and report](#configuration-manager-and-report-dell-pro-14-plus-pb14250) | Dell Pro 14 Plus PB14250 | 27 drivers; the renamed graphics pair led to the same INF rule |
-| [Report, OptiPlex 7080](#report-optiplex-7080) | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
-| [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
-| [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 17 new models, 4 run again | All checked model IDs covered. Four models had an older graphics driver than the pack |
-| [Dry run of the pack rules](#dry-run-of-the-pack-rules-23-models) | 23 models | Comparison of coverage rules using saved reports |
-| [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No missing or older driver found for the model-specific IDs checked |
-| [Several models in one run](#several-models-in-one-run) | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless; a build of two models to Configuration Manager runs through |
-| [The toggle off against upstream](#the-toggle-off-against-upstream) | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
-| [Rebuild of 13 models](#rebuild-of-13-models) | 13 models | 11 driver packages built; CP3D4 extracted on the second pass. Two faults found and fixed: an application DUP counted as failed, and a model name with two products |
+| What | Date | Models | Result |
+|---|---|---|---|
+| [DCU comparison](#dcu-comparison-latitude-5440) | 18 Dec | Latitude 5440 | DCU lacked the chipset software the support page lists |
+| [Choice of the newest release](#the-newest-release-on-eight-models) | 18 Dec | 8 | 3–13 faults per model before, 0 now |
+| [Full build](#a-full-build-latitude-5440) | 18 and 21 Dec | Latitude 5440 | 27 of 27 components, 6.7 GB WIM |
+| [Product lookup](#product-lookup-nine-models) | 19 Dec | 9 | A product chosen for all nine |
+| [BIOS](#bios-catalog-against-the-support-page) | 19 Dec | 8 | Same versions, all hashes matched |
+| [Version formats](#version-formats-on-six-models) | 22 Dec | 6 | Zero-padded version numbers handle the different lengths |
+| [Non-DUP file](#file-that-is-not-a-dell-update-package-latitude-5430) | 22 Dec | Latitude 5430 | Left out; 24 of 24 components |
+| [Drivers only in the pack](#drivers-only-in-the-driver-pack-latitude-5430) | 22 Dec | Latitude 5430 | All five are older releases |
+| [Configuration Manager](#configuration-manager-latitude-5430) | 22 Dec | Latitude 5430 | Created and distributed in two labs |
+| [Configuration Manager and report](#configuration-manager-and-report-dell-pro-14-plus-pb14250) | 23 Dec | Dell Pro 14 Plus PB14250 | 27 drivers; the renamed graphics pair led to the same INF rule |
+| [Report, OptiPlex 7080](#report-optiplex-7080) | 23 Dec | OptiPlex 7080 | One driver lost in the merge, fixed; the driver pack check added two older Intel Ethernet drivers |
+| [Report, Pro Max 16 Plus](#report-pro-max-16-plus-mb16250) | 23 Dec | Pro Max 16 Plus MB16250 | The package had an older graphics driver than the driver pack for the model's own device, which led to the rule per hardware ID |
+| [Reports, two new models](#reports-pro-micro-plus-qbm1250-and-precision-7680) | 23 Dec | Pro Micro Plus QBM1250, Precision 7680 | Every finding fixed by a rule or explained; no driver of the driver pack lost |
+| [Reports, the night of 23–24 December](#reports-the-night-of-2324-december) | 23–24 Dec | 17 new models, 4 run again | All checked model IDs covered. Four models had an older graphics driver than the pack |
+| [Dry run of the pack rules](#dry-run-of-the-pack-rules-23-models) | 24 Dec | 23 models | Comparison of coverage rules using saved reports |
+| [Reports with the rule per hardware ID](#reports-with-the-rule-per-hardware-id-2425-december) | 24–25 Dec | 29: 14 of the dry run's 23 and 6 new on DAT01, the other 9 on their CSV files | No missing or older driver found for the model-specific IDs checked |
+| [Several models in one run](#several-models-in-one-run) | 25–26 Dec | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless; a build of two models to Configuration Manager runs through |
+| [The toggle off against upstream](#the-toggle-off-against-upstream) | 25 Dec | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
+| [Driver pack that did not extract](#driver-pack-that-did-not-extract-dell-pro-14-plus-pb14250) | 28 Dec | Dell Pro 14 Plus PB14250 | The pack is now extracted as a DUP is, and a pack that cannot be read makes the build incomplete |
+| [Rebuild of 13 models](#rebuild-of-13-models) | 28 Dec | 13 models | 11 driver packages built; CP3D4 extracted on the second pass. Two faults found and fixed: an application DUP counted as failed, and a model name with two products |
+| [Automated tests](Technical.md#changes-for-merging) | Every change | – | 285 checks in eight test files, run offline in Windows PowerShell 5.1 and PowerShell 7 |
 
 ### Several models in one run
 
