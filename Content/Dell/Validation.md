@@ -30,7 +30,7 @@ keeps the details of its test as it was run.
 | [Several models in one run](#several-models-in-one-run) | 25–26 Dec | Latitude 7450, 5430, 5440 | The same reports as one model per run; a model whose support page fails stops no other, in the window as headless; a build of two models to Configuration Manager runs through |
 | [The toggle off against upstream](#the-toggle-off-against-upstream) | 25 Dec | Latitude 7450, ThinkPad T14 Gen 5 | Lenovo Latest and the driver pack the same as upstream; Dell Latest differs only by the version fix |
 | [Driver pack that did not extract](#driver-pack-that-did-not-extract-dell-pro-14-plus-pb14250) | 28 Dec | Dell Pro 14 Plus PB14250 | The pack is now extracted as a DUP is, and a pack that cannot be read makes the build incomplete |
-| [Rebuild of 13 models](#rebuild-of-13-models) | 28 Dec | 13 models | 11 driver packages built; CP3D4 extracted on the second pass. Two faults found and fixed: an application DUP counted as failed, and a model name with two products |
+| [Rebuild of 13 models](#rebuild-of-13-models) | 28–29 Dec | 13 models | 11 driver packages built; CP3D4 extracted on the second pass. Two faults found and fixed: an application DUP counted as failed, and a model name with two products |
 | [Automated tests](Technical.md#changes-for-merging) | Every change | – | 285 checks in eight test files, run offline in Windows PowerShell 5.1 and PowerShell 7 |
 
 ### Several models in one run
@@ -310,6 +310,13 @@ and 30 GB was freed after each model, so the temporary storage never ran short.
   with several products.
 
 Both fixes are covered by `Tests/DellExtractApplicationPayload.Tests.ps1`.
+
+On 29 December both models were built again with the fixes, and both packages were created and
+distributed. On the OptiPlex 7000, KDC02 was left out as an application (three files, no INF) and
+the driver pack's RWM04 was packaged for `ROOT\WDT`. The Pro Micro name found both products, which
+matched the model's BIOS and 59 of 72 downloads alike; *Dell Pro Micro QCM1250* was used. Its
+driver pack 8CNXD extracted on the second pass, KDC02 was taken from the pack, and W8X2C added
+Intel graphics for two hardware IDs. No report of the two had a driver pack driver left uncovered.
 
 </details>
 
