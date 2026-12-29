@@ -239,6 +239,7 @@ Three engines are supported for WIM creation:
 | Proxy | System default, manual host:port, or bypass |
 | CURL Engine | Bundled or system curl.exe with signature validation |
 | Temporary Storage | Local path for downloads, extraction, and WIM staging |
+| Temporary Storage Cleanup | Keep temporary files, Clean on exit (default), or Clean after each model, which removes each model's files as soon as the model is done |
 | Package Storage | Final output path for WIM and .intunewin packages (supports UNC) |
 | Config Export/Import | Backup and restore all settings via .reg file |
 | Telemetry | Opt-in anonymous telemetry — only package counts and model data, no PII |
