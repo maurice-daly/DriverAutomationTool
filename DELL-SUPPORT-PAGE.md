@@ -7,37 +7,31 @@ Use **Latest Drivers** to combine the Dell Command Update (DCU) catalog with the
 keeps drivers available only in DCU and checks the extracted files against Dell's driver pack
 when it can read the pack.
 
-## HTML report for Dell Pro 14 Plus PB14250
+## Example: Dell Pro 14 Plus PB14250
 
-Of the **27 drivers** in this package, 21 came from DCU, five from the support page and
-one from the driver pack. The five from the support page include two updates and three
-drivers missing from DCU.
+The report below is from a build to Configuration Manager on 28 December 2026. Of the **27
+drivers** in the package, 21 came from DCU, five from the support page and one from Dell's
+driver pack.
+
+- **Three additions from the support page** that DCU lacks: the chipset software `C3XRM`, the
+  Dell Wireless 5934e modem `KNP7D` and the smartcard keyboard driver `MTM06`.
+- **Two updates:** the support page's `XWJMM` replaced DCU's Intel Management Engine Components
+  Installer `M6WYJ`, and `64Y84` replaced DCU's ControlVault3 `222KD`.
+- **One addition from the driver pack:** Intel graphics `W8X2C` covers `DEV_B640` with two of the
+  model's subsystem IDs, which `G3KPN` lacks.
+- **One release left out:** the support page's older Intel graphics package `6F6N1` installs the
+  same INF files as `G3KPN`.
 
 ![Dell Pro 14 Plus PB14250 HTML report showing the contribution of each source](Content/Screenshots/DellSupportPageHtmlReport.png)
 
-DAT01 generated this report on 24 December 2026. The *Only rows where the sources differ*
-filter is on. [How to read the counts and colors](Content/Dell/Reports.md#the-report-as-a-web-page)
+The *Only rows where the sources differ* filter is on. [How to read the counts and colors](Content/Dell/Reports.md#the-report-as-a-web-page)
 
-## Example: Latitude 7450
-
-On 25 December 2026, DCU had no entry for **Intel Chipset Device Software** on this model.
-The support page supplied release `C3XRM`. Dell's driver pack still contributed chipset INF
-files missing from that release. You can see both decisions in the report below.
-
-With *Only rows where the sources differ* selected, the report shows **23 of 30 driver rows**.
-The other seven have the same release ID in all three sources.
-
-- **Five additions from the support page** included the chipset software, two modem drivers,
-  the smartcard keyboard driver and a second Intel graphics package.
-- **One update** replaced DCU's Intel Management Engine Components Installer `M6WYJ` with `XWJMM`.
-- **Two additions from the driver pack** supplied missing Intel graphics and chipset files.
-
-[Open the full CSV](Content/Reports/Latitude7450_Windows11_20261225-004839.csv) · [Compare another model](Content/Dell/Validation.md#dcu-comparison-latitude-5440) · [Upstream chipset issue #940](https://github.com/maurice-daly/DriverAutomationTool/issues/940)
+[Open the web page](Content/Reports/Pro14PlusPB14250_Windows11_20261228-194910.html) (download it and open it in a browser; GitHub shows its source) · [Open the full CSV](Content/Reports/Pro14PlusPB14250_Windows11_20261228-194910.csv) · [Compare another model](Content/Dell/Validation.md#dcu-comparison-latitude-5440) · [Upstream chipset issue #940](https://github.com/maurice-daly/DriverAutomationTool/issues/940)
 
 <details>
-<summary>Compare the 23 rows for the Latitude 7450 side by side</summary>
+<summary>Compare the 21 rows where the sources differ, side by side</summary>
 
-SystemIDs 0CC1, 0CC2, 0CC3 and 0CC5. Dell driver pack 7GMJT A11 contained 24 drivers.
+SystemIDs 0CDC, 0CF8, 0CE8, 0CF7 and 0CF9. Dell driver pack CP3D4 A09 contained 24 drivers.
 
 🟢 DAT used the files from this source. 🟡 DAT chose other files. 🔴 This source lacks the driver.
 The driver pack column shows the newest INF `DriverVer` for each release. Dell uses a separate
@@ -45,33 +39,30 @@ version for its installer, so compare release IDs before comparing version numbe
 
 | Category | Driver | Driver pack | DCU | Support page | Package |
 |---|---|---|---|---|---|
-| Application | Microsoft Windows Studio Effects Driver | 🟡 M24VR 1.0.41.0 | 🟢 5GP9M 1.0.50 | 🟢 5GP9M 1.0.50 | 5GP9M 1.0.50, DCU and support page |
-| Audio | Realtek High Definition Audio Driver | 🟡 5RPCG 21.51.46.157 | 🟢 3VX01 6.0.10029.2 | 🟢 3VX01 6.0.10029.2 | 3VX01 6.0.10029.2, DCU and support page |
-| Chipset | Intel Chipset Device Software | 🟡 TH1TK 10.1.57.6 | 🔴 | 🟢 C3XRM 10.1.20579.8853 | C3XRM 10.1.20579.8853, Support page |
-| Chipset | Intel Dynamic Tuning Driver | 🟡 34HGT 9.1.10009.1745 | 🟢 7NDW0 9.1.10501.3322 | 🟢 7NDW0 9.1.10501.3322 | 7NDW0 9.1.10501.3322, DCU and support page |
-| Chipset | Intel Innovation Platform Framework and Provider Package Driver | 🟡 8YJ9W 16.1.0.257 | 🟢 DCD9F 2.4.10400.2702<br>🟡 965D0 2.2.10203.4 | 🟢 DCD9F 2.4.10400.2702 | DCD9F 2.4.10400.2702, DCU and support page |
-| Chipset | Intel Management Engine Components Installer | 🟡 VN031 2546.8.12.0 | 🟡 M6WYJ 2613.9.28.0 | 🟢 XWJMM 2613.9.28.1 | XWJMM 2613.9.28.1, Support page |
-| Chipset | Intel NPU Driver | 🟡 K1C7K 32.0.100.4724 | 🟡 XX4GT 32.0.100.4239<br>🟢 YVTY2 32.0.100.5540 | 🟢 YVTY2 32.0.100.5540 | YVTY2 32.0.100.5540, DCU and support page |
-| Chipset | Intel Platform Monitoring Technology Driver | 🟡 PKC7X 5.2.6.3 | 🟢 FW278 5.2.6.30002 | 🟢 FW278 5.2.6.30002 | FW278 5.2.6.30002, DCU and support page |
-| Chipset | Intel PPM Provisioning Package | 🔴 | 🟢 9C3KM 12.0.3<br>🟡 67P2V 5.0.3 | 🟢 9C3KM 12.0.3 | 9C3KM 12.0.3, DCU and support page |
+| Audio | Cirrus Audio Driver | 🟡 T5VP2 2024.11.0.2 | 🟢 64KT1 1.2.49 | 🟢 64KT1 1.2.49 | 64KT1 1.2.49, DCU and support page |
+| Chipset | Intel Chipset Device Software | 🟡 C3XRM 10.1.59.12 | 🔴 | 🟢 C3XRM 10.1.20579.8853 | C3XRM 10.1.20579.8853, Support page |
+| Chipset | Intel Dynamic Tuning Driver | 🟡 7RWXD 9.1.10010.2297 | 🟢 WPR81 9.1.10502.3328 | 🟢 WPR81 9.1.10502.3328 | WPR81 9.1.10502.3328, DCU and support page |
+| Chipset | Intel Innovation Platform Framework and Provider Package Driver | 🟡 8YJ9W 16.1.0.257 | 🟢 CG7GP / H5G7M 2.5.10200.2201 | 🟢 CG7GP 2.5.10200.2201 | CG7GP 2.5.10200.2201, DCU and support page |
+| Chipset | Intel Management Engine Components Installer | 🟡 M6WYJ 2613.9.7.0 | 🟡 M6WYJ 2613.9.28.0 | 🟢 XWJMM 2613.9.28.1 | XWJMM 2613.9.28.1, Support page |
+| Chipset | Intel NPU Driver | 🟡 VP2T0 32.0.100.4778 | 🟢 MJKCY / YVTY2 32.0.100.4404 | 🟢 YVTY2 32.0.100.5540 | YVTY2 32.0.100.5540, DCU and support page |
+| Chipset | Intel Serial IO Driver | 🟡 DHPVC 30.100.2531.33 | 🟢 77RTM 30.100.2629.27 | 🟢 77RTM 30.100.2629.27 | 77RTM 30.100.2629.27, DCU and support page |
 | Docks/Stands | DisplayLink Dock Driver | 🔴 | 🟢 DMD55 12.2.2204.0 | 🟢 DMD55 12.2.2204.0 | DMD55 12.2.2204.0, DCU and support page |
 | Docks/Stands | Realtek USB GBE Ethernet Controller Driver | 🟡 V24MF 1157.22.20.0113 | 🟢 PR1R8 1156.23.20.605 | 🟢 PR1R8 1156.23.20.605 | PR1R8 1156.23.20.605, DCU and support page |
-| Modem/Communications | Dell Wireless 5825e and Qualcomm Snapdragon X12 Firmware and GNSS/GPS Driver | 🟡 5873G / WDGM3 1010.5902.0279.1409 / 5826.80.0.3 | 🟢 5873G 6.1.5.43 | 🟢 5873G 6.1.5.43 | 5873G 6.1.5.43, DCU and support page |
-| Modem/Communications | Dell Wireless 5826e and Qualcomm Snapdragon X12 Firmware and GNSS/GPS Driver | 🟡 WDGM3 5826.80.0.3 | 🔴 | 🟢 X7KP1 1.0.22.31 | X7KP1 1.0.22.31, Support page |
-| Modem/Communications | Dell Wireless 5932e and Qualcomm Snapdragon X62 Firmware and GNSS/GPS Driver | 🟡 TCMFX 3.1.0.20 | 🔴 | 🟢 X94DY 3.2.0.26 | X94DY 3.2.0.26, Support page |
+| Modem/Communications | Dell Wireless 5826e and Qualcomm Snapdragon X12 Firmware and GNSS/GPS Driver | 🟡 KNP7D / WDGM3 0.2.0.30 / 5826.80.0.3 | 🟢 X7KP1 1.0.22.31 | 🟢 X7KP1 1.0.22.31 | X7KP1 1.0.22.31, DCU and support page |
+| Modem/Communications | Dell Wireless 5934e and Qualcomm Snapdragon X72 Firmware and GNSS/GPS Driver | 🟡 KNP7D 0.2.0.30 | 🔴 | 🟢 KNP7D 0.1.0.32 | KNP7D 0.1.0.32, Support page |
 | Mouse, Keyboard & Input Devices | Dell USB Smartcard Keyboard Driver | 🔴 | 🔴 | 🟢 MTM06 3.0.0 | MTM06 3.0.0, Support page |
-| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx and Killer BE17xx/AX16xx Bluetooth Driver | 🟡 C9M9C 24.50.0.4 | 🟢 TV5XX 24.70.0.4<br>🟡 YH9JW 23.160.0.9 | 🟢 TV5XX 24.70.0.4 | TV5XX 24.70.0.4, DCU and support page |
-| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx Wi-Fi Driver | 🟡 K3RDN 24.50.0.4 | 🟢 J9FYC 24.70.0.3 | 🟢 J9FYC 24.70.0.3 | J9FYC 24.70.0.3, DCU and support page |
-| Security | Dell ControlVault3 Plus Driver and Firmware | 🟡 WT69J 6.4.48.61 | 🟢 222KD 6.5.11.16 | 🟢 222KD 6.5.11.16 | 222KD 6.5.11.16, DCU and support page |
-| Security | Goodix and Synaptics Fingerprint Sensor Driver | 🟡 0HKYR 6.1.12.1164 | 🟡 DX842 4.10.6.370<br>🟢 RMPCY 4.10.6.420<br>🟡 NPH0Y 4.10.3.330 | 🟢 RMPCY 4.10.6.420 | RMPCY 4.10.6.420, DCU and support page |
-| Video | Intel Graphics Driver | 🟡 T43TD 2525.8.1.0 | 🟢 4NMCR 32.0.101.9150 | 🟢 4NMCR 32.0.101.9150 | 4NMCR 32.0.101.9150, DCU and support page |
-| Video | Intel Graphics/UHD/Iris Xe/Arc/Arc Pro Graphics Driver and Intel Graphics Software Application | 🔴 | 🔴 | 🟢 6F6N1 32.0.101.8724 | 6F6N1 32.0.101.8724, Support page |
-| video | video (INF files only the pack has) | 🟢 T43TD 2525.8.1.0 | 🔴 | 🔴 | T43TD 2525.8.1.0, Driver pack |
-| chipset | chipset (INF files only the pack has) | 🟢 TH1TK 10.1.57.6 | 🔴 | 🔴 | TH1TK 10.1.57.6, Driver pack |
+| Mouse, Keyboard & Input Devices | Intel HID Event Filter Driver | 🟡 92FH5 2.2.2.18 | 🟢 K8FGH 2.2.2.20 | 🟢 K8FGH 2.2.2.20 | K8FGH 2.2.2.20, DCU and support page |
+| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx and Killer BE17xx/AX16xx Bluetooth Driver | 🟡 C9M9C 24.50.0.4 | 🟢 T33YW / YH9JW 24.80.0.2 | 🟢 T33YW 24.80.0.2 | T33YW 24.80.0.2, DCU and support page |
+| Network, Ethernet & Wireless | Intel BE2xx/AX4xx/AX2xx/9xxx Wi-Fi Driver | 🟡 K3RDN 24.50.0.4 | 🟢 474T1 24.80.0.2 | 🟢 474T1 24.80.0.2 | 474T1 24.80.0.2, DCU and support page |
+| Network, Ethernet & Wireless | Intel PCIe Dock Ethernet Controller Driver | 🟡 GFT3G 2.1.5.10 | 🟢 N48DT 2.1.5.15 | 🟢 N48DT 2.1.5.15 | N48DT 2.1.5.15, DCU and support page |
+| Network, Ethernet & Wireless | Intel PCIe Ethernet Controller Driver | 🟡 PGN38 20.0.3.28 | 🟢 140X5 20.0.3.35 | 🟢 140X5 20.0.3.35 | 140X5 20.0.3.35, DCU and support page |
+| Security | Dell ControlVault3 Plus Driver and Firmware | 🟡 WT69J 6.4.48.61 | 🟡 222KD 6.5.11.16 | 🟢 64Y84 6.5.14.18 | 64Y84 6.5.14.18, Support page |
+| Video | Intel Graphics Driver | 🟡 W8X2C 2525.8.1.0 | 🟢 G3KPN 32.0.101.9150 | 🟢 G3KPN 32.0.101.9150 | G3KPN 32.0.101.9150, DCU and support page |
+| Video | Intel Graphics/UHD/Iris Xe/Arc/Arc Pro Graphics Driver and Intel Graphics Software Application | 🔴 | 🔴 | 🟡 6F6N1 32.0.101.8724 | Left out: the same INF files as G3KPN |
+| video | video: cui_dch.inf, GSCAuxDriver.inf, gscheci.inf, ... | 🟢 W8X2C 2525.8.1.0 | 🔴 | 🔴 | W8X2C 2525.8.1.0, Driver pack |
 
-The last two rows explain why two entries can appear for one device family. Intel graphics
-`T43TD` covers `DEV_7D60` with this model's subsystem ID, which `4NMCR` lacks. Chipset
-release `TH1TK` provides INF files missing from `C3XRM`.
+The last row is the driver pack's own: no DCU or support page release covers its hardware IDs,
+so its files are packaged from the pack.
 
 </details>
 

@@ -11,7 +11,7 @@ no hardware IDs. [How to regenerate them](Troubleshooting.md#why-are-hardware-id
 ## The report as a web page
 
 Open `<model>_<OS>_<time>.html` in a browser. The file works offline and can be shared on its own.
-[View the Dell Pro 14 Plus screenshot](../../DELL-SUPPORT-PAGE.md#html-report-for-dell-pro-14-plus-pb14250) · [Compare the Latitude 7450 rows](../../DELL-SUPPORT-PAGE.md#example-latitude-7450)
+[View the Dell Pro 14 Plus example](../../DELL-SUPPORT-PAGE.md#example-dell-pro-14-plus-pb14250) · [Open its web page](../Reports/Pro14PlusPB14250_Windows11_20261228-194910.html)
 
 The three source counts add up to the number of drivers in the package.
 
@@ -64,11 +64,13 @@ IDs the package lacks, is in the hardware ID report.
 
 ![The report for Precision 7680](../Screenshots/DellSupportPageReport.png)
 
-The report for the Precision 7680 (its left part: what the package got and how it was decided). The
-two older NVIDIA releases are left out for the same INF files as 0WMKR, and the older Intel graphics
-release because the support page lists it next to T4V0G; on those rows `Included_Id` is the newer
-release. The two rows of drivers only in the driver pack are matched by hardware ID to the components that cover
-them. `Included_Importance` is Dell's rating, *Optional* for the smartcard keyboard.
+The report for the Precision 7680 of 28 December 2026 (its left part: what the package got and how
+it was decided). The two older NVIDIA releases are left out for the same INF files as 0WMKR, and the
+older Intel graphics release because the support page lists it next to T4V0G; on those rows
+`Included_Id` is the newer release. Two drivers only in the driver pack are *Covered by the package -
+not needed*: every hardware ID of theirs is in the package, here in newer releases. The last two
+rows, YH9JW and TH1TK, come from the driver pack for hardware the package has no driver for.
+`Included_Importance` is Dell's rating, *Optional* for the smartcard keyboard.
 
 ## The hardware ID report
 
@@ -85,11 +87,10 @@ lists over 4,000) and a spreadsheet cell holds 32,767 characters.
 
 Filtered on four IDs. The Intel HID Event Filter (`ACPI\INTC1070`) is in the driver pack as 2.2.2.1
 and in the package as 2.2.2.18, and the Meteor Lake chipset ID (`DEV_7E7F`) is in both. The
-Bluetooth UART `ACPI\INT33E0` and the Panther Lake `DEV_E35D` are only in older driver pack
-releases (YH9JW and TH1TK), whose newer releases in the package dropped them. Neither has the
-model's SystemID, so the older releases count as replaced and are
-[not added](Technical.md#driver-pack-coverage). Intel dates its chipset INF files 1968-07-18,
-so that any other driver for the same device wins over them.
+Bluetooth UART `ACPI\INT33E0` and the Panther Lake `DEV_E35D` are in the package only because the
+driver pack's YH9JW and TH1TK were [added for them](Technical.md#driver-pack-coverage): no DCU or
+support page release in the package lists them. Intel dates its chipset INF files 1968-07-18, so
+that any other driver for the same device wins over them.
 
 ## Drivers only in the driver pack
 
