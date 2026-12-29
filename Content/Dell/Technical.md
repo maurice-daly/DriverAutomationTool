@@ -81,7 +81,8 @@ differ from the site's: DCU's *OptiPlex SFF 7020* is *OptiPlex Small Form Factor
 model's SystemIDs, which the tool already has, decide:
 
 1. Every product with the model's name is read; if none matches, every product with the model's
-   family and numbers (*OptiPlex … 7020*).
+   family and numbers (*OptiPlex … 7020*). A model name that names several products, as the catalog's
+   *Pro Micro Plus QBM1250/Dell Pro Micro QCM1250*, is split on `/` and each name is looked up.
 2. Each product's download list, Dell's older releases included, is compared with the DCU catalog
    for the model's SystemIDs. The BIOS decides first, since every platform has its own. Among
    products whose BIOS matches, the one sharing the most release IDs with DCU wins, and on a tie the

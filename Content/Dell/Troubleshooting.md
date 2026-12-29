@@ -23,6 +23,10 @@ Selecting `DCU` or leaving the value unset keeps the [support page off](Technica
    Dell may have changed the undocumented endpoint its site uses. To use DCU alone, explicitly
    turn the option off and rerun the model.
 
+4. If the error says *No product on Dell's support site matches* and *Products tried: none*, the
+   model's name found no product in Dell's list. Set the product code in `DellSupportProductCodes`
+   (see [Which product is the model](Technical.md#which-product-is-the-model)).
+
 DAT stops the affected model, including its BIOS package with *All*, and continues with the
 remaining models. [See the multi-model test](Validation.md#several-models-in-one-run).
 
