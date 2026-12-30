@@ -212,6 +212,10 @@ $processingParams = @{
     PackagePath     = $packagePath
     StoragePath     = $storagePath
 }
+# "Clean after each model" clears each model's working folders when the model is done. A config
+# without TempCleanupMode (made before the choice) cleans only at the end, as it always has.
+$processingParams['TempCleanupMode'] = if ($config.TempCleanupMode) { "$($config.TempCleanupMode)" } elseif ($config.CleanTempOnExit) { 'OnExit' } else { 'Keep' }
+Write-DATLogEntry -Value "[Headless] TempCleanupMode: $($processingParams.TempCleanupMode)" -Severity 1
 if ($config.DisableToast) { $processingParams['DisableToast'] = $true }
 if ($config.DisableRestart) { $processingParams['DisableRestart'] = $true }
 if ($config.AlarmMode) {

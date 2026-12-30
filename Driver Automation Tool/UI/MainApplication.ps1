@@ -21007,15 +21007,15 @@ $btn_ImportConfig.Add_Click({
     }
 })
 
-# Clean Temp on Exit toggle
-$chk_CleanTempOnExit = $Window.FindName('chk_CleanTempOnExit')
-$chk_CleanTempOnExit.Add_Checked({
-    Set-DATRegistryValue -Name "CleanTempOnExit" -Value 1 -Type DWord
-    Write-DATActivityLog "Clean temp on exit enabled" -Level Info
-})
-$chk_CleanTempOnExit.Add_Unchecked({
-    Set-DATRegistryValue -Name "CleanTempOnExit" -Value 0 -Type DWord
-    Write-DATActivityLog "Clean temp on exit disabled" -Level Info
+# Temporary storage cleanup: Keep, OnExit or AfterEachModel. CleanTempOnExit is written with it
+# (0 for Keep, 1 otherwise), so older versions and existing scheduled builds behave as before.
+$cmb_TempCleanupMode = $Window.FindName('cmb_TempCleanupMode')
+$cmb_TempCleanupMode.Add_SelectionChanged({
+    if ($script:RestoringTempCleanupMode -or $null -eq $cmb_TempCleanupMode.SelectedItem) { return }
+    $mode = "$($cmb_TempCleanupMode.SelectedItem.Tag)"
+    Set-DATRegistryValue -Name "TempCleanupMode" -Value $mode -Type String
+    Set-DATRegistryValue -Name "CleanTempOnExit" -Value $(if ($mode -eq 'Keep') { 0 } else { 1 }) -Type DWord
+    Write-DATActivityLog "Temporary storage cleanup: $($cmb_TempCleanupMode.SelectedItem.Content)" -Level Info
 })
 
 # Desktop shortcut location. The launcher reads DesktopShortcutCurrentUserOnly before the window
@@ -21563,7 +21563,8 @@ $btn_ScheduleSave.Add_Click({
     $regConfig = Get-ItemProperty -Path $global:RegPath -ErrorAction SilentlyContinue
     $schedTempPath = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.TempStoragePath)) { $regConfig.TempStoragePath } else { '' }
     $schedPkgPath = if ($regConfig -and -not [string]::IsNullOrEmpty($regConfig.PackageStoragePath)) { $regConfig.PackageStoragePath } else { '' }
-    $schedCleanTemp = -not ($regConfig -and $null -ne $regConfig.CleanTempOnExit -and $regConfig.CleanTempOnExit -eq 0)
+    $schedCleanupMode = Get-DATTempCleanupMode -RegPath $global:RegPath
+    $schedCleanTemp = $schedCleanupMode -ne 'Keep'
     $schedDownloadOnlyExtract = ($null -eq $chk_DownloadOnlyExtractContent -or $chk_DownloadOnlyExtractContent.IsChecked -ne $false)
 
     # ConfigMgr settings
@@ -21613,7 +21614,7 @@ $btn_ScheduleSave.Add_Click({
             -TeamsCustomText $schedTeamsCustomText -ConfigMgr $schedCM `
             -Intune $schedIntune `
             -MaintenanceWindowEnabled $schedMWEnabled -MaintenanceWindowMode $schedMWMode -MaintenanceWindows $schedMWindows `
-            -CleanTempOnExit $schedCleanTemp `
+            -CleanTempOnExit $schedCleanTemp -TempCleanupMode $schedCleanupMode `
             -DownloadOnlyExtractContent $schedDownloadOnlyExtract `
             -CreateIntuneWinOnly $schedCreateWinOnly `
             -ShowBrandingBannerAllToasts $schedBrandingAllToasts `
@@ -35099,15 +35100,13 @@ try {
             Write-Host "Off (Default)" -ForegroundColor DarkYellow
         }
 
-        # Restore Clean Temp on Exit
-        Write-Host "  Clean on Exit : " -NoNewline -ForegroundColor DarkGray
-        if ($null -ne $savedConfig.CleanTempOnExit -and $savedConfig.CleanTempOnExit -eq 0) {
-            $chk_CleanTempOnExit.IsChecked = $false
-            Write-Host "Disabled" -ForegroundColor DarkYellow
-        } else {
-            $chk_CleanTempOnExit.IsChecked = $true
-            Write-Host "Enabled (Default)" -ForegroundColor Green
-        }
+        # Restore Temporary storage cleanup (from CleanTempOnExit when the choice was never made)
+        Write-Host "  Temp Cleanup  : " -NoNewline -ForegroundColor DarkGray
+        $cleanupMode = Get-DATTempCleanupMode -RegPath $global:RegPath
+        $script:RestoringTempCleanupMode = $true
+        foreach ($item in $cmb_TempCleanupMode.Items) { if ("$($item.Tag)" -eq $cleanupMode) { $cmb_TempCleanupMode.SelectedItem = $item } }
+        $script:RestoringTempCleanupMode = $false
+        Write-Host "$($cmb_TempCleanupMode.SelectedItem.Content)" -ForegroundColor $(if ($cleanupMode -eq 'Keep') { 'DarkYellow' } else { 'Green' })
 
         # Restore Desktop Shortcut location
         Write-Host "  Shortcut      : " -NoNewline -ForegroundColor DarkGray
@@ -36425,7 +36424,7 @@ $Window.Add_Closing({
     }
 
     # Gather temp cleanup info before showing modal
-    $cleanTempEnabled = $chk_CleanTempOnExit.IsChecked -eq $true
+    $cleanTempEnabled = "$($cmb_TempCleanupMode.SelectedItem.Tag)" -ne 'Keep'
     $tempPath = $txt_TempStorage.Text
     $tempItems = $null
     if ($cleanTempEnabled -and -not [string]::IsNullOrWhiteSpace($tempPath) -and (Test-Path $tempPath)) {

@@ -7958,19 +7958,22 @@
                                                            TextWrapping="Wrap"/>
                                             </Grid>
 
-                                            <!-- Clean Temp on Exit Toggle -->
+                                            <!-- Temporary storage cleanup: keep, clean on exit, or clean after each model -->
                                             <Grid Margin="0,14,0,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
-                                                <CheckBox x:Name="chk_CleanTempOnExit" Grid.Column="0"
-                                                          Style="{StaticResource ToggleSwitch}"
-                                                          IsChecked="True"/>
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-                                                    <TextBlock Text="Clean temporary storage on exit" FontSize="13"
+                                                <ComboBox x:Name="cmb_TempCleanupMode" Grid.Column="0" Height="34" MinWidth="200"
+                                                          VerticalAlignment="Center">
+                                                    <ComboBoxItem Content="Keep temporary files" Tag="Keep"/>
+                                                    <ComboBoxItem Content="Clean on exit" Tag="OnExit" IsSelected="True"/>
+                                                    <ComboBoxItem Content="Clean after each model" Tag="AfterEachModel"/>
+                                                </ComboBox>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                    <TextBlock Text="Temporary storage cleanup" FontSize="13"
                                                                Foreground="{DynamicResource WindowForeground}"/>
-                                                    <TextBlock Text="Automatically removes downloaded and extracted files when the application closes."
+                                                    <TextBlock Text="Clean on exit removes downloaded and extracted files when the application closes. Clean after each model also removes each model's files as soon as the model is done, so a build of many models does not fill the drive. Keep temporary files leaves them for you to check or remove."
                                                                FontSize="11" Foreground="{DynamicResource InputPlaceholder}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                                 </StackPanel>
                                             </Grid>
